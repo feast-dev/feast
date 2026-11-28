@@ -300,6 +300,41 @@ class TestOnDemandPythonTransformation(unittest.TestCase):
                 + online_python_response["acc_rate"][i]
             )
 
+    def test_python_singleton_view_historical_features(self):
+        entity_df = pd.DataFrame(
+            {
+                "driver_id": [1001, 1002, 1003],
+                "event_timestamp": [_utc_now()] * 3,
+            }
+        )
+
+        for full_feature_names in (False, True):
+            prefix = "python_singleton_view__" if full_feature_names else ""
+            source_prefix = "driver_hourly_stats__" if full_feature_names else ""
+            df = self.store.get_historical_features(
+                entity_df=entity_df,
+                features=[
+                    "driver_hourly_stats:conv_rate",
+                    "driver_hourly_stats:acc_rate",
+                    "python_singleton_view:conv_rate_plus_acc_python_singleton",
+                    "python_singleton_view:conv_rate_plus_acc_python_singleton_array",
+                ],
+                full_feature_names=full_feature_names,
+            ).to_df()
+
+            # one transformed value per entity row, each from that row's own inputs
+            assert len(df) == 3
+            for _, row in df.iterrows():
+                assert row[f"{prefix}conv_rate_plus_acc_python_singleton"] == (
+                    pytest.approx(
+                        row[f"{source_prefix}conv_rate"]
+                        + row[f"{source_prefix}acc_rate"]
+                    )
+                )
+                assert list(
+                    row[f"{prefix}conv_rate_plus_acc_python_singleton_array"]
+                ) == [0.1, 0.2, 0.3]
+
     def test_python_pandas_parity(self):
         entity_rows = [
             {
