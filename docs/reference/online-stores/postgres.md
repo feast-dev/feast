@@ -80,18 +80,16 @@ For the Retrieval Augmented  Generation (RAG) use-case, you have to embed the qu
 {% code title="python" %}
 ```python
 from feast import FeatureStore
-from feast.infra.online_stores.postgres_online_store import retrieve_online_documents
 
 feature_store = FeatureStore(repo_path=".")
 
 query_vector = [0.1, 0.2, 0.3, 0.4, 0.5]
 top_k = 5
 
-feature_values = retrieve_online_documents(
-    feature_store=feature_store,
-    feature_view_name="document_fv:embedding_float",
-    query_vector=query_vector,
+feature_values = feature_store.retrieve_online_documents(
+    features=["document_fv:embedding_float"],
+    query=query_vector,
     top_k=top_k,
-)
+).to_df()
 ```
 {% endcode %}
