@@ -14,7 +14,7 @@
 import subprocess
 import sys
 from typing import Callable, Iterator, List, Optional
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pyarrow as pa
 import pytest
@@ -481,3 +481,140 @@ def test_duckdb_ibis_streaming_retrieval_job():
     assert len(batches) == 4  # 40 + 40 + 40 + 30
     assert sum(b.num_rows for b in batches) == n_rows
     assert isinstance(batches[0], pa.RecordBatch)
+
+
+def test_key_based_partitioning_preserves_null_integer_keys():
+    """Verify rows with None integer partition_key are deterministically routed to shard 0 without dropping rows."""
+    table = pa.Table.from_arrays(
+        [
+            pa.array(list(range(8)), type=pa.int64()),
+            pa.array([10, None, 21, None, 32, 43, None, 54], type=pa.int64()),
+        ],
+        names=["row_id", "driver_id"],
+    )
+
+    world_size = 3
+    per_rank_row_ids = []
+    for rank in range(world_size):
+        job = DummyRetrievalJob(table)
+        dataset = FeastIterableDataset(
+            job,
+            batch_size=3,
+            rank=rank,
+            world_size=world_size,
+            partition_key="driver_id",
+        )
+        per_rank_row_ids.append([s["row_id"].item() for s in dataset])
+
+    # All null-key rows (row_id 1, 3, 6) are deterministically routed to shard 0
+    for null_row_id in (1, 3, 6):
+        assert null_row_id in per_rank_row_ids[0]
+        assert null_row_id not in per_rank_row_ids[1]
+        assert null_row_id not in per_rank_row_ids[2]
+
+    all_row_ids = [rid for rids in per_rank_row_ids for rid in rids]
+    assert len(all_row_ids) == 8
+    assert sorted(all_row_ids) == list(range(8))
+
+
+def test_key_based_partitioning_preserves_null_string_keys():
+    """Verify rows with None string partition_key are deterministically routed to shard 0 without dropping rows."""
+    table = pa.Table.from_arrays(
+        [
+            pa.array(list(range(7)), type=pa.int64()),
+            pa.array(["u_a", None, "u_b", "u_c", None, "u_d", "u_e"], type=pa.string()),
+        ],
+        names=["row_id", "user_id"],
+    )
+
+    world_size = 3
+    per_rank_row_ids = []
+    for rank in range(world_size):
+        job = DummyRetrievalJob(table)
+        dataset = FeastIterableDataset(
+            job, batch_size=3, rank=rank, world_size=world_size, partition_key="user_id"
+        )
+        per_rank_row_ids.append([s["row_id"].item() for s in dataset])
+
+    # All null-key rows (row_id 1, 4) are deterministically routed to shard 0
+    for null_row_id in (1, 4):
+        assert null_row_id in per_rank_row_ids[0]
+        assert null_row_id not in per_rank_row_ids[1]
+        assert null_row_id not in per_rank_row_ids[2]
+
+    all_row_ids = [rid for rids in per_rank_row_ids for rid in rids]
+    assert len(all_row_ids) == 7
+    assert sorted(all_row_ids) == list(range(7))
+
+
+def test_key_based_partitioning_with_partition_key_excluded_from_field_names():
+    """Verify partition_key routing runs before field_names projection so partition_key can be omitted from output."""
+    n_samples = 20
+    table = pa.Table.from_arrays(
+        [
+            pa.array(list(range(100, 100 + n_samples)), type=pa.int64()),
+            pa.array([float(i) for i in range(n_samples)], type=pa.float32()),
+            pa.array([i % 2 for i in range(n_samples)], type=pa.int64()),
+        ],
+        names=["driver_id", "score", "label"],
+    )
+
+    all_scores = []
+    for rank in range(2):
+        job = DummyRetrievalJob(table)
+        dataset = FeastIterableDataset(
+            job,
+            batch_size=6,
+            rank=rank,
+            world_size=2,
+            partition_key="driver_id",
+            field_names=["score", "label"],
+        )
+        samples = list(dataset)
+        for sample in samples:
+            assert set(sample.keys()) == {"score", "label"}
+            assert "driver_id" not in sample
+        all_scores.extend(int(s["score"].item()) for s in samples)
+
+    assert len(all_scores) == n_samples
+    assert sorted(all_scores) == list(range(n_samples))
+
+
+def test_dataset_captures_ddp_rank_and_world_size_before_spawn():
+    """Verify rank and world_size are resolved from torch.distributed in __init__ and preserved in spawn workers."""
+    ctx = torch.multiprocessing.get_context("spawn")
+    n_samples = 40
+    world_size = 2
+    table = pa.Table.from_arrays(
+        [pa.array(list(range(n_samples)), type=pa.int64())], names=["id"]
+    )
+
+    per_rank_ids = []
+    for rank in range(world_size):
+        factory = PicklableJobFactory(table)
+        with (
+            patch("torch.distributed.is_available", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch("torch.distributed.get_rank", return_value=rank),
+            patch("torch.distributed.get_world_size", return_value=world_size),
+        ):
+            dataset = FeastIterableDataset(factory, batch_size=8)
+
+        assert dataset.rank == rank
+        assert dataset.world_size == world_size
+
+        # Outside the mock, spawned workers have torch.distributed uninitialized
+        loader = DataLoader(
+            dataset, batch_size=4, num_workers=2, multiprocessing_context=ctx
+        )
+        rank_ids = []
+        for batch in loader:
+            rank_ids.extend(batch["id"].tolist())
+        per_rank_ids.append(rank_ids)
+
+    assert len(per_rank_ids[0]) > 0
+    assert len(per_rank_ids[1]) > 0
+    assert set(per_rank_ids[0]).isdisjoint(set(per_rank_ids[1]))
+    all_collected = per_rank_ids[0] + per_rank_ids[1]
+    assert len(all_collected) == n_samples
+    assert sorted(all_collected) == list(range(n_samples))

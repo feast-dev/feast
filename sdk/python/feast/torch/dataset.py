@@ -176,6 +176,16 @@ class FeastIterableDataset(IterableDataset):
             timeout: Optional query timeout.
         """
         _check_torch_available()
+        if (
+            (rank is None or world_size is None)
+            and torch.distributed.is_available()
+            and torch.distributed.is_initialized()
+        ):
+            if rank is None:
+                rank = torch.distributed.get_rank()
+            if world_size is None:
+                world_size = torch.distributed.get_world_size()
+
         self.retrieval_job_or_factory = retrieval_job_or_factory
         self.batch_size = batch_size
         self.rank = rank
@@ -236,9 +246,6 @@ class FeastIterableDataset(IterableDataset):
                 if batch_len == 0:
                     continue
 
-                if self.field_names is not None:
-                    batch = batch.select(self.field_names)
-
                 if total_shards == 1:
                     sharded_batch = batch
                 elif self.partition_key is not None:
@@ -252,15 +259,18 @@ class FeastIterableDataset(IterableDataset):
                         indices = [
                             i
                             for i, k in enumerate(keys)
-                            if k is not None
-                            and (abs(k) % total_shards) == global_worker_id
+                            if (0 if k is None else abs(k) % total_shards)
+                            == global_worker_id
                         ]
                     else:
                         indices = [
                             i
                             for i, k in enumerate(keys)
-                            if k is not None
-                            and (zlib.crc32(str(k).encode("utf-8")) % total_shards)
+                            if (
+                                0
+                                if k is None
+                                else zlib.crc32(str(k).encode("utf-8")) % total_shards
+                            )
                             == global_worker_id
                         ]
                     if not indices:
@@ -278,6 +288,9 @@ class FeastIterableDataset(IterableDataset):
                     sharded_batch = batch.take(pa.array(indices, type=pa.int64()))
 
                 start_idx += batch_len
+
+                if self.field_names is not None:
+                    sharded_batch = sharded_batch.select(self.field_names)
 
                 if sharded_batch.num_rows == 0:
                     continue
