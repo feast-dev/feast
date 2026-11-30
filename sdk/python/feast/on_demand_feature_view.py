@@ -1024,13 +1024,39 @@ class OnDemandFeatureView(BaseFeatureView):
 
         # Apply the transformation
         assert self.feature_transformation is not None
-        transformed_table = self.feature_transformation.transform_arrow(
-            pa_table, self.features
-        )
+        if self.singleton and self.mode == "python":
+            transformed_table = self._transform_arrow_singleton(pa_table)
+        else:
+            transformed_table = self.feature_transformation.transform_arrow(
+                pa_table, self.features
+            )
 
         # Clean up temporary columns and apply final renaming
         return self._postprocess_arrow_table(
             transformed_table, columns_to_cleanup, full_feature_names
+        )
+
+    def _transform_arrow_singleton(self, pa_table: pyarrow.Table) -> pyarrow.Table:
+        """
+        Run a singleton UDF once per row. It takes and returns the values of a
+        single row, so it cannot be called on the whole table at once.
+        """
+        from feast.types import from_feast_to_pyarrow_type
+
+        udf = cast(PythonTransformation, self.feature_transformation).udf
+        outputs = [udf(row) for row in pa_table.to_pylist()]
+        if not outputs:
+            return pyarrow.Table.from_pydict(
+                {
+                    feature.name: pyarrow.array(
+                        [], type=from_feast_to_pyarrow_type(feature.dtype)
+                    )
+                    for feature in self.features
+                }
+            )
+        columns = dict.fromkeys(name for output in outputs for name in output)
+        return pyarrow.Table.from_pydict(
+            {name: [output.get(name) for output in outputs] for name in columns}
         )
 
     def _preprocess_arrow_table(self, pa_table: pyarrow.Table):
