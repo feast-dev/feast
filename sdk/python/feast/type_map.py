@@ -88,7 +88,28 @@ def _zone_name(tzinfo: Optional[Any]) -> str:
         return key
     name = str(tzinfo)
     # zoneinfo prints as the key; pytz prints the name; offsets print as "UTC-07:00"
+    if not _is_readable_zone_name(name):
+        # pytz and dateutil fixed offsets print as "pytz.FixedOffset(330)" or
+        # "tzoffset(None, 19800)", which _zone_from_name can't read back. pyarrow
+        # returns pytz offsets for an offset-zoned timestamp column, so store the
+        # offset the way datetime.timezone prints it ("UTC+05:30").
+        offset = tzinfo.utcoffset(None)
+        if offset is not None:
+            return str(timezone(offset))
     return name
+
+
+def _is_readable_zone_name(zone: str) -> bool:
+    """Whether ``_zone_from_name`` resolves ``zone`` instead of falling back to UTC."""
+    if _fixed_offset_from_name(zone) is not None:
+        return True
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(zone)
+        return True
+    except Exception:
+        return False
 
 
 def _zone_from_name(zone: str):
@@ -1115,6 +1136,15 @@ def _is_array_like(value: Any) -> bool:
     )
 
 
+def _is_key_value_pairs(value: Any) -> bool:
+    """Return True if *value* is a sequence of (key, value) pairs, the form an
+    Arrow map column takes after ``to_numpy()``, ``to_pylist()`` or a pandas
+    round trip."""
+    return isinstance(value, (list, np.ndarray)) and all(
+        isinstance(pair, (list, tuple, np.ndarray)) and len(pair) == 2 for pair in value
+    )
+
+
 def _convert_scalar_values_to_proto(
     feast_value_type: ValueType,
     values: List[Any],
@@ -1267,6 +1297,9 @@ def _python_value_to_proto_value(
             else:
                 if isinstance(value, str):
                     value = json.loads(value)
+                if _is_key_value_pairs(value):
+                    # An Arrow map column arrives as key/value pairs, not a dict.
+                    value = {key: item for key, item in value}
                 if not isinstance(value, dict):
                     raise TypeError(
                         f"Expected dict for MAP type, got {type(value).__name__}: {value!r}"
@@ -1731,6 +1764,7 @@ def mssql_to_feast_value_type(mssql_type_as_str: str) -> ValueType:
         "char": ValueType.STRING,
         "date": ValueType.UNIX_TIMESTAMP,
         "datetime": ValueType.UNIX_TIMESTAMP,
+        "datetime2": ValueType.UNIX_TIMESTAMP,
         "datetimeoffset": ValueType.UNIX_TIMESTAMP,
         "decimal": ValueType.DECIMAL,
         "float": ValueType.DOUBLE,
@@ -1741,6 +1775,7 @@ def mssql_to_feast_value_type(mssql_type_as_str: str) -> ValueType:
         "numeric": ValueType.DECIMAL,
         "json": ValueType.JSON,
         "real": ValueType.FLOAT,
+        "smalldatetime": ValueType.UNIX_TIMESTAMP,
         "smallint": ValueType.INT32,
         "tinyint": ValueType.INT32,
         "varbinary": ValueType.BYTES,
