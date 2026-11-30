@@ -8,6 +8,7 @@ from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStor
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.types import Int64
+from feast.value_type import ValueType
 
 
 def _entity_key(driver_id: int) -> EntityKeyProto:
@@ -26,7 +27,9 @@ def store_and_view(tmp_path):
         offline_store={"type": "dask"},
         entity_key_serialization_version=3,
     )
-    driver = Entity(name="driver_id", join_keys=["driver_id"])
+    driver = Entity(
+        name="driver_id", join_keys=["driver_id"], value_type=ValueType.INT64
+    )
     view = FeatureView(
         name="driver_stats",
         entities=[driver],
