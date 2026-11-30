@@ -325,10 +325,19 @@ class SqliteOnlineStore(OnlineStore):
         update_set = ", ".join(
             f"{c} = excluded.{c}" for c in columns if c not in pk_cols
         )
+        # Only replace a stored value with one whose event time is not older, so a
+        # late write (a backfill, a delayed push) cannot clobber a newer value. Equal
+        # event times still overwrite, which keeps re-materializing a window working. Rows
+        # written by old releases hold a text event_ts that sorts above any integer, so
+        # they are always replaced rather than left stuck.
+        quoted_table = _quote_id(table_name)
         upsert_sql = (
-            f"INSERT INTO {_quote_id(table_name)} ({col_csv}) "
+            f"INSERT INTO {quoted_table} ({col_csv}) "
             f"VALUES ({placeholders}) "
-            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
+            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set} "
+            f"WHERE {quoted_table}.event_ts IS NULL "
+            f"OR typeof({quoted_table}.event_ts) <> 'integer' "
+            f"OR excluded.event_ts >= {quoted_table}.event_ts;"
         )
 
         with conn:

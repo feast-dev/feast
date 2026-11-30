@@ -1,0 +1,139 @@
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+import pytest
+
+from feast import Entity, FeatureView, Field, FileSource, RepoConfig
+from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
+from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
+from feast.protos.feast.types.Value_pb2 import Value as ValueProto
+from feast.types import Int64
+
+
+def _entity_key(driver_id: int) -> EntityKeyProto:
+    return EntityKeyProto(
+        join_keys=["driver_id"], entity_values=[ValueProto(int64_val=driver_id)]
+    )
+
+
+@pytest.fixture
+def store_and_view(tmp_path):
+    config = RepoConfig(
+        project="write_order",
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+        offline_store={"type": "dask"},
+        entity_key_serialization_version=3,
+    )
+    driver = Entity(name="driver_id", join_keys=["driver_id"])
+    view = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="trips", dtype=Int64)],
+        source=FileSource(path=str(tmp_path / "unused.parquet"), timestamp_field="ts"),
+    )
+    store = SqliteOnlineStore()
+    store.update(config, [], [view], [], [driver], partial=False)
+    return store, config, view
+
+
+def _write(store, config, view, trips: int, ts: datetime, driver_id: int = 1):
+    store.online_write_batch(
+        config,
+        view,
+        [(_entity_key(driver_id), {"trips": ValueProto(int64_val=trips)}, ts, None)],
+        None,
+    )
+
+
+def _read(store, config, view, driver_id: int = 1) -> Optional[int]:
+    _, features = store.online_read(config, view, [_entity_key(driver_id)])[0]
+    return None if features is None else features["trips"].int64_val
+
+
+def test_older_write_does_not_overwrite_newer_value(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    _write(store, config, view, trips=20, ts=now)
+    _write(store, config, view, trips=10, ts=now - timedelta(hours=4))
+
+    assert _read(store, config, view) == 20
+
+
+def test_newer_and_equal_event_time_writes_overwrite(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    _write(store, config, view, trips=10, ts=now - timedelta(hours=4))
+    _write(store, config, view, trips=20, ts=now)
+    assert _read(store, config, view) == 20
+
+    # Re-materializing the same window rewrites rows with the same event time.
+    _write(store, config, view, trips=30, ts=now)
+    assert _read(store, config, view) == 30
+
+
+def test_out_of_order_rows_in_one_batch_keep_latest(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    store.online_write_batch(
+        config,
+        view,
+        [
+            (
+                _entity_key(1),
+                {"trips": ValueProto(int64_val=trips)},
+                now - timedelta(hours=age),
+                None,
+            )
+            for trips, age in [(3, 1), (2, 2), (1, 3)]
+        ],
+        None,
+    )
+
+    assert _read(store, config, view) == 3
+
+
+def test_stale_write_for_one_entity_does_not_block_others(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    _write(store, config, view, trips=20, ts=now, driver_id=1)
+    store.online_write_batch(
+        config,
+        view,
+        [
+            (
+                _entity_key(1),
+                {"trips": ValueProto(int64_val=5)},
+                now - timedelta(hours=1),
+                None,
+            ),
+            (_entity_key(2), {"trips": ValueProto(int64_val=7)}, now, None),
+        ],
+        None,
+    )
+
+    assert _read(store, config, view, driver_id=1) == 20
+    assert _read(store, config, view, driver_id=2) == 7
+
+
+def test_legacy_text_event_ts_row_is_still_replaced(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    _write(store, config, view, trips=1, ts=now - timedelta(hours=4))
+    conn = store._get_conn(config)
+    with conn:
+        # Releases before the epoch adapter stored event_ts as ISO text.
+        conn.execute(
+            "UPDATE write_order_driver_stats SET event_ts = '2024-01-01 00:00:00'"
+        )
+
+    _write(store, config, view, trips=2, ts=now)
+
+    assert _read(store, config, view) == 2
