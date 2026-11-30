@@ -93,13 +93,14 @@ class LocalJoinNode(LocalNode):
 
         # If entity_df is provided, join it in last
         if context.entity_df is not None:
-            entity_df = self.backend.from_arrow(pa.Table.from_pandas(context.entity_df))
+            entity_table = pa.Table.from_pandas(context.entity_df)
+            entity_df = self.backend.from_arrow(entity_table)
 
-            # Infer from the pandas dtypes: the inference does not recognise
-            # the datetime dtypes of other backends (e.g. Polars).
-            entity_schema = dict(
-                zip(context.entity_df.columns, context.entity_df.dtypes)
-            )
+            # Infer from the pandas dtypes of the Arrow schema: the inference
+            # does not recognise the datetime dtypes of other backends (e.g.
+            # Polars), and Arrow normalises object-backed datetimes.
+            entity_pandas_dtypes = entity_table.schema.empty_table().to_pandas().dtypes
+            entity_schema = dict(zip(entity_pandas_dtypes.index, entity_pandas_dtypes))
             entity_ts_col = infer_entity_timestamp_column(entity_schema)
 
             if entity_ts_col != ENTITY_TS_ALIAS:
