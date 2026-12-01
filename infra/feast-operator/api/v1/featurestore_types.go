@@ -1208,4 +1208,3 @@ type FeatureStoreList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []FeatureStore `json:"items"`
 }
-
