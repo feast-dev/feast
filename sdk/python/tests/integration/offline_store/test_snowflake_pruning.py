@@ -8,7 +8,7 @@ still returned.
 """
 
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -244,5 +244,58 @@ def test_pruning_lower_bound_uses_utc_elapsed_time_across_dst():
         ).to_df()
 
         assert df["value"].iloc[0] == 7.0
+    finally:
+        environment.teardown()
+
+
+def test_pruning_upper_bound_keeps_fall_back_repeated_hour():
+    """Padding the upper bound must not reset the DST fold.
+
+    With coerce_tz_aware disabled, the maximum entity timestamp keeps its
+    ZoneInfo. ``2025-11-02 01:30`` in America/New_York is ambiguous; ``fold=1``
+    is the second occurrence, 06:30 UTC. Adding the padding to that datetime
+    resets ``fold`` to 0 (PEP 495), so the upper bound renders as
+    05:30:00.001 UTC. A feature at 06:00 UTC, in the repeated hour, is eligible
+    for the ASOF join and must not be pruned.
+    """
+    environment = _make_environment()
+    environment.setup()
+    store = environment.feature_store
+    try:
+        feature_table = _create_table(
+            environment,
+            "fall_back_features",
+            '"driver_id" INT, "event_timestamp" TIMESTAMP_NTZ(9), "value" FLOAT',
+        )
+        _execute(
+            environment,
+            f'INSERT INTO "{feature_table}" VALUES '
+            "(1, TIMESTAMP '2025-11-02 06:00:00.000000000', 9.0)",
+        )
+
+        driver = Entity(name="driver", join_keys=["driver_id"])
+        feature_view = _driver_view(
+            "fall_back_fv", _feature_source(feature_table), ttl=timedelta(days=1)
+        )
+        store.apply([driver, feature_view])
+
+        store.config.coerce_tz_aware = False
+        ambiguous = datetime(
+            2025, 11, 2, 1, 30, tzinfo=ZoneInfo("America/New_York"), fold=1
+        )
+        entity_df = pd.DataFrame(
+            {
+                "driver_id": [1],
+                "event_timestamp": pd.Series([pd.Timestamp(ambiguous)]),
+            }
+        )
+        assert entity_df["event_timestamp"].max().to_pydatetime().fold == 1
+
+        df = store.get_historical_features(
+            entity_df=entity_df,
+            features=["fall_back_fv:value"],
+        ).to_df()
+
+        assert df["value"].iloc[0] == 9.0
     finally:
         environment.teardown()

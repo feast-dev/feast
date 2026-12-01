@@ -1407,11 +1407,15 @@ def _pruning_timestamp_range(
 
     The maximum is padded by a millisecond because Python datetimes hold
     microseconds while the uploaded entity rows and feature table can hold
-    nanoseconds.
+    nanoseconds. It is converted to UTC first: datetime arithmetic resets
+    ``fold`` (PEP 495), so padding an ambiguous fall-back time in its own zone
+    would move the bound an hour earlier.
     """
     min_ts, max_ts = entity_df_event_timestamp_range
     if min_ts.tzinfo is not None:
         min_ts = min_ts.astimezone(timezone.utc)
+    if max_ts.tzinfo is not None:
+        max_ts = max_ts.astimezone(timezone.utc)
     return min_ts, max_ts + timedelta(milliseconds=1)
 
 
