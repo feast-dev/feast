@@ -35,6 +35,7 @@ def create_offline_store_retrieval_job(
     context: ExecutionContext,
     start_time: Optional[datetime] = None,
     end_time: Optional[datetime] = None,
+    allow_pull_latest: bool = True,
 ) -> RetrievalJob:
     """
     Create a retrieval job for the offline store.
@@ -44,12 +45,19 @@ def create_offline_store_retrieval_job(
         context:
         start_time:
         end_time:
+        allow_pull_latest: Whether this job may pull only the latest feature
+            values for each entity when ``pull_latest_features`` is enabled.
+            False when later DAG nodes, such as aggregations or a
+            transformation, need all feature values in the time range.
     Returns:
 
     """
     offline_store = context.offline_store
 
-    pull_latest = context.repo_config.materialization_config.pull_latest_features
+    pull_latest = (
+        allow_pull_latest
+        and context.repo_config.materialization_config.pull_latest_features
+    )
 
     if pull_latest:
         if not start_time or not end_time:
