@@ -231,8 +231,7 @@ docs = ["feast[ci]"]
 # used for the 'feature-server' container image build
 minimal = ["feast[aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry, grpcio, k8s, duckdb, mcp, milvus, mcp-server]"]
 setuptools = [
-    # https://amitylearning.vercel.app/?question=git-1742419854670&update=1742342400027
-    "setuptools>=60,<81",
+    "setuptools>=60",
 ]
 
 [project.urls]
@@ -255,8 +254,7 @@ feast = "feast.infra.data_sources.mlflow.auth:FeastMLflowHeaderProvider"
 [build-system]
 requires = [
   "pybindgen==0.22.0",
-  # https://amitylearning.vercel.app/?question=git-1742419854670&update=1742342400027
-  "setuptools>=60,<81",
+  "setuptools>=60",
   "setuptools_scm>=6.2",
   "sphinx!=4.0.0",
   "wheel>=0.46.2",
