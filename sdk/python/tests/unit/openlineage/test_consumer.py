@@ -205,13 +205,42 @@ class TestQueryEndpoints:
         for evt in resp.json()["events"]:
             assert evt["job_namespace"] == "ns-a"
 
+    def test_get_events_pagination(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        self._ingest(
+            client,
+            [_make_run_event(job_name=f"job-{i}", run_id=f"run-{i}") for i in range(3)],
+        )
+        resp = client.get("/api/v1/lineage/openlineage/events?limit=1&offset=0")
+        assert resp.status_code == 200
+        body = resp.json()
+        # total is the real count across all pages, not the page length.
+        assert len(body["events"]) == 1
+        assert body["total"] >= 3
+
     def test_get_jobs(self, app_no_key):
         app, _ = app_no_key
         client = TestClient(app)
         self._ingest(client, [_make_run_event()])
         resp = client.get("/api/v1/lineage/openlineage/jobs")
         assert resp.status_code == 200
-        assert len(resp.json()["jobs"]) >= 1
+        body = resp.json()
+        assert len(body["jobs"]) >= 1
+        assert body["total"] >= 1
+
+    def test_get_jobs_pagination(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        self._ingest(
+            client,
+            [_make_run_event(job_name=f"job-{i}", run_id=f"run-{i}") for i in range(3)],
+        )
+        resp = client.get("/api/v1/lineage/openlineage/jobs?limit=1&offset=0")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["jobs"]) == 1
+        assert body["total"] >= 3
 
     def test_get_datasets(self, app_no_key):
         app, _ = app_no_key

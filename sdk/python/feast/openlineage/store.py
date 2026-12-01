@@ -473,6 +473,23 @@ class OpenLineageStore:
             rows = conn.execute(query).fetchall()
             return [dict(row._mapping) for row in rows]
 
+    def count_events(
+        self,
+        namespace: Optional[str] = None,
+        job_name: Optional[str] = None,
+        namespaces: Optional[List[str]] = None,
+    ) -> int:
+        tbl = OL_TABLES["events"]
+        query = select(func.count()).select_from(tbl)
+        if namespace:
+            query = query.where(tbl.c.job_namespace == namespace)
+        elif namespaces is not None:
+            query = query.where(tbl.c.job_namespace.in_(namespaces))
+        if job_name:
+            query = query.where(tbl.c.job_name == job_name)
+        with self._engine.connect() as conn:
+            return conn.execute(query).scalar() or 0
+
     def get_jobs(
         self,
         namespaces: Optional[List[str]] = None,

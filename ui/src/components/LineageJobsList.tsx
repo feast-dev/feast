@@ -15,6 +15,8 @@ import {
   EuiFlyoutBody,
   EuiDescriptionList,
   EuiHorizontalRule,
+  CriteriaWithPagination,
+  Pagination,
 } from "@elastic/eui";
 import type { OpenLineageJob } from "../queries/useLoadOpenLineageGraph";
 import { useLoadOpenLineageJobs } from "../queries/useLoadOpenLineageGraph";
@@ -187,7 +189,13 @@ const JobRunHistory: React.FC<{ job: OpenLineageJob }> = ({ job }) => {
 const LineageJobsList: React.FC = () => {
   const [search, setSearch] = useState("");
   const [selectedJob, setSelectedJob] = useState<OpenLineageJob | null>(null);
-  const { data, isLoading, isError } = useLoadOpenLineageJobs();
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const { data, isLoading, isError } = useLoadOpenLineageJobs({
+    limit: pageSize,
+    offset: pageIndex * pageSize,
+  });
+  const totalItemCount = data?.total ?? 0;
 
   const jobs = useMemo(() => {
     const all = (data?.jobs || []).filter(
@@ -245,13 +253,27 @@ const LineageJobsList: React.FC = () => {
     );
   }
 
+  const onTableChange = ({ page }: CriteriaWithPagination<OpenLineageJob>) => {
+    if (page) {
+      setPageIndex(page.index);
+      setPageSize(page.size);
+    }
+  };
+
+  const pagination: Pagination = {
+    pageIndex,
+    pageSize,
+    totalItemCount,
+    pageSizeOptions: [20, 50, 100],
+  };
+
   return (
     <>
       <EuiPanel>
         <EuiFlexGroup justifyContent="spaceBetween" alignItems="center">
           <EuiFlexItem grow={false}>
             <EuiTitle size="s">
-              <h2>Jobs ({jobs.length})</h2>
+              <h2>Jobs ({totalItemCount})</h2>
             </EuiTitle>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#69707D" }}>
               Catalog of all OpenLineage jobs. Runtime transforms (materialize,
@@ -272,6 +294,8 @@ const LineageJobsList: React.FC = () => {
         <EuiSpacer size="m" />
         <EuiBasicTable
           items={jobs}
+          pagination={pagination}
+          onChange={onTableChange}
           rowProps={(job: OpenLineageJob) => ({
             onClick: () => setSelectedJob(job),
             style: { cursor: "pointer" },
