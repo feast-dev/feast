@@ -53,6 +53,7 @@ from feast.permissions.auth_model import AuthConfig, NoAuthConfig
 from feast.permissions.permission import Permission
 from feast.project import Project
 from feast.project_metadata import ProjectMetadata
+from feast.proto_utils import serialize_data_source
 from feast.protos.feast.core.FeatureViewVersion_pb2 import FeatureViewVersionRecord
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
@@ -685,6 +686,13 @@ class Registry(BaseRegistry):
             existing_proto.spec.stream_source.CopyFrom(
                 updated_fv.stream_source.to_proto()
             )
+        # LabelViewSpec has a single optional `source` field instead
+        if isinstance(updated_fv, LabelView):
+            source_proto = serialize_data_source(updated_fv.source)
+            if source_proto is not None:
+                existing_proto.spec.source.CopyFrom(source_proto)
+            else:
+                existing_proto.spec.ClearField("source")
 
         # Update or clear version pin
         if hasattr(existing_proto.meta, "current_version_number") and hasattr(
@@ -1512,6 +1520,11 @@ class Registry(BaseRegistry):
 
         Returns: Returns a RegistryProto object which represents the state of the registry
         """
+        # Serve a valid cache without taking _refresh_lock, so that cached reads
+        # do not wait for a refresh stuck on a slow registry download
+        if allow_cache and self.is_cache_valid() and not self._registry_file_changed():
+            return self.cached_registry_proto
+
         with self._refresh_lock:
             # For file-based registries in sync mode, check file modification time
             # to detect changes immediately, not just based on TTL
@@ -1526,7 +1539,6 @@ class Registry(BaseRegistry):
                     current_mtime = self._file_path.stat().st_mtime
                     if self._file_mtime is None or current_mtime > self._file_mtime:
                         file_modified = True
-                        self._file_mtime = current_mtime
                 except (OSError, FileNotFoundError):
                     file_modified = True
 
@@ -1562,6 +1574,16 @@ class Registry(BaseRegistry):
                     pass
 
             return registry_proto
+
+    def _registry_file_changed(self) -> bool:
+        """Checks the sync-mode registry file mtime without updating _file_mtime."""
+        if self.cache_mode != "sync" or self._file_path is None:
+            return False
+        try:
+            current_mtime = self._file_path.stat().st_mtime
+        except OSError:
+            return True
+        return self._file_mtime is None or current_mtime > self._file_mtime
 
     def _check_conflicting_feature_view_names(
         self, feature_view: BaseFeatureView, project: str
