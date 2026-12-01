@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import Mock
 
 import pytest
@@ -457,3 +458,102 @@ def test_registry_server_preserves_commit_flag_for_non_file_registry():
 
     assert mock_apply.call_args.kwargs["commit"] is False
     assert mock_delete.call_args.kwargs["commit"] is False
+
+
+def test_apply_is_serialized_with_concurrent_uncached_read(tmp_path):
+    """An uncached read must not replace the proto while a mutation is in flight.
+
+    The reader is held inside the store read until the mutation is between its
+    in-memory change and its commit. Without serialization that interleaving
+    installs the stale proto, the commit persists it, and the acknowledged
+    write is lost even though the RPC returned success.
+    """
+    from feast.entity import Entity
+    from feast.infra.registry.registry import Registry
+    from feast.repo_config import RegistryConfig
+    from feast.value_type import ValueType
+
+    no_security_manager()
+    config = RegistryConfig(path=str(tmp_path / "registry.db"))
+    registry = Registry("test_project", config, None)
+    registry.apply_entity(
+        Entity(name="existing", join_keys=["id"], value_type=ValueType.INT64),
+        project="test_project",
+        commit=True,
+    )
+    server = RegistryServer(registry=registry)
+
+    mutation_in_commit = threading.Event()
+    release_commit = threading.Event()
+    read_started = threading.Event()
+    release_read = threading.Event()
+    reader_result: dict = {}
+
+    real_commit = registry.commit
+
+    def blocking_commit(*args, **kwargs):
+        mutation_in_commit.set()
+        assert release_commit.wait(timeout=10)
+        return real_commit(*args, **kwargs)
+
+    registry.commit = blocking_commit  # type: ignore[method-assign]
+
+    store = registry._registry_store
+    real_get_registry_proto = store.get_registry_proto
+    reader_thread = None
+
+    def tracking_get_registry_proto():
+        if threading.current_thread() is reader_thread:
+            read_started.set()
+            assert release_read.wait(timeout=10)
+        return real_get_registry_proto()
+
+    store.get_registry_proto = tracking_get_registry_proto  # type: ignore[method-assign]
+
+    def apply_entity():
+        server.ApplyEntity(
+            RegistryServer_pb2.ApplyEntityRequest(
+                entity=Entity(
+                    name="fresh", join_keys=["id"], value_type=ValueType.INT64
+                ).to_proto(),
+                project="test_project",
+                commit=False,
+            ),
+            None,
+        )
+
+    def read_uncached():
+        reader_result["names"] = [
+            entity.name
+            for entity in registry.list_entities(
+                project="test_project", allow_cache=False
+            )
+        ]
+
+    mutation_thread = threading.Thread(target=apply_entity)
+    mutation_thread.start()
+    assert mutation_in_commit.wait(timeout=10)
+
+    reader_thread = threading.Thread(target=read_uncached)
+    reader_thread.start()
+
+    if read_started.wait(timeout=2):
+        # The read reached the store while the mutation was still uncommitted.
+        # Let it install the stale proto before the mutation commits.
+        release_read.set()
+        reader_thread.join(timeout=10)
+
+    release_commit.set()
+    mutation_thread.join(timeout=10)
+    release_read.set()
+    reader_thread.join(timeout=10)
+
+    assert not mutation_thread.is_alive()
+    assert not reader_thread.is_alive()
+    assert "fresh" in reader_result["names"]
+
+    reloaded = Registry("test_project", config, None)
+    assert "fresh" in [
+        entity.name
+        for entity in reloaded.list_entities(project="test_project", allow_cache=False)
+    ]
