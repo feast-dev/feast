@@ -3,6 +3,7 @@ USER 0
 WORKDIR /src
 RUN npm install -g yarn && rm -rf /root/.npm
 COPY ui ./ui
+COPY protos ./protos
 RUN mkdir -p sdk/python/feast/ui && \
     cd ui && yarn install --frozen-lockfile && npm run build --omit=dev && \
     rm -rf ../sdk/python/feast/ui/build && \
