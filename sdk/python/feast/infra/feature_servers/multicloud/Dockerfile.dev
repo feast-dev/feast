@@ -1,10 +1,19 @@
+FROM registry.access.redhat.com/ubi10/nodejs-22:latest AS ui-builder
+USER 0
+WORKDIR /src
+RUN npm install -g yarn && rm -rf /root/.npm
+COPY ui ./ui
+RUN mkdir -p sdk/python/feast/ui && \
+    cd ui && yarn install --frozen-lockfile && npm run build --omit=dev && \
+    rm -rf ../sdk/python/feast/ui/build && \
+    cp -r build ../sdk/python/feast/ui/build && \
+    rm -rf node_modules
+
 FROM registry.access.redhat.com/ubi9/python-312-minimal:latest
 
 USER 0
-RUN microdnf module enable -y nodejs:22 && \
-    microdnf install -y nodejs npm git make gcc libpq-devel python3.12-devel && \
+RUN microdnf install -y git make gcc libpq-devel python3.12-devel && \
     microdnf clean all
-RUN npm install -g yarn && rm -rf .npm
 USER 1001
 
 COPY --chown=1001:0 .git ${APP_ROOT}/src/.git
@@ -12,12 +21,9 @@ COPY --chown=1001:0 pyproject.toml README.md Makefile ${APP_ROOT}/src/
 COPY --chown=1001:0 protos ${APP_ROOT}/src/protos
 COPY --chown=1001:0 ui ${APP_ROOT}/src/ui
 COPY --chown=1001:0 sdk/python ${APP_ROOT}/src/sdk/python
+COPY --from=ui-builder --chown=1001:0 /src/sdk/python/feast/ui/build ${APP_ROOT}/src/sdk/python/feast/ui/build
 
 WORKDIR ${APP_ROOT}/src
-RUN make build-ui && \
-    rm -rf ui/node_modules ui/build && \
-    npm cache clean --force && \
-    yarn cache clean --all
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 ENV UV_CACHE_DIR=/tmp/uv-cache
