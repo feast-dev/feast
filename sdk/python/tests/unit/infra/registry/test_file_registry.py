@@ -19,7 +19,7 @@ from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
 from feast.stream_feature_view import StreamFeatureView
 from feast.types import Float32
-from feast.utils import _utc_now
+from feast.utils import _utc_now, make_tzaware
 from feast.value_type import ValueType
 
 
@@ -80,6 +80,53 @@ def test_apply_batch_feature_view_stores_changed_udf(file_registry, mode):
     stored = file_registry.get_feature_view("driver_bfv", "test_project")
     assert type(stored.feature_transformation) is type(view_a.feature_transformation)
     assert stored.feature_transformation.udf_string == "udf_b source"
+
+
+@pytest.mark.parametrize(
+    "mode,value,expected_count",
+    [
+        ("keep_all", None, 10),
+        ("coalesce", None, 1),
+        ("max_count", 3, 3),
+    ],
+)
+def test_apply_materialization_respects_retention(mode, value, expected_count):
+    """apply_materialization bounds the interval list per the configured policy."""
+    fd, registry_path = tempfile.mkstemp()
+    config = RegistryConfig(
+        path=registry_path,
+        materialization_intervals_retention_mode=mode,
+        materialization_intervals_retention_value=value,
+    )
+    registry = Registry("test_project", config, None)
+    try:
+        entity = Entity(name="driver", join_keys=["driver_id"])
+        registry.apply_entity(entity, "test_project")
+        file_source, _ = _make_sources()
+        fv = FeatureView(
+            name="driver_fv",
+            entities=[entity],
+            source=file_source,
+            schema=[Field(name="out", dtype=Float32)],
+            ttl=timedelta(days=1),
+        )
+        registry.apply_feature_view(fv, "test_project")
+
+        base = make_tzaware(_utc_now())
+        for i in range(10):
+            registry.apply_materialization(
+                fv,
+                "test_project",
+                base + timedelta(minutes=5 * i),
+                base + timedelta(minutes=5 * (i + 1)),
+            )
+
+        stored = registry.get_feature_view("driver_fv", "test_project")
+        assert len(stored.materialization_intervals) == expected_count
+        # Every mode preserves the materialization cursor.
+        assert stored.most_recent_end_time == base + timedelta(minutes=5 * 10)
+    finally:
+        registry.teardown()
 
 
 @pytest.mark.parametrize("change", ["constant", "default", "closure"])
