@@ -1209,6 +1209,3 @@ type FeatureStoreList struct {
 	Items           []FeatureStore `json:"items"`
 }
 
-func init() {
-	SchemeBuilder.Register(&FeatureStore{}, &FeatureStoreList{})
-}
