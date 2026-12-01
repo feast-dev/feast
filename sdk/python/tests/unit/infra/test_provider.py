@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from unittest.mock import Mock
@@ -28,7 +29,19 @@ from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 from feast.infra.passthrough_provider import PassthroughProvider
 from feast.saved_dataset import SavedDataset
 from feast.type_map import feast_value_type_to_python_type
-from feast.types import Array, FeastType, Int64, Json, Map, ScalarMap, String, Struct
+from feast.types import (
+    Array,
+    FeastType,
+    Int64,
+    Json,
+    Map,
+    ScalarMap,
+    Set,
+    String,
+    Struct,
+    TimeUuid,
+    Uuid,
+)
 from feast.utils import _get_column_names
 from feast.value_type import ValueType
 
@@ -196,3 +209,55 @@ def test_ingest_dict_feature_values_with_numpy_and_missing_values(
 
 def test_ingest_dict_feature_column_named_self() -> None:
     assert _ingest(Map, [{"a": 1}], field_mapping={"self": "payload"}) == [{"a": 1}]
+
+
+_UUID = uuid.UUID("16fd2706-8baf-433b-82eb-8c7fada847da")
+_TIME_UUID = uuid.UUID("a8098c1a-f86e-11da-bd1a-00112444be1e")
+
+
+@pytest.mark.parametrize(
+    "dtype,values",
+    [
+        (Uuid, [_UUID, _TIME_UUID]),
+        (Uuid, [_UUID, None]),
+        (TimeUuid, [_TIME_UUID, _TIME_UUID]),
+        (Array(Uuid), [[_UUID, _TIME_UUID], [_UUID]]),
+        (Array(TimeUuid), [[_TIME_UUID], [_TIME_UUID]]),
+        (Set(Uuid), [{_UUID, _TIME_UUID}, {_UUID}]),
+        (Set(TimeUuid), [{_TIME_UUID}, {_TIME_UUID}]),
+    ],
+)
+def test_ingest_uuid_feature_values(dtype: FeastType, values: List[Any]) -> None:
+    assert _ingest(dtype, values) == values
+
+
+def test_ingest_uuid_feature_values_with_field_mapping() -> None:
+    assert _ingest(Uuid, [_UUID], field_mapping={"raw": "payload"}) == [_UUID]
+
+
+def test_ingest_uuid_entity_key() -> None:
+    entity = Entity(name="session", join_keys=["session_id"], value_type=ValueType.UUID)
+    fv = FeatureView(
+        name="fv",
+        entities=[entity],
+        ttl=timedelta(days=1),
+        source=FileSource(path="unused.parquet", timestamp_field="event_timestamp"),
+        schema=[
+            Field(name="session_id", dtype=Uuid),
+            Field(name="score", dtype=Int64),
+        ],
+    )
+    df = pd.DataFrame(
+        {
+            "session_id": [_UUID, _TIME_UUID],
+            "event_timestamp": [datetime(2026, 1, 1, tzinfo=timezone.utc)] * 2,
+            "score": [1, 2],
+        }
+    )
+
+    rows = PassthroughProvider._prep_rows_to_write_for_ingestion(fv, df)
+
+    assert [row[0].entity_values[0].uuid_val for row in rows] == [
+        str(_UUID),
+        str(_TIME_UUID),
+    ]
