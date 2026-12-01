@@ -254,6 +254,17 @@ class Registry(BaseRegistry):
             else False
         )
 
+        self.materialization_intervals_retention_mode = (
+            registry_config.materialization_intervals_retention_mode
+            if registry_config is not None
+            else "keep_all"
+        )
+        self.materialization_intervals_retention_value = (
+            registry_config.materialization_intervals_retention_value
+            if registry_config is not None
+            else None
+        )
+
         self.cache_mode = (
             registry_config.cache_mode if registry_config is not None else "sync"
         )
@@ -1067,8 +1078,11 @@ class Registry(BaseRegistry):
                 existing_feature_view = FeatureView.from_proto(
                     existing_feature_view_proto
                 )
-                existing_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
@@ -1092,8 +1106,11 @@ class Registry(BaseRegistry):
                 existing_stream_feature_view = StreamFeatureView.from_proto(
                     existing_stream_feature_view_proto
                 )
-                existing_stream_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_stream_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_stream_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
