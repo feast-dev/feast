@@ -51,6 +51,7 @@ class RayReadNode(DAGNode):
         config: RayComputeEngineConfig,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -58,6 +59,7 @@ class RayReadNode(DAGNode):
         self.config = config
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the read operation to load data from the offline store."""
@@ -68,6 +70,7 @@ class RayReadNode(DAGNode):
                 context=context,
                 start_time=self.start_time,
                 end_time=self.end_time,
+                allow_pull_latest=self.allow_pull_latest,
             )
 
             if hasattr(retrieval_job, "to_ray_dataset"):

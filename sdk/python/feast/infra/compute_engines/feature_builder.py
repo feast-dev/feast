@@ -78,6 +78,17 @@ class FeatureBuilder(ABC):
     def _should_dedupe(self, view):
         return isinstance(self.task, HistoricalRetrievalTask) or self.task.only_latest
 
+    def _can_pull_latest(self, view) -> bool:
+        """Whether the source node may pull only the latest feature values for each
+        entity without changing what the rest of the DAG computes."""
+        return (
+            isinstance(self.task, MaterializationTask)
+            and self.task.only_latest
+            and not self._should_aggregate(view)
+            and not self._should_transform(view)
+            and not getattr(view, "filter", None)
+        )
+
     def _build(self, view, input_nodes: Optional[List[DAGNode]]) -> DAGNode:
         # Step 1: build source node
         if view.data_source:
