@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta
 from typing import (
     Any,
@@ -74,6 +75,22 @@ _DICT_VALUE_TYPES = frozenset(
 )
 
 
+# Feature and entity types whose DataFrame values can be uuid.UUID objects.
+# pa.Table.from_pandas can't take those: older pyarrow raises, newer pyarrow infers
+# its uuid extension type, which to_numpy() returns as bytes, and lists of UUIDs
+# fail. Their string form gives the same proto value.
+_UUID_VALUE_TYPES = frozenset(
+    {
+        ValueType.UUID,
+        ValueType.TIME_UUID,
+        ValueType.UUID_LIST,
+        ValueType.TIME_UUID_LIST,
+        ValueType.UUID_SET,
+        ValueType.TIME_UUID_SET,
+    }
+)
+
+
 def _dict_feature_columns(
     feature_view: Union[BaseFeatureView, FeatureView, OnDemandFeatureView],
     df: pd.DataFrame,
@@ -92,6 +109,34 @@ def _dict_feature_columns(
         if feature_name in dict_features:
             columns[column] = (feature_name, dict_features[feature_name])
     return columns
+
+
+def _uuid_columns(
+    feature_view: Union[BaseFeatureView, FeatureView, OnDemandFeatureView],
+    df: pd.DataFrame,
+    column_to_feature: Dict[str, str],
+) -> List[str]:
+    """Return the DataFrame columns that hold UUID-typed features or join keys."""
+    fields = [*feature_view.features, *getattr(feature_view, "entity_columns", [])]
+    uuid_names = {
+        field.name
+        for field in fields
+        if field.dtype.to_value_type() in _UUID_VALUE_TYPES
+    }
+    return [
+        column
+        for column in df.columns
+        if column_to_feature.get(column, column) in uuid_names
+    ]
+
+
+def _uuid_to_str(value: Any) -> Any:
+    """Turn uuid.UUID values into strings, also inside lists and sets."""
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (list, tuple, set, np.ndarray)):
+        return [_uuid_to_str(item) for item in value]
+    return value
 
 
 def _to_python_value(value: Any) -> Any:
@@ -459,11 +504,14 @@ class PassthroughProvider(Provider):
         else:
             column_to_feature = {}
         dict_columns = _dict_feature_columns(feature_view, df, column_to_feature)
-        if dict_columns:
-            # Arrow gets an all-null placeholder; the real values are set below.
+        uuid_columns = _uuid_columns(feature_view, df, column_to_feature)
+        if dict_columns or uuid_columns:
             df_for_arrow = df.copy()
+            # Arrow gets an all-null placeholder; the real values are set below.
             for column in dict_columns:
                 df_for_arrow[column] = None
+            for column in uuid_columns:
+                df_for_arrow[column] = [_uuid_to_str(value) for value in df[column]]
         else:
             df_for_arrow = df
 
