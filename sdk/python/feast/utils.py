@@ -889,7 +889,7 @@ def _augment_response_with_on_demand_transforms(
     requested_on_demand_feature_views: List["OnDemandFeatureView"],
     full_feature_names: bool,
     feature_types: Optional[Dict[str, "ValueType"]] = None,
-):
+) -> Set[str]:
     """Computes on demand feature values and adds them to the result rows.
 
     Assumes that 'online_features_response' already contains the necessary request data and input feature
@@ -903,6 +903,9 @@ def _augment_response_with_on_demand_transforms(
         full_feature_names: A boolean that provides the option to add the feature view prefixes to the feature names,
             changing them from the format "feature" to "feature_view__feature" (e.g., "daily_transactions" changes to
             "customer_fv__daily_transactions").
+
+    Returns:
+        The names of the on demand feature values added to the result rows.
     """
     from feast.online_response import OnlineResponse
 
@@ -1091,6 +1094,8 @@ def _augment_response_with_on_demand_transforms(
                         event_timestamps=[Timestamp()] * len(proto_values[feature_idx]),
                     )
                 )
+
+    return odfv_result_names
 
 
 def _get_entity_maps(
