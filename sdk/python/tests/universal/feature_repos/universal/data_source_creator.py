@@ -12,6 +12,10 @@ from feast.saved_dataset import SavedDatasetStorage
 
 
 class DataSourceCreator(ABC):
+    # Whether the offline store's batch write can write into the sources this
+    # creator makes. Tests that write to a source skip when it is False.
+    supports_offline_writes: bool = True
+
     def __init__(self, project_name: str, *args, **kwargs):
         self.project_name = project_name
 
