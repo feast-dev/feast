@@ -14,20 +14,24 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 
-from feast.entity import Entity
-from feast.feature_view import FeatureView
-from feast.infra.offline_stores.snowflake_source import SnowflakeSource
-from feast.infra.utils.snowflake.snowflake_utils import (
+# Skip at collection time when the snowflake extra is not installed (e.g. the
+# duckdb integration job); the skipif marker below only applies after import.
+pytest.importorskip("snowflake.connector")
+
+from feast.entity import Entity  # noqa: E402
+from feast.feature_view import FeatureView  # noqa: E402
+from feast.infra.offline_stores.snowflake_source import SnowflakeSource  # noqa: E402
+from feast.infra.utils.snowflake.snowflake_utils import (  # noqa: E402
     GetSnowflakeConnection,
     execute_snowflake_statement,
 )
-from tests.universal.feature_repos.integration_test_repo_config import (
+from tests.universal.feature_repos.integration_test_repo_config import (  # noqa: E402
     IntegrationTestRepoConfig,
 )
-from tests.universal.feature_repos.repo_configuration import (
+from tests.universal.feature_repos.repo_configuration import (  # noqa: E402
     construct_test_environment,
 )
-from tests.universal.feature_repos.universal.data_sources.snowflake import (
+from tests.universal.feature_repos.universal.data_sources.snowflake import (  # noqa: E402
     SnowflakeDataSourceCreator,
 )
 
