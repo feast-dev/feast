@@ -76,10 +76,39 @@ class SecurityManager:
     def permissions(self) -> list[Permission]:
         """
         Returns:
-            list[Permission]: the `Permission`s configured for the current request's project.
+            list[Permission]: the `Permission`s enforced for the current request's project.
+
+        A project that defines no permissions of its own falls back to the
+        server project's permissions, so a client cannot escape enforcement by
+        targeting a project (for example a newly created one) that has none.
         """
-        project = self._current_project.get() or self._project
-        return self._registry.list_permissions(project=project)
+        current_project = self._current_project.get() or self._project
+        perms = self._registry.list_permissions(project=current_project)
+        if not perms and current_project != self._project:
+            perms = self._registry.list_permissions(project=self._project)
+        return perms
+
+    def _registry_defines_permissions(self) -> bool:
+        """Whether any project in the registry defines permissions.
+
+        When the effective permission set for a request is empty, this decides
+        whether that means "unconfigured registry -> grant authenticated users
+        full access" (no permissions defined anywhere) or "enforcing registry
+        -> deny a project that has no permissions" (permissions defined for
+        some other project). Reads bypass the cache (``allow_cache=False``) so a
+        stale snapshot cannot misreport an enforcing registry as unconfigured.
+        """
+        try:
+            for project in self._registry.list_projects(allow_cache=False):
+                if self._registry.list_permissions(
+                    project=project.name, allow_cache=False
+                ):
+                    return True
+        except Exception:
+            # Fail closed: if the registry state cannot be determined, enforce.
+            logger.exception("Failed to determine registry permission state")
+            return True
+        return False
 
     def assert_permissions(
         self,
@@ -104,12 +133,23 @@ class SecurityManager:
         Raises:
             FeastPermissionError: If the current user is not authorized to execute all the requested actions on the given resources.
         """
+        permissions = self.permissions
+        user = self.current_user if self.current_user is not None else User("", [])
+        # Only probe registry-wide permission state for an authenticated user:
+        # an unauthenticated request is denied regardless, so it must not reach
+        # the uncached registry reads behind this check.
+        deny_if_empty = (
+            not permissions
+            and bool(user.username)
+            and self._registry_defines_permissions()
+        )
         return enforce_policy(
-            permissions=self.permissions,
-            user=self.current_user if self.current_user is not None else User("", []),
+            permissions=permissions,
+            user=user,
             resources=resources,
             actions=actions if isinstance(actions, list) else [actions],
             filter_only=filter_only,
+            deny_if_empty=deny_if_empty,
         )
 
 
