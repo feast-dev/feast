@@ -58,6 +58,35 @@ def test_null_unix_timestamp_list():
     assert converted[0] is None
 
 
+@pytest.mark.parametrize(
+    "nanoseconds, expected_seconds, expected",
+    [
+        (
+            -500000000,
+            -1,
+            datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        (
+            1704067201000000000,
+            1704067201,
+            datetime(2024, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_unix_timestamp_list_from_nanosecond_array(
+    nanoseconds: int, expected_seconds: int, expected: datetime
+) -> None:
+    array = pyarrow.array(
+        [[nanoseconds, None]], type=pyarrow.list_(pyarrow.timestamp("ns"))
+    )
+    values = array.to_numpy(zero_copy_only=False)
+
+    [proto] = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP_LIST)
+
+    assert proto.unix_timestamp_list_val.val[0] == expected_seconds
+    assert feast_value_type_to_python_type(proto) == [expected, None]
+
+
 @pytest.fixture
 def non_utc_local_timezone(monkeypatch):
     """Run the test with a local timezone that is not UTC."""
