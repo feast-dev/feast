@@ -109,16 +109,18 @@ def execute_incremental_inner_join(
     affected: set[tuple[Any, ...]] = set()
 
     for input_name, changes in input_changes.items():
+        sides: list[KeyedRows] = []
         if input_name == input_names[0]:
-            side = candidate.left
-        elif input_name == input_names[1]:
-            side = candidate.right
-        else:
+            sides.append(candidate.left)
+        if input_name == input_names[1]:
+            sides.append(candidate.right)
+        if not sides:
             raise ValueError(
                 f"Incremental join '{node_name}' received unknown input '{input_name}'"
             )
         affected.update(_affected_join_keys(changes, state.join_keys, node_name))
-        side.apply(changes)
+        for side in sides:
+            side.apply(changes)
 
     old_rows = candidate.output.rows_for_columns(state.join_keys, affected)
     old_partition = KeyedRows.from_rows(old_rows, candidate.output.primary_keys)

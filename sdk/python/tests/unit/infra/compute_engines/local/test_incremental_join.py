@@ -190,6 +190,65 @@ def test_unmatched_update_becomes_matched():
     assert_single_join_matches_batch(plan, execution_context)
 
 
+def test_self_join_update_applies_change_to_both_inputs():
+    source = TableNode("source", [{"id": 1, "value": "old"}])
+    same_source_reference = TableNode("source", [{"id": 1, "value": "old"}])
+    join = LocalJoinNode(
+        "join",
+        ColumnInfo(["id"], [], "event_timestamp", None),
+        PandasBackend(),
+        inputs=[source, same_source_reference],
+    )
+    plan = ExecutionPlan([source, join])
+    execution_context = context()
+    plan.initialize_incremental(
+        execution_context,
+        {"source": ("id",), "join": ("id",)},
+    )
+
+    plan.execute_incremental(
+        execution_context,
+        {
+            "source": ChangeSet(
+                "source",
+                (
+                    ChangeRecord.update(
+                        {"id": 1, "value": "old"},
+                        {"id": 1, "value": "new"},
+                    ),
+                ),
+            )
+        },
+    )
+
+    assert list(plan.incremental_result(execution_context).rows.values()) == [
+        {"id": 1, "value_x": "new", "value_y": "new"}
+    ]
+
+
+def test_incremental_join_rejects_entity_dataframe():
+    plan, execution_context = single_join_plan()
+    execution_context.entity_df = pd.DataFrame(
+        {
+            "entity_id": [10],
+            "event_timestamp": [pd.Timestamp("2026-01-01", tz="UTC")],
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="does not support an entity dataframe",
+    ):
+        plan.initialize_incremental(
+            execution_context,
+            {
+                "left": ("left_id",),
+                "right": ("right_id",),
+                "join": ("left_id", "right_id"),
+            },
+        )
+
+
 def test_mixed_micro_batch_matches_batch():
     plan, execution_context = single_join_plan()
     plan.execute_incremental(

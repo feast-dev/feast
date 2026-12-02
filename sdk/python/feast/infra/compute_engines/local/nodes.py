@@ -130,6 +130,10 @@ class LocalJoinNode(LocalNode):
             raise ValueError(
                 f"Incremental join '{self.name}' only supports inner joins"
             )
+        if context.entity_df is not None:
+            raise ValueError(
+                f"Incremental join '{self.name}' does not support an entity dataframe"
+            )
         output = context.node_outputs[self.name]
         output.assert_format(DAGFormat.ARROW)
         input_names = (self.inputs[0].name, self.inputs[1].name)
