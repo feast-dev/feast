@@ -9,6 +9,7 @@ import pytest
 from pytest_mock import MockFixture
 
 from feast import Entity, FeatureView, Field, FileSource
+from feast.errors import EntitySQLEmptyResults
 from feast.infra.offline_stores.snowflake import (
     SnowflakeOfflineStore,
     SnowflakeOfflineStoreConfig,
@@ -304,3 +305,42 @@ def test_pruning_bounds_use_uploaded_entity_snapshot_for_sql_entity_df():
     assert re.search(r'FROM "feast_entity_df_[0-9a-f]+"$', range_queries[1])
     assert upper >= pd.Timestamp(uploaded_range[1])
     assert lower <= pd.Timestamp(uploaded_range[0]) - pd.Timedelta(hours=1)
+
+
+@pytest.mark.parametrize("empty_query", ["entity_sql", "uploaded_table"])
+def test_sql_entity_df_with_no_rows_raises(empty_query):
+    """An empty SQL entity_df must raise EntitySQLEmptyResults.
+
+    The range is queried twice: over the entity SQL up front and over the
+    uploaded table when the job runs. The SQL can return rows the first time
+    and none by the time it is re-executed for upload, so both must check for
+    an empty result (MIN/MAX of NULL) instead of rendering a NULL bound.
+    """
+    entity_sql = 'SELECT "driver_id", "event_timestamp" FROM "ENTITIES"'
+    non_empty_range = (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 0, 0))
+
+    def fake_execute(conn, query):
+        cursor = MagicMock()
+        if query.endswith("LIMIT 1"):
+            cursor.fetch_pandas_all.return_value = pd.DataFrame(
+                {
+                    "driver_id": pd.Series([1], dtype="int64"),
+                    "event_timestamp": pd.to_datetime(["2024-01-01"]),
+                }
+            )
+        elif query.startswith("SELECT MIN("):
+            is_entity_sql = query.endswith(f"FROM ({entity_sql})")
+            is_empty = is_entity_sql == (empty_query == "entity_sql")
+            cursor.fetchall.return_value = [
+                (None, None) if is_empty else non_empty_range
+            ]
+        return cursor
+
+    with (
+        patch(
+            "feast.infra.offline_stores.snowflake.execute_snowflake_statement",
+            side_effect=fake_execute,
+        ),
+        pytest.raises(EntitySQLEmptyResults),
+    ):
+        _pruning_bounds(entity_sql, ttl=timedelta(hours=1))
