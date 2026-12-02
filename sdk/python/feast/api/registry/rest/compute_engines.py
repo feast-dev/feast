@@ -109,17 +109,25 @@ def _extract_materialization_jobs(
     view is being written, not the date range. RUNNING rows are returned first,
     then succeeded rows ordered by most recent start time.
     """
-    req = RegistryServer_pb2.ListFeatureViewsRequest(
-        project=project,
-        allow_cache=allow_cache,
+    response = grpc_call(
+        grpc_handler.ListAllFeatureViews,
+        RegistryServer_pb2.ListAllFeatureViewsRequest(
+            project=project, allow_cache=allow_cache
+        ),
     )
-    response = grpc_call(grpc_handler.ListFeatureViews, req)
-    feature_views = response.get("featureViews", [])
 
     running: List[Dict[str, Any]] = []
     succeeded: List[Dict[str, Any]] = []
-    for fv in feature_views:
-        spec = fv.get("spec", fv)
+    for any_fv in response.get("featureViews", []):
+        # AnyFeatureView wraps exactly one concrete type (feature_view,
+        # stream_feature_view, on_demand_feature_view); unwrap to its payload.
+        fv = next(
+            (v for v in any_fv.values() if isinstance(v, dict) and "spec" in v),
+            None,
+        )
+        if fv is None:
+            continue
+        spec = fv.get("spec", {})
         meta = fv.get("meta", {})
         fv_name = spec.get("name", "unknown")
 

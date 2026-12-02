@@ -170,6 +170,7 @@ export interface OpenLineageJob {
 const useLoadOpenLineageJobs = (options?: {
   limit?: number;
   offset?: number;
+  search?: string;
 }) => {
   const registryUrl = useContext(RegistryPathContext);
   const { fetchOptions } = useDataMode();
@@ -177,9 +178,17 @@ const useLoadOpenLineageJobs = (options?: {
   const params = new URLSearchParams();
   params.set("limit", String(options?.limit ?? 50));
   params.set("offset", String(options?.offset ?? 0));
+  if (options?.search) {
+    params.set("search", options.search);
+  }
 
   return useQuery<{ jobs: OpenLineageJob[]; total: number }>(
-    ["openlineage-jobs", options?.limit, options?.offset],
+    [
+      "openlineage-jobs",
+      options?.limit,
+      options?.offset,
+      options?.search ?? "",
+    ],
     () =>
       restFetch<{ jobs: OpenLineageJob[]; total: number }>(
         registryUrl,

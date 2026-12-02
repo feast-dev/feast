@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import {
   EuiPanel,
   EuiTitle,
@@ -191,28 +191,24 @@ const LineageJobsList: React.FC = () => {
   const [selectedJob, setSelectedJob] = useState<OpenLineageJob | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState(50);
+  const trimmedSearch = search.trim();
   const { data, isLoading, isError } = useLoadOpenLineageJobs({
     limit: pageSize,
     offset: pageIndex * pageSize,
+    search: trimmedSearch || undefined,
   });
   const totalItemCount = data?.total ?? 0;
+  // Search and the hidden-"unknown" stub filter are applied server-side before
+  // pagination, so the returned page is rendered as-is and totalItemCount is
+  // the filtered total — a match on any page is found.
+  const jobs = data?.jobs || [];
 
-  const jobs = useMemo(() => {
-    const all = (data?.jobs || []).filter(
-      // Spark OL often emits a bootstrap START with job name "unknown"
-      // before spark.app.name is resolved — hide those stub jobs.
-      (j) => (j.job_name || "").toLowerCase() !== "unknown",
-    );
-    const q = search.trim().toLowerCase();
-    if (!q) return all;
-    return all.filter(
-      (j) =>
-        j.job_name.toLowerCase().includes(q) ||
-        j.job_namespace.toLowerCase().includes(q) ||
-        (j.producer || "").toLowerCase().includes(q) ||
-        (j.job_type || "").toLowerCase().includes(q),
-    );
-  }, [data, search]);
+  // Reset to the first page when the search changes so a match on a later page
+  // is not hidden by the current offset.
+  const onSearchChange = (value: string) => {
+    setSearch(value);
+    setPageIndex(0);
+  };
 
   if (isLoading) {
     return (
@@ -236,7 +232,7 @@ const LineageJobsList: React.FC = () => {
     );
   }
 
-  if (!data?.jobs?.length) {
+  if (!trimmedSearch && !totalItemCount) {
     return (
       <EuiPanel>
         <EuiEmptyPrompt
@@ -285,7 +281,7 @@ const LineageJobsList: React.FC = () => {
             <EuiFieldSearch
               placeholder="Search jobs…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
               isClearable
               aria-label="Search jobs"
             />

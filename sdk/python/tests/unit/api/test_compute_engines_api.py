@@ -52,6 +52,26 @@ def _router_with(feature_views: list):
     return app, responses
 
 
+def _any_fv(name, intervals=0, state=None, kind="featureView"):
+    """Build an AnyFeatureView dict as ListAllFeatureViews returns it."""
+    meta: dict = {"materializationIntervals": _intervals(intervals)}
+    if state:
+        meta["state"] = state
+    return {kind: {"spec": {"name": name}, "meta": meta}}
+
+
+def _router_with_all(any_feature_views: list):
+    """Router whose /materialization_jobs source (ListAllFeatureViews) returns
+    the given AnyFeatureView entries."""
+    grpc_handler = MagicMock()
+    responses = {
+        grpc_handler.ListAllFeatureViews: {"featureViews": any_feature_views},
+    }
+    app = FastAPI()
+    app.include_router(get_compute_engine_router(grpc_handler))
+    return app, responses
+
+
 def test_compute_engines_returns_interval_count_not_full_list() -> None:
     app, responses = _router_with(
         [
@@ -75,16 +95,8 @@ def test_compute_engines_returns_interval_count_not_full_list() -> None:
 
 
 def test_materialization_jobs_counts_and_running_first() -> None:
-    app, responses = _router_with(
-        [
-            {
-                "spec": {"name": "driver_stats"},
-                "meta": {
-                    "state": "MATERIALIZING",
-                    "materializationIntervals": _intervals(2),
-                },
-            }
-        ]
+    app, responses = _router_with_all(
+        [_any_fv("driver_stats", intervals=2, state="MATERIALIZING")]
     )
     with patch(
         "feast.api.registry.rest.compute_engines.grpc_call",
@@ -104,14 +116,7 @@ def test_materialization_jobs_counts_and_running_first() -> None:
 
 
 def test_materialization_jobs_pagination() -> None:
-    app, responses = _router_with(
-        [
-            {
-                "spec": {"name": "driver_stats"},
-                "meta": {"materializationIntervals": _intervals(5)},
-            }
-        ]
-    )
+    app, responses = _router_with_all([_any_fv("driver_stats", intervals=5)])
     with patch(
         "feast.api.registry.rest.compute_engines.grpc_call",
         side_effect=lambda method, _req: responses[method],
@@ -124,3 +129,38 @@ def test_materialization_jobs_pagination() -> None:
     body = response.json()
     assert len(body["jobs"]) == 2
     assert body["pagination"] == {"page": 2, "limit": 2, "total": 5}
+
+
+def test_materialization_jobs_includes_stream_feature_views() -> None:
+    # ListAllFeatureViews returns batch and stream views together, each wrapped
+    # in its AnyFeatureView oneof field.
+    app, responses = _router_with_all(
+        [
+            _any_fv("batch_fv", intervals=1),
+            _any_fv(
+                "stream_fv",
+                intervals=2,
+                state="MATERIALIZING",
+                kind="streamFeatureView",
+            ),
+        ]
+    )
+    with patch(
+        "feast.api.registry.rest.compute_engines.grpc_call",
+        side_effect=lambda method, _req: responses[method],
+    ):
+        response = TestClient(app).get(
+            "/materialization_jobs?project=test&page=1&limit=50"
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    feature_views = {job["featureView"] for job in body["jobs"]}
+    assert "batch_fv" in feature_views
+    assert "stream_fv" in feature_views
+    # stream_fv: 2 saved + 1 running; batch_fv: 1 saved.
+    assert body["counts"] == {"SUCCEEDED": 3, "RUNNING": 1, "ERROR": 0, "WAITING": 0}
+    assert any(
+        job["id"] == "stream_fv-running" and job["status"] == "RUNNING"
+        for job in body["jobs"]
+    )
