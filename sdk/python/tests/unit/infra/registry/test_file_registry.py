@@ -329,8 +329,28 @@ def test_repeat_pin_batch_feature_view_after_udf_rollback(file_registry):
         )
     assert_v0_active()
 
+    # Changing only the version of the accepted declaration restores v1, while
+    # a newly edited UDF is still rejected for that version.
+    with pytest.raises(FeatureViewPinConflict):
+        file_registry.apply_feature_view(
+            make_view(udf_c, "udf_c source", version="v1"), "test_project"
+        )
+    assert_v0_active()
+    file_registry.apply_feature_view(
+        make_view(udf_b, "udf_b source", version="v1"), "test_project"
+    )
+    stored = file_registry.get_feature_view("driver_bfv", "test_project")
+    assert stored.current_version_number == 1
+    assert stored.feature_transformation.udf_string == "udf_b source"
+    versions = file_registry.list_feature_view_versions("driver_bfv", "test_project")
+    assert [v["version_number"] for v in versions] == [0, 1]
+
     # Pinning with the restored definition replaces the accepted declaration,
     # so going back to the v1 UDF is an edit again.
+    file_registry.apply_feature_view(
+        make_view(udf_b, "udf_b source", version="v0"), "test_project"
+    )
+    assert_v0_active()
     file_registry.apply_feature_view(
         make_view(udf_a, "udf_a source", version="v0"), "test_project"
     )

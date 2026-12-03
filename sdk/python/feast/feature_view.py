@@ -848,8 +848,11 @@ def _same_pin_definition(declared: BaseFeatureView, target: FeatureView) -> bool
 
     The timestamps, version number, materialization intervals and kept pin
     declaration are set by the registry, so they are taken from ``target``.
+    The requested version is taken from ``target`` as well, because the
+    callers check whether the definition changed, not which version it pins.
     """
     candidate = declared.__copy__()
+    candidate.version = target.version
     candidate.created_timestamp = target.created_timestamp
     candidate.last_updated_timestamp = target.last_updated_timestamp
     candidate.current_version_number = target.current_version_number
