@@ -302,6 +302,59 @@ def test_reapply_unchanged_stream_feature_view_is_metadata_only(
     assert stored.tiling_hop_size is None
 
 
+@pytest.mark.parametrize("change", ["constant", "default", "closure"])
+def test_reapply_stream_feature_view_stores_udf_change_without_source(
+    file_registry, change
+):
+    """With no udf_string, a UDF change that bytecode alone misses is stored as a
+    new version, while re-applying the same UDF stays metadata-only."""
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    _, push_source = _make_sources()
+
+    def with_default(offset):
+        def udf(df, offset=offset):
+            return df + offset
+
+        return udf
+
+    def with_closure(offset):
+        return lambda df: df + offset
+
+    old_udf, new_udf = {
+        "constant": (lambda df: df + 1, lambda df: df + 2),
+        "default": (with_default(1), with_default(2)),
+        "closure": (with_closure(1), with_closure(2)),
+    }[change]
+
+    def versions():
+        return [
+            v["version"]
+            for v in file_registry.list_feature_view_versions(
+                "driver_sfv", "test_project"
+            )
+        ]
+
+    def make_view(udf):
+        return StreamFeatureView(
+            name="driver_sfv",
+            source=push_source,
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            timestamp_field="event_timestamp",
+            udf=udf,
+        )
+
+    file_registry.apply_feature_view(make_view(old_udf), "test_project")
+    file_registry.apply_feature_view(make_view(old_udf), "test_project")
+    assert versions() == ["v0"]
+
+    file_registry.apply_feature_view(make_view(new_udf), "test_project")
+    assert versions() == ["v0", "v1"]
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert stored.udf(10) == 12
+
+
 def test_cached_read_does_not_wait_for_in_progress_refresh(
     file_registry: Registry,
 ) -> None:
