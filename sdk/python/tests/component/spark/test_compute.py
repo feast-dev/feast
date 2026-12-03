@@ -183,10 +183,13 @@ def test_spark_compute_engine_materialize():
 
         entity_df = create_entity_df()
 
+        # One row per entity row, even though the source holds two rows for each
+        # driver on the same timestamps (the dataset and the materialized rows)
         _check_offline_features(
             fs=fs,
             feature="driver_hourly_stats:conv_rate",
             entity_df=entity_df,
+            size=2,
         )
     finally:
         spark_environment.teardown()
