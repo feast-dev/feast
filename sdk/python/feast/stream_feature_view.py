@@ -235,13 +235,15 @@ class StreamFeatureView(FeatureView):
         elif self.udf != other.udf:  # One is None
             return True
 
-        if self.udf_string != other.udf_string:
+        # from_proto yields udf_string=None when no UDF is stored and mode as a
+        # plain string, so normalize both like __eq__ does.
+        if (self.udf_string or "") != (other.udf_string or ""):
             return True
         if self.aggregations != other.aggregations:
             return True
         if self.timestamp_field != other.timestamp_field:
             return True
-        if self.mode != other.mode:
+        if mode_to_string(self.mode) != mode_to_string(other.mode):
             return True
 
         return False

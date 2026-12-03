@@ -244,6 +244,64 @@ def test_cross_project_name_does_not_conflict_batch_vs_stream(file_registry):
     file_registry.apply_feature_view(stream_view, "project_b")
 
 
+@pytest.mark.parametrize("with_udf", [False, True])
+def test_reapply_unchanged_stream_feature_view_is_metadata_only(
+    file_registry, with_udf
+):
+    """Re-applying an unchanged StreamFeatureView must not create a new version,
+    and a metadata-only update must still store the tiling configuration."""
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    _, push_source = _make_sources()
+
+    def udf(df):
+        return df
+
+    def versions():
+        return [
+            v["version"]
+            for v in file_registry.list_feature_view_versions(
+                "driver_sfv", "test_project"
+            )
+        ]
+
+    def make_view(**kwargs):
+        udf_kwargs = {"udf": udf, "udf_string": "udf source"} if with_udf else {}
+        return StreamFeatureView(
+            name="driver_sfv",
+            source=push_source,
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            timestamp_field="event_timestamp",
+            **udf_kwargs,
+            **kwargs,
+        )
+
+    view = make_view()
+    file_registry.apply_feature_view(view, "test_project")
+    assert not view._schema_or_udf_changed(
+        StreamFeatureView.from_proto(view.to_proto())
+    )
+
+    file_registry.apply_feature_view(make_view(), "test_project")
+    file_registry.apply_feature_view(make_view(), "test_project")
+    assert versions() == ["v0"]
+
+    file_registry.apply_feature_view(
+        make_view(enable_tiling=True, tiling_hop_size=timedelta(minutes=1)),
+        "test_project",
+    )
+    assert versions() == ["v0"]
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert stored.enable_tiling
+    assert stored.tiling_hop_size == timedelta(minutes=1)
+
+    file_registry.apply_feature_view(make_view(), "test_project")
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert not stored.enable_tiling
+    assert stored.tiling_hop_size is None
+
+
 def test_cached_read_does_not_wait_for_in_progress_refresh(
     file_registry: Registry,
 ) -> None:

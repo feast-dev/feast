@@ -690,6 +690,21 @@ class Registry(BaseRegistry):
         ):
             existing_proto.spec.singleton = getattr(updated_fv, "singleton")
 
+        # StreamFeatureView tiling configuration
+        if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
+            updated_fv, "enable_tiling"
+        ):
+            existing_proto.spec.enable_tiling = updated_fv.enable_tiling
+        if hasattr(existing_proto.spec, "tiling_hop_size") and hasattr(
+            updated_fv, "tiling_hop_size"
+        ):
+            if updated_fv.tiling_hop_size is None:
+                existing_proto.spec.ClearField("tiling_hop_size")
+            else:
+                existing_proto.spec.tiling_hop_size.FromTimedelta(
+                    updated_fv.tiling_hop_size
+                )
+
         # LabelView-specific configuration
         if hasattr(existing_proto.spec, "labeler_field") and hasattr(
             updated_fv, "labeler_field"
