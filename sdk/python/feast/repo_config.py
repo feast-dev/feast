@@ -225,6 +225,47 @@ class RegistryConfig(FeastBaseModel):
     mcp: Optional[McpRegistryConfig] = None
     """ McpRegistryConfig: MCP (Model Context Protocol) configuration for the registry REST server. """
 
+    materialization_intervals_retention_mode: StrictStr = "keep_all"
+    """ str: How ``FeatureView.materialization_intervals`` is bounded when a
+        materialization run is recorded. ``materialize_incremental`` appends a
+        window on every run, so without bounding this list grows unbounded
+        (tens of thousands of entries after weeks of frequent runs), bloating the
+        serialized registry and slowing every path that deserializes the feature
+        view. Options:
+
+        - ``keep_all`` (default): append every window; behavior unchanged.
+        - ``coalesce``: merge contiguous/overlapping windows (loses per-run
+          granularity but keeps full coverage).
+        - ``max_age_days``: keep only windows whose end is within N days of the
+          latest end (``materialization_intervals_retention_value``).
+        - ``max_count``: keep only the most recent N windows.
+
+        The latest end time is always retained, so incremental materialization
+        resumes from the correct point regardless of mode. For full per-run audit
+        history, use the OpenLineage lineage pages rather than this field. """
+
+    materialization_intervals_retention_value: Optional[StrictInt] = None
+    """ Optional[int]: N for the ``max_age_days`` and ``max_count`` retention
+        modes (days and window count respectively). Ignored for other modes. """
+
+    @model_validator(mode="after")
+    def _validate_materialization_intervals_retention(self):
+        valid_modes = {"keep_all", "coalesce", "max_age_days", "max_count"}
+        mode = self.materialization_intervals_retention_mode
+        if mode not in valid_modes:
+            raise ValueError(
+                "materialization_intervals_retention_mode must be one of "
+                f"{sorted(valid_modes)}, got '{mode}'"
+            )
+        if mode in {"max_age_days", "max_count"}:
+            value = self.materialization_intervals_retention_value
+            if value is None or value <= 0:
+                raise ValueError(
+                    "materialization_intervals_retention_value must be a positive "
+                    f"integer when materialization_intervals_retention_mode is '{mode}'"
+                )
+        return self
+
     @staticmethod
     def _normalize_postgres_scheme(value: str, field_name: str) -> str:
         """Rewrite a bare ``postgresql://`` URL to the psycopg3 driver, with a warning.
