@@ -152,17 +152,8 @@ class MySQLOnlineStore(OnlineStore):
         self, cur, project, table, insert_values, enable_versioning=False
     ):
         table_name = _table_id(project, table, enable_versioning)
-        stmt = f"""
-            INSERT INTO {table_name}
-            (entity_key, feature_name, value, event_ts, created_ts)
-            values (%s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                value = VALUES(value),
-                event_ts = VALUES(event_ts),
-                created_ts = VALUES(created_ts);
-        """
         try:
-            cur.executemany(stmt, insert_values)
+            cur.executemany(_upsert_sql(table_name), insert_values)
         except Exception as e:
             first_sample = insert_values[0] if insert_values else None
             raise RuntimeError(
@@ -183,23 +174,10 @@ class MySQLOnlineStore(OnlineStore):
         enable_versioning=False,
     ) -> None:
         cur.execute(
-            f"""
-            INSERT INTO {_table_id(project, table, enable_versioning)}
-            (entity_key, feature_name, value, event_ts, created_ts)
-            values (%s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-            value = %s,
-            event_ts = %s,
-            created_ts = %s;
-            """,
+            _upsert_sql(_table_id(project, table, enable_versioning)),
             (
-                # Insert
                 entity_key_bin,
                 feature_name,
-                val.SerializeToString(),
-                timestamp,
-                created_ts,
-                # Update on duplicate key
                 val.SerializeToString(),
                 timestamp,
                 created_ts,
@@ -307,6 +285,23 @@ class MySQLOnlineStore(OnlineStore):
                 _drop_all_version_tables(cur, project, table)
             else:
                 _drop_table_and_index(cur, _table_id(project, table))
+
+
+def _upsert_sql(table_name: str) -> str:
+    # Only replace a stored row with one at least as new, so a late or
+    # backfilled write can't roll the entity back to an older value.
+    # MySQL applies these assignments left to right, so event_ts has to be
+    # last: the checks before it need to see the stored event_ts.
+    is_newer = "event_ts IS NULL OR VALUES(event_ts) >= event_ts"
+    return f"""
+        INSERT INTO {table_name}
+        (entity_key, feature_name, value, event_ts, created_ts)
+        VALUES (%s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            value = IF({is_newer}, VALUES(value), value),
+            created_ts = IF({is_newer}, VALUES(created_ts), created_ts),
+            event_ts = IF({is_newer}, VALUES(event_ts), event_ts);
+    """
 
 
 def _drop_table_and_index(cur: Cursor, table_name: str) -> None:
