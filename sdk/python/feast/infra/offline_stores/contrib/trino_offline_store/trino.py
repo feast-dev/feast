@@ -1601,10 +1601,7 @@ WITH entity_dataframe AS (
  Thus we only need to compute the latest timestamp of each feature.
 */
 {{ featureview.name }}__latest AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        {{featureview.name}}__entity_row_unique_id
+    SELECT *
     FROM
     (
         SELECT *,
@@ -1621,20 +1618,12 @@ WITH entity_dataframe AS (
     WHERE row_number = 1
 ),
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 {{ featureview.name }}__cleaned AS (
-    SELECT base.*, {{featureview.name}}__entity_row_unique_id
-    FROM {{ featureview.name }}__base as base
-    INNER JOIN {{ featureview.name }}__latest
-    USING(
-        {{featureview.name}}__entity_row_unique_id,
-        event_timestamp
-        {% if featureview.created_timestamp_column %}
-            ,created_timestamp
-        {% endif %}
-    )
+    SELECT * FROM {{ featureview.name }}__latest
 ){% if loop.last %}{% else %}, {% endif %}
 {% endfor %}
 /*

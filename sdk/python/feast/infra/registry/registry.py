@@ -11,11 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import functools
 import logging
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
 
@@ -173,6 +174,25 @@ def get_registry_store_class_from_scheme(registry_path: str):
         return get_registry_store_class_from_type(registry_store_type)
 
 
+def _synchronized_mutation(method):
+    """Serializes a registry mutation with cache refreshes and other mutations.
+
+    Mutations load the cached registry proto, modify it in memory and commit it
+    back to the store. An uncached read (allow_cache=False) reloads the cached
+    proto from the store and would otherwise be able to replace it in between,
+    so that the commit persists the stale proto and the mutation is silently
+    lost. Holding the refresh lock for the whole mutation-to-commit interval
+    prevents that interleaving.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._refresh_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Registry(BaseRegistry):
     def apply_user_metadata(
         self,
@@ -228,7 +248,7 @@ class Registry(BaseRegistry):
             or where it will be created if it does not exist yet.
         """
 
-        self._refresh_lock = Lock()
+        self._refresh_lock = RLock()
         self._auth_config = auth_config
 
         registry_proto = RegistryProto()
@@ -252,6 +272,17 @@ class Registry(BaseRegistry):
             registry_config.serve_features_while_materializing
             if registry_config is not None
             else False
+        )
+
+        self.materialization_intervals_retention_mode = (
+            registry_config.materialization_intervals_retention_mode
+            if registry_config is not None
+            else "keep_all"
+        )
+        self.materialization_intervals_retention_value = (
+            registry_config.materialization_intervals_retention_value
+            if registry_config is not None
+            else None
         )
 
         self.cache_mode = (
@@ -335,6 +366,7 @@ class Registry(BaseRegistry):
         new_registry._registry_store = NoopRegistryStore()
         return new_registry
 
+    @_synchronized_mutation
     def update_infra(self, infra: Infra, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -349,6 +381,7 @@ class Registry(BaseRegistry):
         )
         return Infra.from_proto(registry_proto.infra)
 
+    @_synchronized_mutation
     def apply_entity(self, entity: Entity, project: str, commit: bool = True):
         entity.is_valid()
 
@@ -402,6 +435,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_data_sources(registry_proto, project, tags)
 
+    @_synchronized_mutation
     def apply_data_source(
         self, data_source: DataSource, project: str, commit: bool = True
     ):
@@ -444,6 +478,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_data_source(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -458,6 +493,7 @@ class Registry(BaseRegistry):
                 return
         raise DataSourceNotFoundException(name)
 
+    @_synchronized_mutation
     def apply_feature_service(
         self, feature_service: FeatureService, project: str, commit: bool = True
     ):
@@ -762,6 +798,7 @@ class Registry(BaseRegistry):
         fv.current_version_number = version_number
         return fv
 
+    @_synchronized_mutation
     def apply_feature_view(
         self,
         feature_view: BaseFeatureView,
@@ -1015,6 +1052,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.get_label_view(registry_proto, name, project)
 
+    @_synchronized_mutation
     def delete_label_view(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1040,6 +1078,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.get_data_source(registry_proto, name, project)
 
+    @_synchronized_mutation
     def apply_materialization(
         self,
         feature_view: Union[FeatureView, OnDemandFeatureView, LabelView],
@@ -1067,8 +1106,11 @@ class Registry(BaseRegistry):
                 existing_feature_view = FeatureView.from_proto(
                     existing_feature_view_proto
                 )
-                existing_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
@@ -1092,8 +1134,11 @@ class Registry(BaseRegistry):
                 existing_stream_feature_view = StreamFeatureView.from_proto(
                     existing_stream_feature_view_proto
                 )
-                existing_stream_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_stream_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_stream_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
@@ -1176,6 +1221,7 @@ class Registry(BaseRegistry):
             registry_proto, name, project
         )
 
+    @_synchronized_mutation
     def delete_feature_service(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1193,6 +1239,7 @@ class Registry(BaseRegistry):
                 return
         raise FeatureServiceNotFoundException(name, project)
 
+    @_synchronized_mutation
     def delete_feature_view(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1261,6 +1308,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_entity(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1279,6 +1327,7 @@ class Registry(BaseRegistry):
 
         raise EntityNotFoundException(name, project)
 
+    @_synchronized_mutation
     def apply_saved_dataset(
         self,
         saved_dataset: SavedDataset,
@@ -1357,6 +1406,7 @@ class Registry(BaseRegistry):
             collection=collection,
         )
 
+    @_synchronized_mutation
     def delete_saved_dataset(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1374,6 +1424,7 @@ class Registry(BaseRegistry):
                 return
         raise SavedDatasetNotFound(name, project=project)
 
+    @_synchronized_mutation
     def apply_validation_reference(
         self,
         validation_reference: ValidationReference,
@@ -1421,6 +1472,7 @@ class Registry(BaseRegistry):
             registry_proto, project, tags
         )
 
+    @_synchronized_mutation
     def delete_validation_reference(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1445,6 +1497,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_project_metadata(registry_proto, project)
 
+    @_synchronized_mutation
     def commit(self):
         """Commits the state of the registry cache to the remote registry store."""
         if self.cached_registry_proto:
@@ -1634,6 +1687,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_permissions(registry_proto, project, tags)
 
+    @_synchronized_mutation
     def apply_permission(
         self, permission: Permission, project: str, commit: bool = True
     ):
@@ -1659,6 +1713,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_permission(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1674,6 +1729,7 @@ class Registry(BaseRegistry):
                 return
         raise PermissionNotFoundException(name, project)
 
+    @_synchronized_mutation
     def apply_project(
         self,
         project: Project,
@@ -1713,6 +1769,7 @@ class Registry(BaseRegistry):
             registry_proto=registry_proto, tags=tags
         )
 
+    @_synchronized_mutation
     def delete_project(
         self,
         name: str,

@@ -257,6 +257,10 @@ class PineconeOnlineStore(OnlineStore):
             for feature_name, value_proto in values_dict.items():
                 if feature_name in vector_fields:
                     embedding = _extract_vector(value_proto)
+                elif value_proto.WhichOneof("val") is None:
+                    # Null value. Pinecone metadata has no null, so leave the
+                    # key out and the read path reports the feature as missing.
+                    continue
                 else:
                     metadata[feature_name] = _proto_value_to_metadata(value_proto)
 

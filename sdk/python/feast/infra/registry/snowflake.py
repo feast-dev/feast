@@ -1149,7 +1149,12 @@ class SnowflakeRegistry(BaseRegistry):
             f"{fv_column_name}_PROTO",
             FeatureViewNotFoundException,
         )
-        fv.materialization_intervals.append((start_date, end_date))
+        fv.add_materialization_interval(
+            start_date,
+            end_date,
+            self.registry_config.materialization_intervals_retention_mode,
+            self.registry_config.materialization_intervals_retention_value,
+        )
         if hasattr(fv, "state"):
             from feast.feature_view import FeatureViewState
 

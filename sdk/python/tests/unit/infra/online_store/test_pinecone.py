@@ -292,6 +292,67 @@ class TestPineconeOnlineStoreWriteBatch:
         assert len(vectors) == 1
         assert vectors[0]["metadata"]["trips_today"] == 15.0
 
+    @patch(
+        "feast.infra.online_stores.pinecone_online_store.pinecone.PineconeOnlineStore._get_index"
+    )
+    def test_null_feature_values_round_trip_as_null(self, mock_get_index):
+        stored = {}
+
+        def upsert(vectors, namespace):
+            for v in vectors:
+                stored[v["id"]] = v
+
+        def fetch(ids, namespace):
+            return {"vectors": {i: stored[i] for i in ids if i in stored}}
+
+        mock_index = MagicMock()
+        mock_index.upsert.side_effect = upsert
+        mock_index.fetch.side_effect = fetch
+        mock_get_index.return_value = mock_index
+
+        store = PineconeOnlineStore()
+        config = _make_config()
+        fv = _make_feature_view()
+        key_1 = _make_entity_key(1)
+        key_2 = _make_entity_key(2)
+        ts = datetime(2024, 1, 1, 10, 0, 0)
+
+        store.online_write_batch(
+            config,
+            fv,
+            [
+                (
+                    key_1,
+                    {
+                        "trips_today": ValueProto(),
+                        "driver_name": ValueProto(string_val="Alice"),
+                    },
+                    ts,
+                    None,
+                ),
+                (
+                    key_2,
+                    {
+                        "trips_today": ValueProto(float_val=3.0),
+                        "driver_name": ValueProto(),
+                    },
+                    ts,
+                    None,
+                ),
+            ],
+            progress=None,
+        )
+        (_, row_1), (_, row_2) = store.online_read(config, fv, [key_1, key_2])
+
+        # A null is left out, so it reads back as missing instead of as
+        # a value ("" for a String, a failed conversion for a number).
+        assert row_1 is not None
+        assert "trips_today" not in row_1
+        assert row_1["driver_name"].string_val == "Alice"
+        assert row_2 is not None
+        assert "driver_name" not in row_2
+        assert row_2["trips_today"].float_val == 3.0
+
 
 class TestPineconeOnlineStoreRead:
     @patch(
