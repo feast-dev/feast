@@ -1040,22 +1040,20 @@ class TestPineconeWriteReadEdgeCases:
         PineconeOnlineStore._wait_for_index_ready(mock_client, "idx")
         mock_client.describe_index.assert_called_once_with("idx")
 
-    @patch(
-        "feast.infra.online_stores.pinecone_online_store.pinecone.time.sleep",
-        return_value=None,
-    )
-    @patch(
-        "feast.infra.online_stores.pinecone_online_store.pinecone.time.time",
-        side_effect=[0, 1, 400, 401],
-    )
-    def test_wait_for_index_ready_timeout(self, _mock_time, _mock_sleep):
+    # Patch the module's own ``time`` name rather than ``time.time``: the latter
+    # swaps the clock for the whole process, so any other thread reading it
+    # during the test takes one of the scripted values.
+    @patch("feast.infra.online_stores.pinecone_online_store.pinecone.time")
+    def test_wait_for_index_ready_timeout(self, mock_time):
+        mock_time.time.side_effect = [0, 1, 400]
         mock_client = MagicMock()
         mock_client.describe_index.return_value = MagicMock(status={"ready": False})
         # Force dict-status path with ready=False
         mock_client.describe_index.return_value.status = {"ready": False}
         with pytest.raises(TimeoutError, match="did not become ready"):
             PineconeOnlineStore._wait_for_index_ready(mock_client, "idx")
-        mock_client.describe_index.assert_called()
+        mock_client.describe_index.assert_called_once_with("idx")
+        mock_time.sleep.assert_called_once_with(2)
 
 
 # ---------------------------------------------------------------------------
