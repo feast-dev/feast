@@ -1019,6 +1019,12 @@ def _sanitize_list_value(value: Any, feast_value_type: ValueType) -> Any:
     or None elements, so we normalise here before building proto messages.
     """
     if isinstance(value, np.ndarray):
+        if (
+            feast_value_type == ValueType.UNIX_TIMESTAMP_LIST
+            and value.dtype.kind == "M"
+        ):
+            # tolist() turns nanosecond timestamps into integers without units.
+            return list(value)
         value = value.tolist()
     none_default = _LIST_NONE_DEFAULTS.get(feast_value_type)
     if none_default is not None and isinstance(value, list):

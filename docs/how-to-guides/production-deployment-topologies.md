@@ -975,7 +975,7 @@ auth:
 ```
 
 {% hint style="warning" %}
-**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**. Resources that do not match any configured permission are unsecured. Always define explicit coverage for all critical resources.
+**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**: a direct request fails with a permission error, and in list operations the resource is omitted from the results — an unmatched resource is never returned or left open. This applies once the registry defines permissions; a registry with no permissions at all grants authenticated users full access (see [Shared and multi-project registries](../getting-started/architecture/rbac.md#shared-and-multi-project-registries)). Always define explicit coverage for all critical resources.
 {% endhint %}
 
 ### Recommended RBAC by topology

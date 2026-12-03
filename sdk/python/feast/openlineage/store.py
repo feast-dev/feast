@@ -24,7 +24,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, or_, select
 from sqlalchemy.engine import Engine
 
 from feast.openlineage.models import OL_TABLES, ol_metadata
@@ -473,16 +473,63 @@ class OpenLineageStore:
             rows = conn.execute(query).fetchall()
             return [dict(row._mapping) for row in rows]
 
+    def count_events(
+        self,
+        namespace: Optional[str] = None,
+        job_name: Optional[str] = None,
+        namespaces: Optional[List[str]] = None,
+    ) -> int:
+        tbl = OL_TABLES["events"]
+        query = select(func.count()).select_from(tbl)
+        if namespace:
+            query = query.where(tbl.c.job_namespace == namespace)
+        elif namespaces is not None:
+            query = query.where(tbl.c.job_namespace.in_(namespaces))
+        if job_name:
+            query = query.where(tbl.c.job_name == job_name)
+        with self._engine.connect() as conn:
+            return conn.execute(query).scalar() or 0
+
+    @staticmethod
+    def _apply_job_filters(
+        query,
+        tbl,
+        namespaces: Optional[List[str]],
+        search: Optional[str],
+        exclude_unknown: bool,
+    ):
+        """Apply namespace, search, and hidden-job filters shared by
+        ``get_jobs`` and ``count_jobs`` so a paginated listing and its total
+        are computed over the same rows."""
+        if namespaces is not None:
+            query = query.where(tbl.c.job_namespace.in_(namespaces))
+        if exclude_unknown:
+            # Spark OpenLineage emits a bootstrap START with job name "unknown"
+            # before spark.app.name resolves; hide those stub jobs.
+            query = query.where(func.lower(tbl.c.job_name) != "unknown")
+        if search:
+            like = f"%{search.lower()}%"
+            query = query.where(
+                or_(
+                    func.lower(tbl.c.job_name).like(like),
+                    func.lower(tbl.c.job_namespace).like(like),
+                    func.lower(func.coalesce(tbl.c.producer, "")).like(like),
+                    func.lower(func.coalesce(tbl.c.job_type, "")).like(like),
+                )
+            )
+        return query
+
     def get_jobs(
         self,
         namespaces: Optional[List[str]] = None,
         limit: int = 0,
         offset: int = 0,
+        search: Optional[str] = None,
+        exclude_unknown: bool = False,
     ) -> List[Dict[str, Any]]:
         tbl = OL_TABLES["jobs"]
         query = select(tbl).order_by(tbl.c.updated_at.desc())
-        if namespaces is not None:
-            query = query.where(tbl.c.job_namespace.in_(namespaces))
+        query = self._apply_job_filters(query, tbl, namespaces, search, exclude_unknown)
         if limit > 0:
             query = query.limit(limit).offset(offset)
 
@@ -490,11 +537,15 @@ class OpenLineageStore:
             rows = conn.execute(query).fetchall()
             return [dict(row._mapping) for row in rows]
 
-    def count_jobs(self, namespaces: Optional[List[str]] = None) -> int:
+    def count_jobs(
+        self,
+        namespaces: Optional[List[str]] = None,
+        search: Optional[str] = None,
+        exclude_unknown: bool = False,
+    ) -> int:
         tbl = OL_TABLES["jobs"]
         query = select(func.count()).select_from(tbl)
-        if namespaces is not None:
-            query = query.where(tbl.c.job_namespace.in_(namespaces))
+        query = self._apply_job_filters(query, tbl, namespaces, search, exclude_unknown)
         with self._engine.connect() as conn:
             return conn.execute(query).scalar() or 0
 

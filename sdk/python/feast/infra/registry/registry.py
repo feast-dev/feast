@@ -620,6 +620,8 @@ class Registry(BaseRegistry):
         existing_proto.spec.tags.clear()
         existing_proto.spec.tags.update(updated_fv.tags)
         existing_proto.spec.owner = updated_fv.owner
+        if hasattr(existing_proto.spec, "org") and hasattr(updated_fv, "org"):
+            existing_proto.spec.org = getattr(updated_fv, "org") or ""
         if hasattr(existing_proto.spec, "version") and hasattr(updated_fv, "version"):
             existing_proto.spec.version = getattr(updated_fv, "version")
 

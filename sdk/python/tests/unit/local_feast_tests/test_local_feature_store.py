@@ -9,6 +9,7 @@ from pytest_lazyfixture import lazy_fixture
 
 from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
+from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
 from feast.data_source import KafkaSource
 from feast.entity import Entity
@@ -25,7 +26,7 @@ from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.policy import RoleBasedPolicy
 from feast.project import Project
-from feast.repo_config import RegistryConfig, RepoConfig
+from feast.repo_config import MaterializationConfig, RegistryConfig, RepoConfig
 from feast.repo_contents import RepoContents
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import stream_feature_view
@@ -1078,6 +1079,58 @@ def test_apply_after_teardown_recreates_online_store_tables(tmp_path):
     assert "teardown_apply_driver_stats" in _sqlite_tables(online_store_path)
 
     store.teardown()
+
+
+def test_materialize_transformation_view_with_pull_latest_features(tmp_path) -> None:
+    """A transformation must see all feature values in the time range."""
+    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        {
+            "user_id": [1, 1, 1],
+            "amount": [10.0, 20.0, 30.0],
+            "event_timestamp": [end - timedelta(hours=h) for h in (3, 2, 1)],
+        }
+    ).to_parquet(tmp_path / "transactions.parquet")
+    user = Entity(name="user", join_keys=["user_id"])
+    transactions = FileSource(
+        path=str(tmp_path / "transactions.parquet"), timestamp_field="event_timestamp"
+    )
+
+    @batch_feature_view(
+        mode="pandas",
+        # The decorator is annotated List[str] but requires Entity objects.
+        entities=[user],  # type: ignore[list-item]
+        source=transactions,
+        schema=[
+            Field(name="user_id", dtype=Int64),
+            Field(name="sum_amount", dtype=Float32),
+            Field(name="count_amount", dtype=Int64),
+        ],
+        offline=False,
+    )
+    def user_amount_stats(df: pd.DataFrame) -> pd.DataFrame:
+        return (
+            df.groupby("user_id")
+            .agg(
+                sum_amount=("amount", "sum"),
+                count_amount=("amount", "count"),
+                event_timestamp=("event_timestamp", "max"),
+            )
+            .reset_index()
+        )
+
+    config = _sqlite_store_config(tmp_path, "pull_latest")
+    config.materialization_config = MaterializationConfig(pull_latest_features=True)
+    store = FeatureStore(config=config)
+    store.apply([user, user_amount_stats])
+    store.materialize(end - timedelta(days=1), end)
+
+    online = store.get_online_features(
+        features=["user_amount_stats:sum_amount", "user_amount_stats:count_amount"],
+        entity_rows=[{"user_id": 1}],
+    ).to_dict()
+    assert online["sum_amount"] == [60.0]
+    assert online["count_amount"] == [3]
 
 
 def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
