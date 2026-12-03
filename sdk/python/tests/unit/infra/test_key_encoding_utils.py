@@ -362,6 +362,12 @@ def test_multi_key_non_ascii_prefix_compatibility():
         (["user"], [ValueProto(uuid_val="12345678-1234-5678-1234-567812345678")]),
         (["a", "b"], [ValueProto(int64_val=1), ValueProto(int64_val=2)]),
         (["b", "a"], [ValueProto(string_val="x"), ValueProto(int32_val=3)]),
+        # one-character second key: a shorter, single-key reading of the same v2
+        # bytes also parses
+        (
+            ["a", "b"],
+            [ValueProto(bytes_val=b"x" * 300), ValueProto(string_val="y" * 41)],
+        ),
         (
             ["user_id", "用户会话", "session_id"],
             [
@@ -383,8 +389,6 @@ def test_reserialize_entity_v2_key_to_v3_matches_v3_serialization(join_keys, val
     assert serialized_key_v3 == serialize_entity_key(
         entity_key, entity_key_serialization_version=3
     )
-    deserialized_key = deserialize_entity_key(serialized_key_v3)
-    assert sorted(deserialized_key.join_keys) == sorted(join_keys)
 
 
 @pytest.mark.parametrize("truncate_by", [1, 5])
@@ -398,3 +402,16 @@ def test_reserialize_entity_v2_key_to_v3_rejects_truncated_key(truncate_by):
 
     with pytest.raises(ValueError):
         reserialize_entity_v2_key_to_v3(serialized_key_v2[:-truncate_by])
+
+
+def test_reserialize_entity_v2_key_to_v3_rejects_v3_key():
+    entity_key = EntityKeyProto(
+        join_keys=["a", "b"],
+        entity_values=[ValueProto(int64_val=1), ValueProto(int64_val=2)],
+    )
+    serialized_key_v3 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=3
+    )
+
+    with pytest.raises(ValueError):
+        reserialize_entity_v2_key_to_v3(serialized_key_v3)

@@ -113,6 +113,12 @@ def _split_entity_key_v2(
     Version 2 stores each join key as a string type tag followed by the raw key bytes
     without a length prefix, so where a key ends can only be told by checking that the
     rest of the buffer parses as that many (type, length, value) triples.
+
+    The v2 bytes can be ambiguous: a one-character join key name followed by the type
+    of the next value can itself look like the start of a (type, length) header, so a
+    buffer with several keys may also parse as fewer keys. The reading with fewer keys
+    always has a value that starts with a NUL byte, so when both readings are valid the
+    one with more join keys is used.
     """
     keys = keys or []
     if data[offset : offset + 4] != struct.pack("<I", ValueType.STRING):
@@ -123,15 +129,18 @@ def _split_entity_key_v2(
             key = data[start:end].decode("utf-8")
         except UnicodeDecodeError:
             continue
+        if "\x00" in key:
+            # join key names never contain NUL, so this is not a version 2 key
+            break
         if keys and key < keys[-1]:
             # version 2 writes the keys sorted
             continue
-        values = _parse_v2_values(data, end, len(keys) + 1)
-        if values is not None:
-            return keys + [key], values
         result = _split_entity_key_v2(data, end, keys + [key])
         if result is not None:
             return result
+        values = _parse_v2_values(data, end, len(keys) + 1)
+        if values is not None:
+            return keys + [key], values
     return None
 
 
