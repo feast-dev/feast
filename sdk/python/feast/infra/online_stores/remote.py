@@ -30,6 +30,7 @@ from typing import (
 )
 
 import requests
+from google.protobuf.timestamp_pb2 import Timestamp
 from pydantic import StrictStr
 
 from feast import Entity, FeatureView, RepoConfig
@@ -243,6 +244,10 @@ class RemoteOnlineStore(OnlineStore):
                 fv.statuses.append(
                     self._STATUS_MAP.get(status_str, FieldStatus.INVALID)
                 )
+            for ts_str in result.get("event_timestamps") or []:
+                ts = Timestamp()
+                ts.FromJsonString(ts_str)
+                fv.event_timestamps.append(ts)
             proto.results.append(fv)
 
         proto.status = True
