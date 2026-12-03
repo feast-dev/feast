@@ -63,6 +63,7 @@ class RayFeatureBuilder(FeatureBuilder):
             config=self.config,
             start_time=start_time,
             end_time=end_time,
+            allow_pull_latest=self._can_pull_latest(view),
         )
 
         self.nodes.append(node)

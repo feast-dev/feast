@@ -37,7 +37,14 @@ class LocalFeatureBuilder(FeatureBuilder):
         end_time = self.task.end_time
         column_info = self.get_column_info(view)
         source = view.source
-        node = LocalSourceReadNode("source", source, column_info, start_time, end_time)
+        node = LocalSourceReadNode(
+            "source",
+            source,
+            column_info,
+            start_time,
+            end_time,
+            allow_pull_latest=self._can_pull_latest(view),
+        )
         self.nodes.append(node)
         return node
 
