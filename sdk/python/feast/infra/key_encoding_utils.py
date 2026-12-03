@@ -82,6 +82,59 @@ def serialize_entity_key_prefix(
     return b"".join(output)
 
 
+def _parse_v2_values(
+    data: bytes, offset: int, num_values: int
+) -> Union[List[ValueProto], None]:
+    """Parse the value section of a version 2 entity key, or return None if it is not one."""
+    values: List[ValueProto] = []
+    while offset < len(data):
+        if offset + 8 > len(data):
+            return None
+        value_type, value_length = struct.unpack_from("<II", data, offset)
+        offset += 8
+        if offset + value_length > len(data):
+            return None
+        try:
+            values.append(
+                _deserialize_value(value_type, data[offset : offset + value_length])
+            )
+        except (ValueError, struct.error):
+            return None
+        offset += value_length
+    return values if len(values) == num_values else None
+
+
+def _split_entity_key_v2(
+    data: bytes, offset: int = 0, keys: Union[List[str], None] = None
+) -> Union[Tuple[List[str], List[ValueProto]], None]:
+    """
+    Split a version 2 serialized entity key into join keys and values.
+
+    Version 2 stores each join key as a string type tag followed by the raw key bytes
+    without a length prefix, so where a key ends can only be told by checking that the
+    rest of the buffer parses as that many (type, length, value) triples.
+    """
+    keys = keys or []
+    if data[offset : offset + 4] != struct.pack("<I", ValueType.STRING):
+        return None
+    start = offset + 4
+    for end in range(start, len(data) + 1):
+        try:
+            key = data[start:end].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if keys and key < keys[-1]:
+            # version 2 writes the keys sorted
+            continue
+        values = _parse_v2_values(data, end, len(keys) + 1)
+        if values is not None:
+            return keys + [key], values
+        result = _split_entity_key_v2(data, end, keys + [key])
+        if result is not None:
+            return result
+    return None
+
+
 def reserialize_entity_v2_key_to_v3(
     serialized_key_v2: bytes,
 ) -> bytes:
@@ -93,34 +146,10 @@ def reserialize_entity_v2_key_to_v3(
 
     Returns: bytes of the serialized entity key in version 3
     """
-    offset = 0
-    keys = []
-    values = []
-    num_keys = 1
-    for _ in range(num_keys):
-        value_type = struct.unpack_from("<I", serialized_key_v2, offset)[0]
-        offset += 4
-        print(f"Value Type: {value_type}")
-
-        fixed_tail_size = 4 + 4 + 8
-        string_end = len(serialized_key_v2) - fixed_tail_size
-
-        key = serialized_key_v2[offset:string_end].decode("utf-8")
-        keys.append(key)
-        offset = string_end
-
-    while offset < len(serialized_key_v2):
-        (value_type,) = struct.unpack_from("<I", serialized_key_v2, offset)
-        offset += 4
-
-        (value_length,) = struct.unpack_from("<I", serialized_key_v2, offset)
-        offset += 4
-
-        # Read the value based on its type and length
-        value_bytes = serialized_key_v2[offset : offset + value_length]
-        value = _deserialize_value(value_type, value_bytes)
-        values.append(value)
-        offset += value_length
+    split = _split_entity_key_v2(serialized_key_v2)
+    if split is None:
+        raise ValueError("Invalid serialized entity key of version 2")
+    keys, values = split
 
     return serialize_entity_key(
         EntityKeyProto(join_keys=keys, entity_values=values),

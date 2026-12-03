@@ -349,3 +349,52 @@ def test_multi_key_non_ascii_prefix_compatibility():
     assert full_result[:prefix_len] == prefix_result, (
         "Multi-key prefix mismatch with non-ASCII"
     )
+
+
+@pytest.mark.parametrize(
+    "join_keys, values",
+    [
+        (["user"], [ValueProto(int32_val=-7)]),
+        (["user"], [ValueProto(string_val="driver-0001")]),
+        (["user"], [ValueProto(string_val="")]),
+        (["user"], [ValueProto(bytes_val=b"\x00\x01\x02")]),
+        (["user"], [ValueProto(unix_timestamp_val=1700000000)]),
+        (["user"], [ValueProto(uuid_val="12345678-1234-5678-1234-567812345678")]),
+        (["a", "b"], [ValueProto(int64_val=1), ValueProto(int64_val=2)]),
+        (["b", "a"], [ValueProto(string_val="x"), ValueProto(int32_val=3)]),
+        (
+            ["user_id", "用户会话", "session_id"],
+            [
+                ValueProto(string_val="u1"),
+                ValueProto(string_val="s1"),
+                ValueProto(int64_val=5),
+            ],
+        ),
+    ],
+)
+def test_reserialize_entity_v2_key_to_v3_matches_v3_serialization(join_keys, values):
+    entity_key = EntityKeyProto(join_keys=join_keys, entity_values=values)
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    serialized_key_v3 = reserialize_entity_v2_key_to_v3(serialized_key_v2)
+
+    assert serialized_key_v3 == serialize_entity_key(
+        entity_key, entity_key_serialization_version=3
+    )
+    deserialized_key = deserialize_entity_key(serialized_key_v3)
+    assert sorted(deserialized_key.join_keys) == sorted(join_keys)
+
+
+@pytest.mark.parametrize("truncate_by", [1, 5])
+def test_reserialize_entity_v2_key_to_v3_rejects_truncated_key(truncate_by):
+    entity_key = EntityKeyProto(
+        join_keys=["user"], entity_values=[ValueProto(int64_val=1)]
+    )
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    with pytest.raises(ValueError):
+        reserialize_entity_v2_key_to_v3(serialized_key_v2[:-truncate_by])
