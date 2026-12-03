@@ -4,6 +4,7 @@ import threading
 from datetime import timedelta
 from unittest.mock import patch
 
+import pandas as pd
 import pytest
 
 from feast import Field
@@ -14,11 +15,13 @@ from feast.errors import ConflictingFeatureViewNames
 from feast.feature_view import FeatureView
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.registry.registry import Registry
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
 from feast.stream_feature_view import StreamFeatureView
-from feast.types import Float32
+from feast.transformation.pandas_transformation import PandasTransformation
+from feast.types import Float32, Float64
 from feast.utils import _utc_now, make_tzaware
 from feast.value_type import ValueType
 
@@ -335,3 +338,53 @@ def test_cached_read_waits_for_reload_of_modified_local_file(
 
     assert [p.name for p in results["reloading"]] == ["written_project"]
     assert [p.name for p in results["concurrent"]] == ["written_project"]
+
+
+def test_reapply_feature_views_stores_changed_org(file_registry):
+    """Re-applying a feature view with only a new org must store the new org."""
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    file_source, push_source = _make_sources()
+
+    def udf(features_df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"conv_rate_plus_one": features_df["conv_rate"] + 1})
+
+    def make_views(org):
+        feature_view = FeatureView(
+            name="driver_stats",
+            entities=[entity],
+            ttl=timedelta(days=1),
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            source=file_source,
+            org=org,
+        )
+        stream_view = StreamFeatureView(
+            name="driver_stream",
+            source=push_source,
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            timestamp_field="event_timestamp",
+            org=org,
+        )
+        on_demand_view = OnDemandFeatureView(
+            name="driver_odfv",
+            sources=[feature_view],
+            schema=[Field(name="conv_rate_plus_one", dtype=Float64)],
+            feature_transformation=PandasTransformation(udf, "udf source"),
+            org=org,
+        )
+        return [feature_view, stream_view, on_demand_view]
+
+    for view in make_views("ads"):
+        file_registry.apply_feature_view(view, "test_project")
+    for view in make_views("search"):
+        file_registry.apply_feature_view(view, "test_project")
+
+    feature_view = file_registry.get_feature_view("driver_stats", "test_project")
+    stream_view = file_registry.get_stream_feature_view("driver_stream", "test_project")
+    on_demand_view = file_registry.get_on_demand_feature_view(
+        "driver_odfv", "test_project"
+    )
+    assert feature_view.org == "search"
+    assert stream_view.org == "search"
+    assert on_demand_view.org == "search"
