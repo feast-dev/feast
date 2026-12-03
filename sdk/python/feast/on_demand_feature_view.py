@@ -468,6 +468,9 @@ class OnDemandFeatureView(BaseFeatureView):
             self.source_feature_view_projections
             != other.source_feature_view_projections
             or self.description != other.description
+            or self.tags != other.tags
+            or self.owner != other.owner
+            or sorted(self.features) != sorted(other.features)
             or self.source_request_sources != other.source_request_sources
             or self.mode != other.mode
             or self.feature_transformation != other.feature_transformation

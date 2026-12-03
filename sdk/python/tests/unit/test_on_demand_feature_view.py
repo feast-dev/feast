@@ -594,6 +594,39 @@ def test_eq_considers_track_metrics():
     assert odfv_tracked != odfv_untracked
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"tags": {"team": "b"}},
+        {"owner": "b@example.com"},
+        {"schema": [Field(name="output1", dtype=Float32, description="changed")]},
+    ],
+    ids=["tags", "owner", "schema"],
+)
+def test_eq_considers_tags_owner_and_schema(changed):
+    """__eq__ must distinguish ODFVs that differ only in tags, owner or schema."""
+    file_source = FileSource(name="my-file-source", path="test.parquet")
+    feature_view = FeatureView(
+        name="my-feature-view",
+        entities=[],
+        schema=[Field(name="feature1", dtype=Float32)],
+        source=file_source,
+    )
+    common = dict(
+        name="eq-odfv",
+        sources=[feature_view],
+        schema=[Field(name="output1", dtype=Float32)],
+        feature_transformation=PandasTransformation(
+            udf=udf1, udf_string="udf1 source code"
+        ),
+        tags={"team": "a"},
+        owner="a@example.com",
+    )
+
+    assert OnDemandFeatureView(**common) == OnDemandFeatureView(**common)
+    assert OnDemandFeatureView(**common) != OnDemandFeatureView(**{**common, **changed})
+
+
 def test_aggregations_valid_without_udf():
     """An ODFV with aggregations must pass ensure_valid() without a udf or feature_transformation."""
     from datetime import timedelta
