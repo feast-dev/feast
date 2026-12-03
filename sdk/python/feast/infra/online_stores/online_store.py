@@ -322,13 +322,20 @@ class OnlineStore(ABC):
         feature_types = self._build_feature_types(grouped_refs)
 
         if requested_on_demand_feature_views:
-            utils._augment_response_with_on_demand_transforms(
+            odfv_output_names = utils._augment_response_with_on_demand_transforms(
                 online_features_response,
                 feature_refs,
                 requested_on_demand_feature_views,
                 full_feature_names,
                 feature_types=feature_types,
             )
+            # The stored types describe the transformation inputs. An on demand
+            # output that reuses an input's name replaces it, so its type no longer applies.
+            feature_types = {
+                name: value_type
+                for name, value_type in feature_types.items()
+                if name not in odfv_output_names
+            }
 
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names
@@ -609,13 +616,20 @@ class OnlineStore(ABC):
         feature_types = self._build_feature_types(grouped_refs)
 
         if requested_on_demand_feature_views:
-            utils._augment_response_with_on_demand_transforms(
+            odfv_output_names = utils._augment_response_with_on_demand_transforms(
                 online_features_response,
                 feature_refs,
                 requested_on_demand_feature_views,
                 full_feature_names,
                 feature_types=feature_types,
             )
+            # The stored types describe the transformation inputs. An on demand
+            # output that reuses an input's name replaces it, so its type no longer applies.
+            feature_types = {
+                name: value_type
+                for name, value_type in feature_types.items()
+                if name not in odfv_output_names
+            }
 
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names

@@ -9,6 +9,7 @@ import yaml
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
     AuthConfig,
+    OidcAuthConfig,
 )
 from feast.permissions.client.auth_client_manager import (
     AuthenticationClientManagerFactory,
@@ -53,3 +54,15 @@ def test_authentication_client_manager_factory(auth_config):
             assertpy.assert_that(decoded_token["preferred_username"]).is_equal_to(
                 "server_intra_com_val"
             )
+
+
+@mock.patch.dict(os.environ, {"FEAST_OIDC_TOKEN": "pod-token"})
+def test_oidc_server_config_without_intra_comm_secret():
+    os.environ.pop("INTRA_COMMUNICATION_BASE64", None)
+    server_config = OidcAuthConfig(type="oidc", auth_discovery_url="https://idp")
+
+    manager = AuthenticationClientManagerFactory(
+        server_config
+    ).get_auth_client_manager()
+
+    assertpy.assert_that(manager.get_token()).is_equal_to("pod-token")

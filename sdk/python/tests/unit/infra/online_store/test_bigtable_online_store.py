@@ -87,7 +87,8 @@ def test_online_write_batch_respects_mutations_per_write():
     captured: List[int] = []
     _run_write(store, config, feature_view, _rows(12), captured)
 
-    assert captured == [5, 5, 2]
+    # Chunks are written concurrently; assert sizes, not completion order.
+    assert sorted(captured) == [2, 5, 5]
 
 
 def test_rows_per_write_floors_to_one_for_wide_feature_view():

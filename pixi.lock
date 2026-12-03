@@ -2864,7 +2864,7 @@ packages:
   - feast[ci] ; extra == 'dev'
   - feast[ci] ; extra == 'docs'
   - feast[aws,duckdb,gcp,go,grpcio,k8s,mcp,mcp-server,milvus,mysql,opentelemetry,postgres-c,redis,snowflake] ; extra == 'minimal'
-  - setuptools>=60,<81 ; extra == 'setuptools'
+  - setuptools>=60 ; extra == 'setuptools'
   requires_python: '>=3.11.0'
 - pypi: https://files.pythonhosted.org/packages/00/7e/424aac8b355597835deb333e757a0e94b5ccf38ad00f07fe6ed1f4e17c88/testcontainers-4.15.0-py3-none-any.whl
   name: testcontainers
