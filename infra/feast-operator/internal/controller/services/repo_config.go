@@ -152,6 +152,7 @@ func getServiceRepoConfig(
 			if err != nil {
 				return repoConfig, err
 			}
+			setRepoConfigOfflineServer(services.OfflineStore.Server, &repoConfig)
 		}
 		if services.OnlineStore != nil {
 			err := setRepoConfigOnline(services, secretExtractionFunc, &repoConfig)
@@ -538,6 +539,18 @@ func setRepoConfigFeatureServer(fs *feastdevv1.ServingConfig, repoConfig *RepoCo
 	}
 
 	repoConfig.FeatureServer = yamlCfg
+}
+
+// setRepoConfigOfflineServer maps the offline server CRD settings into the
+// offline_server block of feature_store.yaml. Only non-default values are
+// emitted so the SDK's safe defaults apply when unset.
+func setRepoConfigOfflineServer(server *feastdevv1.OfflineServerConfigs, repoConfig *RepoConfig) {
+	if server == nil || server.EnableSqlEntityDf == nil {
+		return
+	}
+	repoConfig.OfflineServer = &OfflineServerYamlConfig{
+		EnableSqlEntityDf: server.EnableSqlEntityDf,
+	}
 }
 
 // setRepoConfigMaterialization maps the CRD MaterializationConfig into the materialization YAML block.

@@ -49,6 +49,26 @@ feature_server:
   offline_push_batching_batch_interval_seconds: 5 # Maximum time rows may remain buffered before a forced flush.
 ```
 
+### offline_server
+
+The `offline_server` block configures the offline feature server (`feast
+serve_offline`). This section is optional and only applies when running the
+offline server.
+
+```yaml
+offline_server:
+  enable_sql_entity_df: false # Allow clients to pass a SQL-string entity_df to get_historical_features.
+```
+
+* **enable_sql_entity_df** — When `false` (the default), the offline server
+  rejects a SQL-string `entity_df` in `get_historical_features`. Such a query is
+  executed by the offline store under its own credentials and is not restricted
+  to the requested feature views' sources, so it is treated as a privileged
+  capability. When set to `true`, a SQL-string `entity_df` is accepted, and its
+  use additionally requires an admin-level (project `UPDATE`) permission at
+  request time. This setting only affects the offline server; direct (in-process)
+  offline store usage is unaffected.
+
 ### registry
 
 The `registry` field can be a simple path string or an object with additional
