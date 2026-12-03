@@ -91,3 +91,5 @@ A smaller batch size reduces peak memory at the cost of more `online_write_batch
 When `false` (default), the offline store retrieves **all** feature values within the requested time range for each entity.
 
 When `true`, only the **latest** value per entity is retrieved. This reduces I/O and memory for feature views where historical values are not needed (e.g., slowly changing dimensions). It is equivalent to running a `GROUP BY entity, MAX(event_timestamp)` on the offline data before writing.
+
+Feature views with aggregations or a transformation still retrieve **all** feature values within the requested time range, because they compute their features from more than the latest value per entity.

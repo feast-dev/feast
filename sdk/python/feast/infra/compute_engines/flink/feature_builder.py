@@ -87,6 +87,7 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.split_num,
             self.task.start_time,
             self.task.end_time,
+            allow_pull_latest=self._can_pull_latest(view),
         )
         self.nodes.append(node)
         return node

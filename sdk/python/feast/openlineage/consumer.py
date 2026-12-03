@@ -222,14 +222,39 @@ def get_consumer_router(
             offset=offset,
             namespaces=ns_filter if not namespace else None,
         )
-        return {"events": events, "total": len(events)}
+        total = store.count_events(
+            namespace=namespace,
+            job_name=job_name,
+            namespaces=ns_filter if not namespace else None,
+        )
+        return {"events": events, "total": total}
 
     @router.get("/lineage/openlineage/jobs")
-    def list_jobs():
-        """List all jobs from all OpenLineage producers."""
+    def list_jobs(
+        limit: int = Query(50, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        search: Optional[str] = Query(None),
+    ):
+        """List jobs from all OpenLineage producers (paginated).
+
+        Search and the hidden-job (``unknown`` stub) filter are applied in the
+        store before pagination, so a match on any page is found and ``total``
+        reflects the filtered result set.
+        """
         ns_filter = _get_namespace_filter(get_allowed_namespaces)
-        jobs = store.get_jobs(namespaces=ns_filter)
-        return {"jobs": jobs}
+        jobs = store.get_jobs(
+            namespaces=ns_filter,
+            limit=limit,
+            offset=offset,
+            search=search,
+            exclude_unknown=True,
+        )
+        total = store.count_jobs(
+            namespaces=ns_filter,
+            search=search,
+            exclude_unknown=True,
+        )
+        return {"jobs": jobs, "total": total}
 
     @router.get("/lineage/openlineage/datasets")
     def list_datasets():

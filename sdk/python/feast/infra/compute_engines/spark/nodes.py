@@ -176,6 +176,7 @@ class SparkReadNode(DAGNode):
         spark_session: SparkSession,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -183,6 +184,7 @@ class SparkReadNode(DAGNode):
         self.spark_session = spark_session
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -191,6 +193,7 @@ class SparkReadNode(DAGNode):
             context=context,
             start_time=self.start_time,
             end_time=self.end_time,
+            allow_pull_latest=self.allow_pull_latest,
         )
         if isinstance(retrieval_job, SparkRetrievalJob):
             spark_df = cast(SparkRetrievalJob, retrieval_job).to_spark_df()

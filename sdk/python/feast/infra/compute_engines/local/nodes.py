@@ -37,12 +37,14 @@ class LocalSourceReadNode(LocalNode):
         column_info: ColumnInfo,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
         self.column_info = column_info
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> ArrowTableValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -51,6 +53,7 @@ class LocalSourceReadNode(LocalNode):
             start_time=self.start_time,
             end_time=self.end_time,
             column_info=self.column_info,
+            allow_pull_latest=self.allow_pull_latest,
         )
         arrow_table = retrieval_job.to_arrow()
         if self.column_info.field_mapping:

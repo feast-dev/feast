@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import {
   EuiPanel,
   EuiTitle,
@@ -15,6 +15,8 @@ import {
   EuiFlyoutBody,
   EuiDescriptionList,
   EuiHorizontalRule,
+  CriteriaWithPagination,
+  Pagination,
 } from "@elastic/eui";
 import type { OpenLineageJob } from "../queries/useLoadOpenLineageGraph";
 import { useLoadOpenLineageJobs } from "../queries/useLoadOpenLineageGraph";
@@ -187,24 +189,26 @@ const JobRunHistory: React.FC<{ job: OpenLineageJob }> = ({ job }) => {
 const LineageJobsList: React.FC = () => {
   const [search, setSearch] = useState("");
   const [selectedJob, setSelectedJob] = useState<OpenLineageJob | null>(null);
-  const { data, isLoading, isError } = useLoadOpenLineageJobs();
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+  const trimmedSearch = search.trim();
+  const { data, isLoading, isError } = useLoadOpenLineageJobs({
+    limit: pageSize,
+    offset: pageIndex * pageSize,
+    search: trimmedSearch || undefined,
+  });
+  const totalItemCount = data?.total ?? 0;
+  // Search and the hidden-"unknown" stub filter are applied server-side before
+  // pagination, so the returned page is rendered as-is and totalItemCount is
+  // the filtered total — a match on any page is found.
+  const jobs = data?.jobs || [];
 
-  const jobs = useMemo(() => {
-    const all = (data?.jobs || []).filter(
-      // Spark OL often emits a bootstrap START with job name "unknown"
-      // before spark.app.name is resolved — hide those stub jobs.
-      (j) => (j.job_name || "").toLowerCase() !== "unknown",
-    );
-    const q = search.trim().toLowerCase();
-    if (!q) return all;
-    return all.filter(
-      (j) =>
-        j.job_name.toLowerCase().includes(q) ||
-        j.job_namespace.toLowerCase().includes(q) ||
-        (j.producer || "").toLowerCase().includes(q) ||
-        (j.job_type || "").toLowerCase().includes(q),
-    );
-  }, [data, search]);
+  // Reset to the first page when the search changes so a match on a later page
+  // is not hidden by the current offset.
+  const onSearchChange = (value: string) => {
+    setSearch(value);
+    setPageIndex(0);
+  };
 
   if (isLoading) {
     return (
@@ -228,7 +232,7 @@ const LineageJobsList: React.FC = () => {
     );
   }
 
-  if (!data?.jobs?.length) {
+  if (!trimmedSearch && !totalItemCount) {
     return (
       <EuiPanel>
         <EuiEmptyPrompt
@@ -245,13 +249,27 @@ const LineageJobsList: React.FC = () => {
     );
   }
 
+  const onTableChange = ({ page }: CriteriaWithPagination<OpenLineageJob>) => {
+    if (page) {
+      setPageIndex(page.index);
+      setPageSize(page.size);
+    }
+  };
+
+  const pagination: Pagination = {
+    pageIndex,
+    pageSize,
+    totalItemCount,
+    pageSizeOptions: [20, 50, 100],
+  };
+
   return (
     <>
       <EuiPanel>
         <EuiFlexGroup justifyContent="spaceBetween" alignItems="center">
           <EuiFlexItem grow={false}>
             <EuiTitle size="s">
-              <h2>Jobs ({jobs.length})</h2>
+              <h2>Jobs ({totalItemCount})</h2>
             </EuiTitle>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#69707D" }}>
               Catalog of all OpenLineage jobs. Runtime transforms (materialize,
@@ -263,7 +281,7 @@ const LineageJobsList: React.FC = () => {
             <EuiFieldSearch
               placeholder="Search jobs…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
               isClearable
               aria-label="Search jobs"
             />
@@ -272,6 +290,8 @@ const LineageJobsList: React.FC = () => {
         <EuiSpacer size="m" />
         <EuiBasicTable
           items={jobs}
+          pagination={pagination}
+          onChange={onTableChange}
           rowProps={(job: OpenLineageJob) => ({
             onClick: () => setSelectedJob(job),
             style: { cursor: "pointer" },
