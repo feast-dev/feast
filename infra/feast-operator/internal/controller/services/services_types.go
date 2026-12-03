@@ -381,10 +381,17 @@ type RepoConfig struct {
 	EntityKeySerializationVersion int                              `yaml:"entity_key_serialization_version,omitempty"`
 	BatchEngine                   *ComputeEngineConfig             `yaml:"batch_engine,omitempty"`
 	FeatureServer                 *FeatureServerYamlConfig         `yaml:"feature_server,omitempty"`
+	OfflineServer                 *OfflineServerYamlConfig         `yaml:"offline_server,omitempty"`
 	Materialization               *MaterializationYamlConfig       `yaml:"materialization,omitempty"`
 	OpenLineage                   *OpenLineageYamlConfig           `yaml:"openlineage,omitempty"`
 	Mlflow                        *MlflowYamlConfig                `yaml:"mlflow,omitempty"`
 	DataQualityMonitoring         *DataQualityMonitoringYamlConfig `yaml:"data_quality_monitoring,omitempty"`
+}
+
+// OfflineServerYamlConfig maps to the offline_server section of feature_store.yaml.
+// Field names match Feast's Python SDK YAML keys exactly.
+type OfflineServerYamlConfig struct {
+	EnableSqlEntityDf *bool `yaml:"enable_sql_entity_df,omitempty"`
 }
 
 // FeatureServerYamlConfig maps to the feature_server section of feature_store.yaml.
