@@ -336,10 +336,19 @@ class PostgreSQLOnlineStore(OnlineStore):
                 for c in columns
                 if c not in pk_cols
             )
+            # Only replace a stored row with one at least as new, so a late or
+            # backfilled write can't roll the entity back to an older value.
             sql_query = sql.SQL(
-                "INSERT INTO {} ({}) VALUES ({}) "
-                "ON CONFLICT (entity_key, feature_name) DO UPDATE SET {};"
-            ).format(sql.Identifier(table_name), col_ids, placeholders, update_set)
+                "INSERT INTO {table} ({cols}) VALUES ({vals}) "
+                "ON CONFLICT (entity_key, feature_name) DO UPDATE SET {update} "
+                "WHERE {table}.event_ts IS NULL "
+                "OR EXCLUDED.event_ts >= {table}.event_ts;"
+            ).format(
+                table=sql.Identifier(table_name),
+                cols=col_ids,
+                vals=placeholders,
+                update=update_set,
+            )
 
             insert_values: List[Tuple[Any, ...]] = []
             for entity_key, values, timestamp, created_ts in data:
