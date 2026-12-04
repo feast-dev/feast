@@ -294,7 +294,7 @@ class TestOverflowStrategies:
             budget(12),
             overflow_strategy=OverflowStrategy.TRUNCATE_LONGEST,
         )
-        assert rendering.text == cut(7, "a") + "|" + text(4, "b")
+        assert rendering.text == cut(8, "a") + "|" + text(4, "b")
         assert rendering.truncated_variables == ("a",)
 
     def test_truncate_longest_cuts_down_to_the_next_longest(self):
@@ -424,6 +424,20 @@ class TestWhatGivesWay:
             budget(10),
         )
         assert rendering.text == "80 items. " + cut(7, "n")
+
+    def test_cuts_a_variable_whose_absence_the_template_cannot_render(self):
+        rendering = render_with_budget(
+            "{% if notes %}{{ notes }}{% else %}{{ fallback }}{% endif %}",
+            {"notes": text(10)},
+            budget(5),
+        )
+        assert rendering.text == cut(5)
+
+    def test_cuts_a_variable_the_template_shows_only_part_of(self):
+        rendering = render_with_budget(
+            "{{ notes[:8] | upper }}", {"notes": text(10)}, budget(1)
+        )
+        assert rendering.text == text(1, "A")
 
     def test_leaves_variables_the_template_never_mentions(self):
         rendering = render_with_budget(
