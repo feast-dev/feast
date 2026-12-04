@@ -38,6 +38,7 @@ from feast.protos.feast.serving.ServingService_pb2 import (
 )
 from feast.protos.feast.types.Value_pb2 import Value
 from feast.repo_config import RepoConfig
+from feast.tracing import tracing_requested
 from feast.types import Float32, Int64, String, ValueType
 from feast.utils import _utc_now
 from tests.foo_provider import FooProvider
@@ -170,6 +171,10 @@ def test_feature_endpoints_are_traced_and_join_caller_trace(
     assert [c.args[0] for c in fake_mlflow.start_span.call_args_list] == [
         "POST /get-online-features"
     ]
+
+
+def test_tracing_is_off_when_config_has_no_mlflow_block():
+    assert tracing_requested(SimpleNamespace(config=SimpleNamespace())) is False
 
 
 @pytest.mark.parametrize(
