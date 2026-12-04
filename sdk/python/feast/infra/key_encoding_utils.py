@@ -1,6 +1,6 @@
 import struct
 import warnings
-from typing import List, Tuple, Union
+from typing import Iterator, List, Sequence, Tuple, Union
 
 from google.protobuf.internal.containers import RepeatedScalarFieldContainer
 
@@ -105,24 +105,27 @@ def _parse_v2_values(
 
 
 def _split_entity_key_v2(
-    data: bytes, offset: int = 0, keys: Union[List[str], None] = None
-) -> Union[Tuple[List[str], List[ValueProto]], None]:
+    data: bytes,
+    offset: int = 0,
+    keys: Union[List[str], None] = None,
+    expected_keys: Union[Sequence[str], None] = None,
+) -> Iterator[Tuple[List[str], List[ValueProto]]]:
     """
-    Split a version 2 serialized entity key into join keys and values.
+    Yield every way a version 2 serialized entity key splits into join keys and values.
 
     Version 2 stores each join key as a string type tag followed by the raw key bytes
     without a length prefix, so where a key ends can only be told by checking that the
     rest of the buffer parses as that many (type, length, value) triples.
 
     The v2 bytes can be ambiguous: a one-character join key name followed by the type
-    of the next value can itself look like the start of a (type, length) header, so a
-    buffer with several keys may also parse as fewer keys. The reading with fewer keys
-    always has a value that starts with a NUL byte, so when both readings are valid the
-    one with more join keys is used.
+    of the next value can itself look like the start of a (type, length) header, so the
+    same buffer can be a valid entity key with several join keys and a valid one with
+    fewer. When expected_keys (the entity's join keys) is given, only the split with
+    exactly those keys is produced.
     """
     keys = keys or []
     if data[offset : offset + 4] != struct.pack("<I", ValueType.STRING):
-        return None
+        return
     start = offset + 4
     for end in range(start, len(data) + 1):
         try:
@@ -135,30 +138,51 @@ def _split_entity_key_v2(
         if keys and key < keys[-1]:
             # version 2 writes the keys sorted
             continue
-        result = _split_entity_key_v2(data, end, keys + [key])
-        if result is not None:
-            return result
+        if expected_keys is not None and (
+            len(keys) >= len(expected_keys) or key != expected_keys[len(keys)]
+        ):
+            continue
+        yield from _split_entity_key_v2(data, end, keys + [key], expected_keys)
+        if expected_keys is not None and len(keys) + 1 != len(expected_keys):
+            continue
         values = _parse_v2_values(data, end, len(keys) + 1)
         if values is not None:
-            return keys + [key], values
-    return None
+            yield keys + [key], values
 
 
 def reserialize_entity_v2_key_to_v3(
     serialized_key_v2: bytes,
+    join_keys: Union[Sequence[str], None] = None,
 ) -> bytes:
     """
     Deserialize version 2 entity key and reserialize it to version 3.
 
+    Version 2 has no length prefix on join key names, so some buffers are valid for
+    more than one set of join keys (for example one entity with a single key `a`, and
+    another with keys `a` and `b`). Pass the entity's join keys to pick the right
+    reading; without them, an ambiguous buffer raises instead of guessing.
+
     Args:
         serialized_key_v2: serialized entity key of version 2
+        join_keys: join keys of the entity the key belongs to, in any order
 
     Returns: bytes of the serialized entity key in version 3
+
+    Raises:
+        ValueError: if the bytes are not a version 2 entity key (with these join
+            keys), or if they are ambiguous and join_keys was not given
     """
-    split = _split_entity_key_v2(serialized_key_v2)
-    if split is None:
+    expected = sorted(join_keys) if join_keys is not None else None
+    splits = list(_split_entity_key_v2(serialized_key_v2, expected_keys=expected))
+    if not splits:
         raise ValueError("Invalid serialized entity key of version 2")
-    keys, values = split
+    if len(splits) > 1:
+        raise ValueError(
+            "Ambiguous serialized entity key of version 2: it is valid for join keys "
+            + " or ".join(str(keys) for keys, _ in splits)
+            + ". Pass join_keys to choose."
+        )
+    keys, values = splits[0]
 
     return serialize_entity_key(
         EntityKeyProto(join_keys=keys, entity_values=values),
