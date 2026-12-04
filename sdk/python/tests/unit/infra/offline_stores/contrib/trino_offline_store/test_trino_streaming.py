@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
-from trino.exceptions import TrinoQueryError
+from trino.exceptions import TrinoConnectionError, TrinoQueryError
 from trino.types import NamedRowTuple
 
 from feast.infra.offline_stores.contrib.trino_offline_store.trino import (
@@ -169,6 +169,41 @@ class TestStreamTrinoArrowBatches:
 
         on_close.assert_called_once()
 
+    def test_connection_and_on_close_still_run_when_cancel_fails(self) -> None:
+        client, cursor = _mock_client([("id", "bigint")], [[1]], 10)
+        cursor.close.side_effect = TrinoConnectionError("cancel failed")
+        on_close = MagicMock()
+
+        with pytest.raises(TrinoConnectionError):
+            stream_trino_arrow_batches(
+                client, "SELECT id", on_close=on_close
+            ).read_all()
+
+        cursor.connection.close.assert_called_once()
+        on_close.assert_called_once()
+
+    def test_on_close_still_runs_when_closing_the_connection_fails(self) -> None:
+        client, cursor = _mock_client([("id", "bigint")], [[1]], 10)
+        cursor.connection.close.side_effect = TrinoConnectionError("close failed")
+        on_close = MagicMock()
+
+        with pytest.raises(TrinoConnectionError):
+            stream_trino_arrow_batches(
+                client, "SELECT id", on_close=on_close
+            ).read_all()
+
+        on_close.assert_called_once()
+
+    def test_on_close_runs_when_opening_the_connection_fails(self) -> None:
+        client, _ = _mock_client([("id", "bigint")], [], 10)
+        client.new_cursor.side_effect = TrinoConnectionError("unreachable")
+        on_close = MagicMock()
+
+        with pytest.raises(TrinoConnectionError):
+            stream_trino_arrow_batches(client, "SELECT id", on_close=on_close)
+
+        on_close.assert_called_once()
+
     def test_uses_its_own_connection_not_the_shared_cursor(self) -> None:
         client, cursor = _mock_client([("id", "bigint")], [[1]], 10)
 
@@ -232,6 +267,16 @@ class TestTrinoRetrievalJobBatches:
         del batches
 
         assert events == ["cancel", f"DROP TABLE IF EXISTS {TEMP_TABLE}"]
+
+    def test_temp_table_is_dropped_when_cancel_fails(self) -> None:
+        client, cursor = _mock_client([("driver_id", "bigint")], [[1]], batch_size=2)
+        cursor.close.side_effect = TrinoConnectionError("cancel failed")
+
+        with pytest.raises(TrinoConnectionError):
+            _job(client).to_arrow()
+
+        cursor.connection.close.assert_called_once()
+        assert _drop_temp_table_calls(client) == 1
 
     def test_unread_reader_cancels_query_and_drops_temp_table_when_discarded(
         self,
