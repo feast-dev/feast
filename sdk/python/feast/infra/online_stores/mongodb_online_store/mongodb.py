@@ -3,7 +3,20 @@ from __future__ import annotations
 import time
 from datetime import datetime
 from logging import getLogger
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
+
+from pydantic import NonNegativeInt
 
 try:
     from pymongo import AsyncMongoClient, MongoClient, UpdateOne
@@ -17,6 +30,7 @@ except ImportError as e:
     raise FeastExtrasDependencyImportError("mongodb", str(e))
 
 import feast.version
+from feast import utils
 from feast.batch_feature_view import BatchFeatureView
 from feast.entity import Entity
 from feast.feature_view import FeatureView
@@ -42,6 +56,16 @@ from feast.type_map import (
 logger = getLogger(__name__)
 
 DRIVER_METADATA = DriverInfo(name="Feast", version=feast.version.get_version())
+
+# Default for ``MongoDBOnlineStoreConfig.max_batched_result_rows``: the largest
+# request, measured as entity rows x feature views, whose feature views are read with
+# a single find. Every feature view of an entity is stored in the same document, so
+# one find over the entity ids of all the views can replace one find per view. That
+# find holds the features of every view at once, so its peak memory grows with the
+# number of views, while the relative saving from fewer round trips shrinks as
+# requests grow. Past the limit the generic path is used instead, which reads and
+# releases a single view at a time.
+MAX_BATCHED_RESULT_ROWS = 2048
 
 _MONGO_COMPARISON_OPS: Dict[str, str] = {
     "eq": "$eq",
@@ -102,6 +126,16 @@ class MongoDBFilterTranslator(FilterTranslator):
         return {"$or": clauses}
 
 
+class _BatchedRead(NamedTuple):
+    """One feature view's share of a batched online read."""
+
+    table: FeatureView
+    requested_features: List[str]
+    ids: List[bytes]
+    idxs: Tuple[List[int], ...]
+    output_len: int
+
+
 class MongoDBOnlineStoreConfig(FeastConfigBaseModel, VectorStoreConfig):
     """MongoDB configuration.
 
@@ -122,6 +156,9 @@ class MongoDBOnlineStoreConfig(FeastConfigBaseModel, VectorStoreConfig):
     """Seconds to wait for a newly created Atlas Search index to become READY."""
     vector_index_wait_poll_interval: float = 1.0
     """Seconds between polls when waiting for an Atlas Search index to become READY."""
+    max_batched_result_rows: NonNegativeInt = MAX_BATCHED_RESULT_ROWS
+    """Largest request, as entity rows x feature views, whose feature views are read
+    with a single find. Set to 0 to always read one feature view at a time."""
 
 
 class MongoDBOnlineStore(OnlineStore):
@@ -271,16 +308,7 @@ class MongoDBOnlineStore(OnlineStore):
         ]
 
         query_filter = {"_id": {"$in": ids}}
-        projection = {
-            "_id": 1,
-            f"event_timestamps.{table.name}": 1,
-        }
-        if requested_features:
-            projection.update(
-                {f"features.{table.name}.{x}": 1 for x in requested_features}
-            )
-        else:
-            projection[f"features.{table.name}"] = 1
+        projection = self._projection({table.name: requested_features})
 
         cursor = clxn.find(query_filter, projection=projection)
         docs = {doc["_id"]: doc for doc in cursor}
@@ -796,16 +824,7 @@ class MongoDBOnlineStore(OnlineStore):
         ]
 
         query_filter = {"_id": {"$in": ids}}
-        projection = {
-            "_id": 1,
-            f"event_timestamps.{table.name}": 1,
-        }
-        if requested_features:
-            projection.update(
-                {f"features.{table.name}.{x}": 1 for x in requested_features}
-            )
-        else:
-            projection[f"features.{table.name}"] = 1
+        projection = self._projection({table.name: requested_features})
 
         cursor = clxn.find(query_filter, projection=projection)
         docs = {doc["_id"]: doc async for doc in cursor}
@@ -837,6 +856,227 @@ class MongoDBOnlineStore(OnlineStore):
             await clxn.bulk_write(ops, ordered=False)
         if progress:
             progress(len(data))
+
+    # -- Batched reads across feature views -----------------------------
+
+    def _read_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Read every requested feature view with a single find.
+
+        The generic path issues one find per feature view. Every feature view of an
+        entity is stored in the same document here, so one find over the entity ids
+        of all the views, projecting the features requested from each, returns what
+        the per-view finds would.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return super()._read_features_per_fv(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+
+        reads = self._prepare_batched_reads(
+            config, grouped_refs, join_key_values, entity_name_to_join_key_map
+        )
+        query_filter, projection = self._batched_query(reads)
+
+        clxn = self._get_collection(config)
+        cursor = clxn.find(query_filter, projection=projection)
+        docs = {doc["_id"]: doc for doc in cursor}
+
+        self._populate_from_docs(
+            reads,
+            docs,
+            online_features_response,
+            full_feature_names,
+            include_feature_view_version_metadata,
+        )
+
+    async def _read_features_per_fv_async(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Async version of :meth:`_read_features_per_fv`.
+
+        The generic async path already sends the per-view finds concurrently.
+        Batching still replaces those finds with one.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return await super()._read_features_per_fv_async(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+
+        reads = self._prepare_batched_reads(
+            config, grouped_refs, join_key_values, entity_name_to_join_key_map
+        )
+        query_filter, projection = self._batched_query(reads)
+
+        clxn = await self._get_collection_async(config)
+        cursor = clxn.find(query_filter, projection=projection)
+        docs = {doc["_id"]: doc async for doc in cursor}
+
+        self._populate_from_docs(
+            reads,
+            docs,
+            online_features_response,
+            full_feature_names,
+            include_feature_view_version_metadata,
+        )
+
+    @staticmethod
+    def _should_batch(
+        config: RepoConfig, grouped_refs: List, join_key_values: Dict
+    ) -> bool:
+        """Whether to read this request's feature views with a single find.
+
+        A single view has no finds to combine, so it keeps the generic path. The size
+        check is estimated from the request shape rather than from the resolved keys,
+        so that deciding against batching costs nothing. The number of entity rows in
+        the request is an upper bound on the unique keys any one view will read. See
+        :data:`MAX_BATCHED_RESULT_ROWS`.
+        """
+        if len(grouped_refs) < 2:
+            return False
+        entity_rows = max(
+            (len(values) for values in join_key_values.values()), default=0
+        )
+        return (
+            entity_rows * len(grouped_refs)
+            <= config.online_store.max_batched_result_rows
+        )
+
+    @staticmethod
+    def _prepare_batched_reads(
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+    ) -> List[_BatchedRead]:
+        """Resolve the entity ids each feature view needs before reading.
+
+        Feature views can be keyed on different entities, so the entity ids are
+        computed per view rather than shared.
+        """
+        reads = []
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+            reads.append(
+                _BatchedRead(
+                    table=table,
+                    requested_features=requested_features,
+                    ids=[
+                        serialize_entity_key(
+                            entity_key,
+                            entity_key_serialization_version=config.entity_key_serialization_version,
+                        )
+                        for entity_key in entity_key_protos
+                    ],
+                    idxs=idxs,
+                    output_len=output_len,
+                )
+            )
+        return reads
+
+    @classmethod
+    def _batched_query(
+        cls, reads: List[_BatchedRead]
+    ) -> Tuple[Dict[str, Any], Dict[str, int]]:
+        """Build the filter and projection of the one find that serves every view.
+
+        Views keyed on the same entities share documents, so each entity id is
+        queried once. A feature view requested under several aliases is projected
+        once, with the union of the features requested under each alias, or as a
+        whole if any alias reads all of its features.
+        """
+        ids = list(dict.fromkeys(entity_id for read in reads for entity_id in read.ids))
+        features_by_view: Dict[str, Optional[List[str]]] = {}
+        for read in reads:
+            view_name = read.table.name
+            if view_name not in features_by_view:
+                features_by_view[view_name] = read.requested_features or None
+            else:
+                features = features_by_view[view_name]
+                features_by_view[view_name] = (
+                    list(dict.fromkeys(features + read.requested_features))
+                    if features and read.requested_features
+                    else None
+                )
+        return {"_id": {"$in": ids}}, cls._projection(features_by_view)
+
+    @staticmethod
+    def _projection(
+        features_by_view: Dict[str, Optional[List[str]]],
+    ) -> Dict[str, int]:
+        """Project the event timestamp and requested features of each feature view.
+
+        A view without requested features is projected as a whole. MongoDB rejects a
+        projection that names both a document and one of its fields, so a view is
+        never projected both ways.
+        """
+        projection = {"_id": 1}
+        for view_name, features in features_by_view.items():
+            projection[f"event_timestamps.{view_name}"] = 1
+            if features:
+                projection.update(
+                    {f"features.{view_name}.{feature}": 1 for feature in features}
+                )
+            else:
+                projection[f"features.{view_name}"] = 1
+        return projection
+
+    @classmethod
+    def _populate_from_docs(
+        cls,
+        reads: List[_BatchedRead],
+        docs: Dict[bytes, Any],
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Hand each feature view the documents of its own entity ids, in order.
+
+        A document can also hold features requested from other views, or from other
+        aliases of the same view. Only the features requested from each view are
+        added to the response.
+        """
+        for read in reads:
+            utils._populate_response_from_feature_data(
+                read.requested_features,
+                cls._convert_raw_docs_to_proto(read.ids, docs, read.table),
+                read.idxs,
+                online_features_response,
+                full_feature_names,
+                read.table,
+                read.output_len,
+                include_feature_view_version_metadata,
+            )
 
 
 def _python_value_to_proto(value: Any) -> ValueProto:
