@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import faiss
 import numpy as np
@@ -16,6 +16,9 @@ from feast.repo_config import FeastConfigBaseModel
 
 
 class FaissOnlineStoreConfig(FeastConfigBaseModel):
+    type: Literal["feast.infra.online_stores.faiss_online_store.FaissOnlineStore"] = (
+        "feast.infra.online_stores.faiss_online_store.FaissOnlineStore"
+    )
     dimension: int
     index_path: str
     index_type: str = "IVFFlat"
@@ -26,6 +29,7 @@ class InMemoryStore:
     def __init__(self):
         self.feature_names: List[str] = []
         self.entity_keys: Dict[str, int] = {}
+        self.next_id: int = 0
 
     def update(self, feature_names: List[str], entity_keys: Dict[str, int]):
         self.feature_names = feature_names
@@ -42,6 +46,18 @@ class InMemoryStore:
     def teardown(self):
         self.feature_names = []
         self.entity_keys = {}
+        self.next_id = 0
+
+
+_NUMERIC_KINDS = ("double_val", "float_val", "int64_val", "int32_val")
+
+
+def _numeric_value(value: ValueProto) -> float:
+    # Float32 features arrive as float_val and Int features as int*_val, so
+    # reading only double_val would store them as 0.0. Other kinds keep the
+    # old 0.0.
+    kind = value.WhichOneof("val")
+    return float(getattr(value, kind)) if kind in _NUMERIC_KINDS else 0.0
 
 
 def _table_id(project: str, table: FeatureView, enable_versioning: bool = False) -> str:
@@ -85,6 +101,10 @@ class FaissOnlineStore(OnlineStore):
             if table_key not in self._indices or not partial:
                 quantizer = faiss.IndexFlatL2(dimension)
                 index = faiss.IndexIVFFlat(quantizer, dimension, self._config.nlist)
+                # online_read looks vectors up by id with reconstruct(), and an
+                # overwrite removes the old id; IVF indexes only support both
+                # with a hashtable direct map.
+                index.set_direct_map_type(faiss.DirectMap.Hashtable)
                 index.train(
                     np.random.rand(self._config.nlist * 100, dimension).astype(
                         np.float32
@@ -173,7 +193,7 @@ class FaissOnlineStore(OnlineStore):
             ).hex()
             feature_vector = np.array(
                 [
-                    feature_dict[name].double_val
+                    _numeric_value(feature_dict[name])
                     for name in in_memory_store.feature_names
                 ],
                 dtype=np.float32,
@@ -191,11 +211,18 @@ class FaissOnlineStore(OnlineStore):
         if np.any(mask):
             index.remove_ids(np.array([idx for idx in existing_indices if idx != -1]))
 
-        new_indices = np.arange(index.ntotal, index.ntotal + len(feature_vectors_array))
-        index.add(feature_vectors_array)
+        # Ids come from a counter that only grows: after remove_ids, ntotal
+        # drops, so ids based on it would collide with ones still in use.
+        new_indices = np.arange(
+            in_memory_store.next_id,
+            in_memory_store.next_id + len(feature_vectors_array),
+            dtype=np.int64,
+        )
+        in_memory_store.next_id += len(feature_vectors_array)
+        index.add_with_ids(feature_vectors_array, new_indices)
 
         for sk, idx in zip(serialized_keys, new_indices):
-            in_memory_store.entity_keys[sk] = idx
+            in_memory_store.entity_keys[sk] = int(idx)
 
         if progress:
             progress(len(data))
