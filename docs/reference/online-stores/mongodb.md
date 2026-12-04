@@ -149,6 +149,19 @@ Both sync and async methods are fully supported:
 * `online_read` / `online_read_async`
 * `online_write_batch` / `online_write_batch_async`
 
+## Batched Multi-Feature-View Reads
+
+Every feature view of an entity is stored in the same document. When a request spans several feature views, they are all read with a single `find` over the entity ids of every view, which projects only the event timestamp and the features requested from each view. A request for 10 feature views therefore costs **1** query instead of 10, on both the sync and async read paths. Requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one feature view at a time instead, because the single query holds the features of every view at once and its peak memory grows with the number of views. A single-view request is never batched. Set `max_batched_result_rows: 0` to turn batching off.
+
+{% code title="feature_store.yaml" %}
+```yaml
+online_store:
+  type: mongodb
+  connection_string: "mongodb://localhost:27017"
+  max_batched_result_rows: 2048  # set to 0 to read one feature view at a time
+```
+{% endcode %}
+
 ## Functionality Matrix
 
 The set of functionality supported by online stores is described in detail [here](overview.md#functionality).
