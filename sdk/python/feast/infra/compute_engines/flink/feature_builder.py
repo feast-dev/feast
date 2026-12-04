@@ -143,6 +143,7 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.table_env,
             self.split_num,
             inputs=[input_node],
+            keep=self._dedup_keep(view),
         )
         self.nodes.append(node)
         return node

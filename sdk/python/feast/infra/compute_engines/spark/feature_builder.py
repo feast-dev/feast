@@ -102,7 +102,11 @@ class SparkFeatureBuilder(FeatureBuilder):
     def build_dedup_node(self, view, input_node):
         column_info = self.get_column_info(view)
         node = SparkDedupNode(
-            f"{view.name}:dedup", column_info, self.spark_session, inputs=[input_node]
+            f"{view.name}:dedup",
+            column_info,
+            self.spark_session,
+            inputs=[input_node],
+            keep=self._dedup_keep(view),
         )
         self.nodes.append(node)
         return node

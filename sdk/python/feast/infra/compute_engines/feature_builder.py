@@ -12,6 +12,7 @@ from feast.infra.compute_engines.feature_resolver import (
     FeatureResolver,
 )
 from feast.infra.registry.base_registry import BaseRegistry
+from feast.online_config import uses_append_write_mode
 from feast.utils import _get_column_names
 
 
@@ -76,6 +77,12 @@ class FeatureBuilder(ABC):
         return getattr(view, "enable_validation", False)
 
     def _should_dedupe(self, view):
+        if (
+            self._is_sequence_materialization(view)
+            and view.online_config.max_length is None
+        ):
+            # A sequence with no max_length keeps every event, so skip dedup.
+            return False
         return isinstance(self.task, HistoricalRetrievalTask) or self.task.only_latest
 
     def _can_pull_latest(self, view) -> bool:
@@ -87,7 +94,29 @@ class FeatureBuilder(ABC):
             and not self._should_aggregate(view)
             and not self._should_transform(view)
             and not getattr(view, "filter", None)
+            and not self._is_sequence_materialization(view)
         )
+
+    def _is_sequence_materialization(self, view) -> bool:
+        """Whether this task materializes a sequence-mode view.
+
+        Such views pull every row from the offline store and keep the newest
+        max_length rows per entity, or every row when max_length is unset,
+        instead of only the latest one.
+        """
+        return isinstance(self.task, MaterializationTask) and uses_append_write_mode(
+            view
+        )
+
+    def _sequence_max_length(self, view) -> Optional[int]:
+        """Return max_length when materializing a sequence-mode view, else None."""
+        if self._is_sequence_materialization(view):
+            return view.online_config.max_length
+        return None
+
+    def _dedup_keep(self, view) -> int:
+        """Return how many rows per entity the dedup node keeps."""
+        return self._sequence_max_length(view) or 1
 
     def _build(self, view, input_nodes: Optional[List[DAGNode]]) -> DAGNode:
         # Step 1: build source node

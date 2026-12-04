@@ -18,6 +18,7 @@ from feast.infra.compute_engines.local.nodes import (
     LocalTransformationNode,
 )
 from feast.infra.compute_engines.utils import ENTITY_TS_ALIAS
+from feast.online_config import OnlineConfig
 from feast.repo_config import MaterializationConfig
 
 backend = PandasBackend()
@@ -266,6 +267,42 @@ def test_local_dedup_node():
     assert set(df_result["entity_id"]) == {1, 2}
 
 
+def test_local_dedup_node_keeps_newest_rows_per_entity():
+    """Sequence-mode materialization keeps the newest `keep` rows per entity."""
+    df = pd.DataFrame(
+        {
+            "entity_id": [1, 1, 1, 2],
+            "value": [100, 200, 300, 400],
+            "event_timestamp": [
+                now - timedelta(seconds=2),
+                now - timedelta(seconds=1),
+                now,
+                now,
+            ],
+        }
+    )
+    context = create_context(
+        node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(df))}
+    )
+    node = LocalDedupNode(
+        name="dedup",
+        backend=backend,
+        column_info=ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+        keep=2,
+    )
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+
+    result = node.execute(context).data.to_pandas()
+
+    assert sorted(result["value"]) == [200, 300, 400]
+
+
 def test_local_dedup_node_with_field_mapping_on_join_key():
     """Regression test for materialization failure when a join key has a field mapping.
 
@@ -497,3 +534,25 @@ def test_local_source_read_node_pull_latest(
     node.execute(context)
 
     getattr(context.offline_store, expected_pull).assert_called_once()
+
+
+def test_local_output_node_appends_for_sequence_mode():
+    """Sequence-mode feature views are written with online_append."""
+    feature_view = MagicMock()
+    feature_view.online = True
+    feature_view.offline = False
+    feature_view.entity_columns = []
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=10, write_mode="append"
+    )
+    context = create_context(
+        node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(sample_df))}
+    )
+
+    node = LocalOutputNode("output", feature_view)
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+    node.execute(context)
+
+    assert context.online_store.online_append.call_count == 1
+    context.online_store.online_write_batch.assert_not_called()
