@@ -33,6 +33,7 @@ Example ``feast_mcp.yaml``::
       base_url: https://mcp.example.com:8000
 
     timeout: 30
+    mlflow_tracing: false        # MLflow span per tool call
 """
 
 from __future__ import annotations
@@ -93,6 +94,9 @@ class Config:
     registry: RegistryConfig = field(default_factory=RegistryConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     timeout: float = 30.0
+    #: Record an MLflow span for each tool call. MLflow reads where to send
+    #: it from ``MLFLOW_TRACKING_URI`` and ``MLFLOW_EXPERIMENT_NAME``.
+    mlflow_tracing: bool = False
 
 
 def _load_yaml(path: str | Path) -> dict:
@@ -205,4 +209,10 @@ def load_config(
             or _env("FEAST_MCP_TIMEOUT")
             or file_data.get("timeout", 30.0)
         ),
+        mlflow_tracing=str(
+            cli.get("mlflow_tracing")
+            or _env("FEAST_MCP_MLFLOW_TRACING")
+            or file_data.get("mlflow_tracing", False)
+        ).lower()
+        in ("1", "true"),
     )

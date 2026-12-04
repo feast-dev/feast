@@ -74,6 +74,7 @@ from feast.permissions.server.utils import (
     init_security_manager,
     str_to_auth_manager_type,
 )
+from feast.tracing import TracingMiddleware, setup_tracing, tracing_requested
 from feast.vector_store_utils import VectorStoreRegistry, build_vector_store_object
 
 
@@ -641,6 +642,7 @@ def get_app(
         if audit_logger_instance is not None:
             app.state.audit_logger = audit_logger_instance
 
+        app.state.mlflow_tracing = setup_tracing(store)
         await store.initialize()
         async_refresh()
         try:
@@ -664,6 +666,9 @@ def get_app(
         from feast.audit.audit_middleware import AuditLoggingMiddleware
 
         app.add_middleware(AuditLoggingMiddleware)
+
+    if tracing_requested(store):
+        app.add_middleware(TracingMiddleware)
 
     fs_cfg = getattr(store.config, "feature_server", None)
     metrics_cfg = getattr(fs_cfg, "metrics", None)
@@ -1263,7 +1268,11 @@ def _add_mcp_support_if_enabled(app, store: "feast.FeatureStore", audit_logger=N
                 return
 
             mcp_server = add_mcp_support_to_app(
-                app, store, store.config.feature_server, audit_logger=audit_logger
+                app,
+                store,
+                store.config.feature_server,
+                audit_logger=audit_logger,
+                mlflow_tracing=tracing_requested(store),
             )
 
             if mcp_server:

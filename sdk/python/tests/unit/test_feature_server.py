@@ -144,6 +144,34 @@ def test_get_online_features_async_supported(async_online_read, mock_fs_factory)
     assert fs.get_online_features_async.await_count == int(async_online_read)
 
 
+def test_feature_endpoints_are_traced_and_join_caller_trace(
+    mock_fs_factory, monkeypatch
+):
+    # A stand-in for mlflow: the real one imports IPython, whose sqlite
+    # "timestamp" converter breaks the SQLite online store in later tests.
+    fake_mlflow = MagicMock()
+    monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
+    monkeypatch.setitem(sys.modules, "mlflow.tracing", fake_mlflow.tracing)
+    app = get_app(mock_fs_factory(online_read=False))
+    app.state.mlflow_tracing = True  # set by setup_tracing() in the lifespan
+    traceparent = f"00-{'ab' * 16}-{'cd' * 8}-01"
+    client = TestClient(app)
+
+    client.post(
+        "/get-online-features",
+        json=get_online_features_body(),
+        headers={"traceparent": traceparent},
+    )
+    client.post("/push", json=push_body())
+
+    set_parent = fake_mlflow.tracing.set_tracing_context_from_http_request_headers
+    assert set_parent.call_args.args[0]["traceparent"] == traceparent
+    # /push is not one of the traced endpoints.
+    assert [c.args[0] for c in fake_mlflow.start_span.call_args_list] == [
+        "POST /get-online-features"
+    ]
+
+
 @pytest.mark.parametrize(
     "online_write,push_mode,async_count",
     [

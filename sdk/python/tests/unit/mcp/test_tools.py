@@ -11,6 +11,9 @@ token. See ``test_auth.py`` for that.
 
 from __future__ import annotations
 
+import sys
+from unittest.mock import MagicMock
+
 import httpx
 import pytest
 
@@ -20,7 +23,7 @@ pytest.importorskip("fastmcp", reason="feast[mcp-server] extra not installed")
 from fastmcp import Client  # noqa: E402
 from fastmcp.exceptions import ToolError  # noqa: E402
 
-from tests.unit.mcp.mcp_utils import build_mcp  # noqa: E402
+from tests.unit.mcp.mcp_utils import build_mcp, mcp_over_http  # noqa: E402
 
 ONLINE_FEATURES_ARGS = {
     "features": ["driver_hourly_stats:conv_rate"],
@@ -111,3 +114,27 @@ class TestFeastBackendFailures:
                 await client.call_tool(
                     "features_get_online_features", ONLINE_FEATURES_ARGS
                 )
+
+
+class TestTracing:
+    async def test_tool_call_span_joins_caller_trace(self, feast_backend, monkeypatch):
+        from feast.mcp.server import _TracingMiddleware
+
+        fake_mlflow = MagicMock()
+        fake_mlflow.tracing.get_tracing_context_headers_for_http_request.return_value = {}
+        monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
+        monkeypatch.setitem(sys.modules, "mlflow.tracing", fake_mlflow.tracing)
+        server = build_mcp()
+        server.add_middleware(_TracingMiddleware())
+        traceparent = f"00-{'ab' * 16}-{'cd' * 8}-01"
+
+        async with mcp_over_http(
+            server, request_headers={"traceparent": traceparent}
+        ) as client:
+            await client.call_tool("features_get_online_features", ONLINE_FEATURES_ARGS)
+
+        set_parent = fake_mlflow.tracing.set_tracing_context_from_http_request_headers
+        assert set_parent.call_args.args[0]["traceparent"] == traceparent
+        assert fake_mlflow.start_span.call_args.args[0] == (
+            "tools/call features_get_online_features"
+        )
