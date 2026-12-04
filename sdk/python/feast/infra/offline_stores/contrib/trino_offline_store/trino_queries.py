@@ -231,16 +231,20 @@ def _query_batches(
     On exhaustion, close, garbage collection, or failure, the query is canceled and its
     connection closed before ``on_close`` runs.
     """
-    cursor = client.new_cursor()
     try:
-        cursor.execute(query_text)
-        schema = _schema_from_description(cursor.description or [])
-        yield pa.RecordBatch.from_pylist([], schema=schema)
-        while rows := cursor.fetchmany(batch_size):
-            yield rows_to_record_batch(rows, schema)
+        cursor = client.new_cursor()
+        try:
+            cursor.execute(query_text)
+            schema = _schema_from_description(cursor.description or [])
+            yield pa.RecordBatch.from_pylist([], schema=schema)
+            while rows := cursor.fetchmany(batch_size):
+                yield rows_to_record_batch(rows, schema)
+        finally:
+            try:
+                cursor.close()
+            finally:
+                cursor.connection.close()
     finally:
-        cursor.close()
-        cursor.connection.close()
         on_close()
 
 
