@@ -64,6 +64,7 @@ mlflow:
 | `entity_df_max_rows` | int | `100000` | Skip entity DataFrame artifact upload for DataFrames exceeding this limit |
 | `log_operations` | bool | `false` | Log `feast apply` and `feast materialize` to a separate MLflow experiment |
 | `ops_experiment_suffix` | string | `"-feast-ops"` | Suffix appended to project name for the operations experiment |
+| `enable_distributed_tracing` | bool | `false` | Record MLflow trace spans for feature reads, writes and MCP tool calls (see [Distributed tracing](#distributed-tracing)) |
 
 ### Tracking URI resolution
 
@@ -325,6 +326,56 @@ with store.mlflow.start_run(run_name="retrain_v2"):
 ```
 
 This requires `auto_log_entity_df: true` to have been enabled when the original run was recorded.
+
+## Distributed tracing
+
+With `enable_distributed_tracing: true`, the feature server records an MLflow
+span for each call to these endpoints, named after the method and path (for
+example `POST /get-online-features`):
+
+- `/get-online-features`
+- `/search`
+- `/retrieve-online-documents`
+- `/write-to-online-store`
+
+Spans go to the experiment named after the project and carry
+`http.status_code`; the read endpoints also carry `feast.features`.
+
+```yaml
+mlflow:
+  enabled: true
+  tracking_uri: http://127.0.0.1:5000
+  enable_distributed_tracing: true
+```
+
+To see Feast's span inside your agent's trace, send the W3C `traceparent` header:
+
+```python
+import mlflow
+import requests
+from mlflow.tracing import get_tracing_context_headers_for_http_request
+
+with mlflow.start_span("agent"):
+    requests.post(
+        "http://feast-server:6566/get-online-features",
+        json={"features": ["driver_hourly_stats:conv_rate"], "entities": {"driver_id": [1001]}},
+        headers=get_tracing_context_headers_for_http_request(),
+    )
+```
+
+### MCP tool calls
+
+Each MCP tool call gets a `tools/call <tool>` span. It joins the agent's trace
+when the MCP request carries `traceparent`, and records the `mcp-session-id`
+header as `feast.mcp_session_id`. The feature server span for the endpoint the
+tool calls nests under it.
+
+- **MCP server built into the feature server** (`feature_server.mcp_enabled`):
+  traced when `enable_distributed_tracing` is on.
+- **Standalone `feast mcp` server**: turn it on with `--mlflow-tracing`,
+  `FEAST_MCP_MLFLOW_TRACING=true` or `mlflow_tracing: true` in
+  `feast_mcp.yaml`. MLflow reads where to send spans from
+  `MLFLOW_TRACKING_URI` and `MLFLOW_EXPERIMENT_NAME`.
 
 ## Feast UI integration
 

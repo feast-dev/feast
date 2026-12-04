@@ -21,6 +21,8 @@ from typing import Optional
 import click
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_http_headers
+from fastmcp.server.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -28,6 +30,7 @@ from feast.mcp.auth import create_kubernetes_auth, create_oidc_auth
 from feast.mcp.client import FeastClient
 from feast.mcp.config import AUTH_MODES, Config, load_config
 from feast.mcp.logging_config import configure_logging, load_logging_config
+from feast.tracing import request_span, start_mlflow_tracing
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +51,19 @@ def create_mcp(cfg: Config) -> FastMCP:
 
     _mount_servers(mcp, cfg)
     _configure_auth(mcp, cfg)
+    if cfg.mlflow_tracing and start_mlflow_tracing():
+        mcp.add_middleware(_TracingMiddleware())
     return mcp
+
+
+class _TracingMiddleware(Middleware):
+    """Record an MLflow span for each tool call, in the caller's trace if it
+    sent ``traceparent``."""
+
+    async def on_call_tool(self, context, call_next):  # type: ignore[override]
+        headers = get_http_headers(include={"mcp-session-id"})
+        with request_span(f"tools/call {context.message.name}", "TOOL", headers):
+            return await call_next(context)
 
 
 def _mount_servers(mcp: FastMCP, cfg: Config) -> None:
@@ -260,6 +275,12 @@ def run_server(
     "--registry-cert",
     default=None,
     help="CA certificate to verify the registry server's TLS certificate with.",
+)
+@click.option(
+    "--mlflow-tracing",
+    is_flag=True,
+    default=None,
+    help="Record an MLflow span for each tool call.",
 )
 @click.option(
     "--timeout",
