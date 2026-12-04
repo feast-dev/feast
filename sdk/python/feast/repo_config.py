@@ -502,6 +502,18 @@ class EmbeddingModelConfig(FeastConfigBaseModel):
     """
 
 
+class OfflineServerConfig(FeastBaseModel):
+    """Configuration for the offline feature server (``feast serve_offline``)."""
+
+    enable_sql_entity_df: StrictBool = False
+    """ bool: Controls whether the offline feature server accepts a SQL-string entity_df
+    from clients in get_historical_features. Such a string is executed by the offline store
+    under its own warehouse credentials and is not constrained to the requested feature
+    views' sources, so it is disabled by default. When enabled, its use additionally
+    requires an admin-level (project UPDATE) permission. Direct (non-server) offline store
+    usage is unaffected. """
+
+
 class RepoConfig(FeastBaseModel):
     """Repo config. Typically loaded from `feature_store.yaml`"""
 
@@ -565,6 +577,9 @@ class RepoConfig(FeastBaseModel):
 
     coerce_tz_aware: Optional[bool] = True
     """ If True, coerces entity_df timestamp columns to be timezone aware (to UTC by default). """
+
+    offline_server: OfflineServerConfig = Field(default_factory=OfflineServerConfig)
+    """ OfflineServerConfig: Offline feature server configuration. """
 
     materialization_config: MaterializationConfig = Field(
         MaterializationConfig(), alias="materialization"

@@ -201,8 +201,8 @@ class FeatureBuilder(ABC):
         Returns:
             A dictionary mapping field names to column names.
         """
-        if feature_view.stream_source:
-            return feature_view.stream_source.field_mapping
+        # Source read nodes pull from the batch source, also for views with a
+        # push or stream source, so the batch source's field mapping applies.
         if feature_view.batch_source:
             return feature_view.batch_source.field_mapping
         return None
