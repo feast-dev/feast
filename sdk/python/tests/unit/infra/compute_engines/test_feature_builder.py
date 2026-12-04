@@ -294,6 +294,25 @@ def test_get_column_info_preserves_feature_cols_with_no_transformation():
     assert col_info.feature_cols == ["user_avg_rating", "user_review_count"]
 
 
+def test_get_column_info_uses_batch_source_field_mapping_for_stream_views():
+    """
+    Source read nodes pull from the batch source, also when the view has a
+    push or stream source, so the batch source's field mapping must be used.
+    """
+    builder, view = _make_builder_for_column_info(None)
+    view.batch_source.field_mapping = {"raw_rating": "user_avg_rating"}
+    view.stream_source = MagicMock()
+    view.stream_source.field_mapping = {}
+
+    with patch(
+        "feast.infra.compute_engines.feature_builder._get_column_names",
+        return_value=_MOCK_COLUMN_NAMES,
+    ):
+        col_info = builder.get_column_info(view)
+
+    assert col_info.field_mapping == {"raw_rating": "user_avg_rating"}
+
+
 # ---------------------------------------------------------------------------
 # _can_pull_latest: pulling only the latest feature values for each entity
 # ---------------------------------------------------------------------------
