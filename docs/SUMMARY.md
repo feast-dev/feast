@@ -90,6 +90,7 @@
     * [7 — OpenLineage & Materialization](how-to-guides/feast-operator/07-openlineage-and-materialization.md)
     * [8 — MLflow Integration](how-to-guides/feast-operator/08-mlflow-integration.md)
 * [Feast Production Deployment Topologies](how-to-guides/production-deployment-topologies.md)
+* [Multi-Site Cross-Kubernetes Cluster Setup](how-to-guides/multi-site-cross-cluster-setup.md)
 * [Online Server Performance Tuning](how-to-guides/online-server-performance-tuning.md)
 * [Customizing Feast](how-to-guides/customizing-feast/README.md)
   * [Adding a custom compute engine](how-to-guides/customizing-feast/creating-a-custom-compute-engine.md)
