@@ -28,7 +28,7 @@ _TRACED_PATHS = _FEATURE_PATHS + ("/write-to-online-store",)
 
 def tracing_requested(store: "FeatureStore") -> bool:
     """True when feature_store.yaml turns on MLflow tracing."""
-    cfg = store.config.mlflow
+    cfg = getattr(store.config, "mlflow", None)
     return bool(cfg and cfg.enabled and cfg.enable_distributed_tracing)
 
 
