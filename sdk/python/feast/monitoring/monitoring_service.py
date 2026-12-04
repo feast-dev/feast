@@ -571,8 +571,8 @@ class MonitoringService:
         """Compute metrics on-the-fly for an arbitrary date range without persisting."""
         start_time = time.time()
         start_dt, end_dt = self._to_date_range(start_date, end_date)
-        effective_start = start_date or (date.today() - timedelta(days=1))
-        effective_end = end_date or date.today()
+        effective_start = start_dt.date()
+        effective_end = end_dt.date()
 
         fv = self._store.registry.get_feature_view(
             name=feature_view_name, project=project
