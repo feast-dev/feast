@@ -15,13 +15,14 @@ from feast.errors import ConflictingFeatureViewNames
 from feast.feature_view import FeatureView
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.registry.registry import Registry
+from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.pandas_transformation import PandasTransformation
-from feast.types import Float32, Float64
+from feast.types import Float32, Float64, String
 from feast.utils import _utc_now, make_tzaware
 from feast.value_type import ValueType
 
@@ -338,6 +339,28 @@ def test_cached_read_waits_for_reload_of_modified_local_file(
 
     assert [p.name for p in results["reloading"]] == ["written_project"]
     assert [p.name for p in results["concurrent"]] == ["written_project"]
+
+
+def test_reapply_label_view_stores_changed_entities(file_registry):
+    """Re-applying a LabelView keyed by a different entity must store the new keys."""
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    customer = Entity(name="customer", join_keys=["customer_id"])
+    file_registry.apply_entity(driver, "test_project")
+    file_registry.apply_entity(customer, "test_project")
+
+    def make_view(entity):
+        return LabelView(
+            name="fraud_labels",
+            entities=[entity],
+            schema=[Field(name="is_fraud", dtype=String)],
+        )
+
+    file_registry.apply_feature_view(make_view(driver), "test_project")
+    file_registry.apply_feature_view(make_view(customer), "test_project")
+
+    stored = file_registry.get_label_view("fraud_labels", "test_project")
+    assert stored.entities == ["customer"]
+    assert stored.join_keys == ["customer_id"]
 
 
 def test_reapply_feature_views_stores_changed_org(file_registry):
