@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timedelta
 from typing import (
     Any,
@@ -12,6 +13,7 @@ from typing import (
     Union,
 )
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 from tqdm import tqdm
@@ -47,13 +49,130 @@ from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import BATCH_ENGINE_CLASS_FOR_TYPE, RepoConfig
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import StreamFeatureView
+from feast.type_map import python_values_to_proto_values
 from feast.utils import (
     _convert_arrow_to_proto,
     _run_pyarrow_field_mapping,
     make_tzaware,
 )
+from feast.value_type import ValueType
 
 DEFAULT_BATCH_SIZE = 10_000
+
+# Feature types whose DataFrame values are dicts or lists of dicts.
+# pa.Table.from_pandas infers a struct from them: each row gets the keys of every
+# other row, an integer next to a null becomes a float, and non-string keys fail.
+_DICT_VALUE_TYPES = frozenset(
+    {
+        ValueType.MAP,
+        ValueType.MAP_LIST,
+        ValueType.SCALAR_MAP,
+        ValueType.JSON,
+        ValueType.JSON_LIST,
+        ValueType.STRUCT,
+        ValueType.STRUCT_LIST,
+    }
+)
+
+
+# Feature and entity types whose DataFrame values can be uuid.UUID objects.
+# pa.Table.from_pandas can't take those: older pyarrow raises, newer pyarrow infers
+# its uuid extension type, which to_numpy() returns as bytes, and lists of UUIDs
+# fail. Their string form gives the same proto value.
+_UUID_VALUE_TYPES = frozenset(
+    {
+        ValueType.UUID,
+        ValueType.TIME_UUID,
+        ValueType.UUID_LIST,
+        ValueType.TIME_UUID_LIST,
+        ValueType.UUID_SET,
+        ValueType.TIME_UUID_SET,
+    }
+)
+
+
+def _dict_feature_columns(
+    feature_view: Union[BaseFeatureView, FeatureView, OnDemandFeatureView],
+    df: pd.DataFrame,
+    column_to_feature: Dict[str, str],
+) -> Dict[str, Tuple[str, ValueType]]:
+    """Map each DataFrame column that holds a dict-valued feature to the feature
+    name and value type."""
+    dict_features = {
+        feature.name: feature.dtype.to_value_type()
+        for feature in feature_view.features
+        if feature.dtype.to_value_type() in _DICT_VALUE_TYPES
+    }
+    columns = {}
+    for column in df.columns:
+        feature_name = column_to_feature.get(column, column)
+        if feature_name in dict_features:
+            columns[column] = (feature_name, dict_features[feature_name])
+    return columns
+
+
+def _uuid_columns(
+    feature_view: Union[BaseFeatureView, FeatureView, OnDemandFeatureView],
+    df: pd.DataFrame,
+    column_to_feature: Dict[str, str],
+) -> List[str]:
+    """Return the DataFrame columns that hold UUID-typed features or join keys."""
+    fields = [*feature_view.features, *getattr(feature_view, "entity_columns", [])]
+    uuid_names = {
+        field.name
+        for field in fields
+        if field.dtype.to_value_type() in _UUID_VALUE_TYPES
+    }
+    return [
+        column
+        for column in df.columns
+        if column_to_feature.get(column, column) in uuid_names
+    ]
+
+
+def _uuid_to_str(value: Any) -> Any:
+    """Turn uuid.UUID values into strings, also inside lists and sets."""
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, (list, tuple, set, np.ndarray)):
+        return [_uuid_to_str(item) for item in value]
+    return value
+
+
+def _to_python_value(value: Any) -> Any:
+    """Turn pandas missing values into None and NumPy scalars into Python values,
+    at any depth. Dict keys are kept as they are."""
+    if isinstance(value, dict):
+        return {key: _to_python_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [_to_python_value(item) for item in value]
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return None
+    if isinstance(value, (np.number, np.bool_)):
+        return value.item()
+    return value
+
+
+def _set_dict_feature_values(
+    rows: Sequence[
+        Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+    ],
+    df: pd.DataFrame,
+    dict_columns: Dict[str, Tuple[str, ValueType]],
+) -> None:
+    """Convert dict-valued feature columns straight from the DataFrame values."""
+    for column, (feature_name, value_type) in dict_columns.items():
+        values = [_to_python_value(value) for value in df[column]]
+        for row, value in zip(rows, python_values_to_proto_values(values, value_type)):
+            row[1][feature_name] = value
+
+
+def _uses_append_write_mode(feature_view: BaseFeatureView) -> bool:
+    return (
+        isinstance(feature_view, FeatureView)
+        and feature_view.online_config is not None
+        and feature_view.online_config.write_mode == "append"
+    )
 
 
 class PassthroughProvider(Provider):
@@ -211,6 +330,30 @@ class PassthroughProvider(Provider):
                 config, table, data, progress
             )
 
+    def online_append(
+        self,
+        config: RepoConfig,
+        table: Union[FeatureView, BaseFeatureView, OnDemandFeatureView],
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]],
+    ) -> None:
+        if self.online_store:
+            self.online_store.online_append(config, table, data, progress)
+
+    async def online_append_async(
+        self,
+        config: RepoConfig,
+        table: Union[FeatureView, BaseFeatureView, OnDemandFeatureView],
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]],
+    ) -> None:
+        if self.online_store:
+            await self.online_store.online_append_async(config, table, data, progress)
+
     def offline_write_batch(
         self,
         config: RepoConfig,
@@ -351,7 +494,28 @@ class PassthroughProvider(Provider):
         df: pd.DataFrame,
         field_mapping: Optional[Dict] = None,
     ):
-        table = pa.Table.from_pandas(df)
+        if isinstance(feature_view, OnDemandFeatureView):
+            column_to_feature = field_mapping or {}
+        elif (
+            hasattr(feature_view, "batch_source")
+            and feature_view.batch_source is not None
+        ):
+            column_to_feature = feature_view.batch_source.field_mapping or {}
+        else:
+            column_to_feature = {}
+        dict_columns = _dict_feature_columns(feature_view, df, column_to_feature)
+        uuid_columns = _uuid_columns(feature_view, df, column_to_feature)
+        if dict_columns or uuid_columns:
+            df_for_arrow = df.copy()
+            # Arrow gets an all-null placeholder; the real values are set below.
+            for column in dict_columns:
+                df_for_arrow[column] = None
+            for column in uuid_columns:
+                df_for_arrow[column] = [_uuid_to_str(value) for value in df[column]]
+        else:
+            df_for_arrow = df
+
+        table = pa.Table.from_pandas(df_for_arrow)
         if isinstance(feature_view, OnDemandFeatureView):
             if not field_mapping:
                 field_mapping = {}
@@ -389,6 +553,7 @@ class PassthroughProvider(Provider):
                     join_keys[entity.name] = entity.dtype.to_value_type()
             rows_to_write = _convert_arrow_to_proto(table, feature_view, join_keys)
 
+        _set_dict_feature_values(rows_to_write, df, dict_columns)
         return rows_to_write
 
     def ingest_df(
@@ -402,9 +567,14 @@ class PassthroughProvider(Provider):
             df=df,
             field_mapping=field_mapping,
         )
-        self.online_write_batch(
-            self.repo_config, feature_view, rows_to_write, progress=None
-        )
+        if _uses_append_write_mode(feature_view):
+            self.online_append(
+                self.repo_config, feature_view, rows_to_write, progress=None
+            )
+        else:
+            self.online_write_batch(
+                self.repo_config, feature_view, rows_to_write, progress=None
+            )
 
     async def ingest_df_async(
         self,
@@ -417,9 +587,14 @@ class PassthroughProvider(Provider):
             df=df,
             field_mapping=field_mapping,
         )
-        await self.online_write_batch_async(
-            self.repo_config, feature_view, rows_to_write, progress=None
-        )
+        if _uses_append_write_mode(feature_view):
+            await self.online_append_async(
+                self.repo_config, feature_view, rows_to_write, progress=None
+            )
+        else:
+            await self.online_write_batch_async(
+                self.repo_config, feature_view, rows_to_write, progress=None
+            )
 
     def ingest_df_to_offline_store(self, feature_view: FeatureView, table: pa.Table):
         if (
@@ -511,14 +686,23 @@ class PassthroughProvider(Provider):
         # ToDo: replace hardcoded value
         event_ts_column = "event_timestamp"
 
+        # A dataset registered from existing storage has no event range, so
+        # leave a missing bound open instead of filtering on it.
+        start_date = None
+        if dataset.min_event_timestamp is not None:
+            start_date = make_tzaware(dataset.min_event_timestamp)
+        end_date = None
+        if dataset.max_event_timestamp is not None:
+            end_date = make_tzaware(dataset.max_event_timestamp + timedelta(seconds=1))
+
         return self.offline_store.pull_all_from_table_or_query(
             config=config,
             data_source=dataset.storage.to_data_source(),
             join_key_columns=dataset.join_keys,
             feature_name_columns=feature_name_columns,
             timestamp_field=event_ts_column,
-            start_date=make_tzaware(dataset.min_event_timestamp),  # type: ignore
-            end_date=make_tzaware(dataset.max_event_timestamp + timedelta(seconds=1)),  # type: ignore
+            start_date=start_date,
+            end_date=end_date,
         )
 
     def write_feature_service_logs(

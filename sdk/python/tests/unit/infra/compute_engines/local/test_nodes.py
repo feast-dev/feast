@@ -14,6 +14,7 @@ from feast.infra.compute_engines.local.nodes import (
     LocalFilterNode,
     LocalJoinNode,
     LocalOutputNode,
+    LocalSourceReadNode,
     LocalTransformationNode,
 )
 from feast.infra.compute_engines.utils import ENTITY_TS_ALIAS
@@ -462,3 +463,37 @@ def test_local_output_node_online_write_batched():
 
     # Verify online_write_batch was called twice (4 rows / batch_size 2 = 2 batches)
     assert context.online_store.online_write_batch.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "allow_pull_latest, expected_pull",
+    [
+        (True, "pull_latest_from_table_or_query"),
+        (False, "pull_all_from_table_or_query"),
+    ],
+)
+def test_local_source_read_node_pull_latest(
+    allow_pull_latest: bool, expected_pull: str
+) -> None:
+    """Test that the source node pulls only the latest feature values when allowed."""
+    context = create_context(node_outputs={})
+    context.repo_config.materialization_config = MaterializationConfig(
+        pull_latest_features=True
+    )
+    node = LocalSourceReadNode(
+        "source",
+        MagicMock(),
+        ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+        start_time=now - timedelta(days=1),
+        end_time=now,
+        allow_pull_latest=allow_pull_latest,
+    )
+
+    node.execute(context)
+
+    getattr(context.offline_store, expected_pull).assert_called_once()

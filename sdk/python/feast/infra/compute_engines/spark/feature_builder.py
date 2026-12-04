@@ -45,6 +45,7 @@ class SparkFeatureBuilder(FeatureBuilder):
             self.spark_session,
             start_time,
             end_time,
+            allow_pull_latest=self._can_pull_latest(view),
         )
         self.nodes.append(node)
         return node

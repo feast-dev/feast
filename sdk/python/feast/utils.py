@@ -889,7 +889,7 @@ def _augment_response_with_on_demand_transforms(
     requested_on_demand_feature_views: List["OnDemandFeatureView"],
     full_feature_names: bool,
     feature_types: Optional[Dict[str, "ValueType"]] = None,
-):
+) -> Set[str]:
     """Computes on demand feature values and adds them to the result rows.
 
     Assumes that 'online_features_response' already contains the necessary request data and input feature
@@ -903,6 +903,9 @@ def _augment_response_with_on_demand_transforms(
         full_feature_names: A boolean that provides the option to add the feature view prefixes to the feature names,
             changing them from the format "feature" to "feature_view__feature" (e.g., "daily_transactions" changes to
             "customer_fv__daily_transactions").
+
+    Returns:
+        The names of the on demand feature values added to the result rows.
     """
     from feast.online_response import OnlineResponse
 
@@ -964,7 +967,7 @@ def _augment_response_with_on_demand_transforms(
                     )
                 elif odfv.mode in {"pandas", "substrait"}:
                     if initial_response_arrow is None:
-                        initial_response_arrow = initial_response.to_arrow()
+                        initial_response_arrow = initial_response._to_arrow()
                     initial_response_arrow = _apply_aggregations_to_response(
                         initial_response_arrow,
                         odfv.aggregations,
@@ -1012,11 +1015,11 @@ def _augment_response_with_on_demand_transforms(
                     if k not in undeclared_columns
                 }
                 transformed_features_dict: Dict[str, List[Any]] = odfv.transform_dict(
-                    odfv_input_dict
+                    odfv_input_dict, full_feature_names
                 )
             elif odfv.mode in {"pandas", "substrait"}:
                 if initial_response_arrow is None:
-                    initial_response_arrow = initial_response.to_arrow()
+                    initial_response_arrow = initial_response._to_arrow()
                 odfv_input_arrow = initial_response_arrow
                 if odfv.mode == "pandas":
                     odfv_input_arrow = initial_response_arrow.select(
@@ -1054,7 +1057,14 @@ def _augment_response_with_on_demand_transforms(
             selected_subset = [f for f in transformed_columns if f in _feature_refs]
 
             proto_values = []
-            schema_dict = {k.name: k.dtype for k in odfv.schema}
+            schema_dict = {
+                (
+                    odfv._get_projected_feature_name(k.name)
+                    if full_feature_names
+                    else k.name
+                ): k.dtype
+                for k in odfv.schema
+            }
             for selected_feature in selected_subset:
                 feature_vector = transformed_features[selected_feature]
                 selected_feature_type = schema_dict.get(selected_feature, None)
@@ -1091,6 +1101,8 @@ def _augment_response_with_on_demand_transforms(
                         event_timestamps=[Timestamp()] * len(proto_values[feature_idx]),
                     )
                 )
+
+    return odfv_result_names
 
 
 def _get_entity_maps(
