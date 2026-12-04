@@ -25,13 +25,14 @@ serving time.
 Jinja2 is needed only to render; the rest of ``feast.context`` works without it.
 """
 
+import math
 import os
 import re
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Union
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional, Union
 
 from feast.context.errors import TemplateRenderError, TokenBudgetExceededError
 from feast.context.priority_select import Priority
@@ -49,9 +50,11 @@ _TEMPLATE_CACHE_SIZE = 256
 _FILE_SUFFIX = re.compile(r"\.[A-Za-z0-9]+$")
 _JINJA_DELIMITERS = ("{{", "{%", "{#")
 
-#: The least share of a value's text the prompt must show for the value to be
-#: cut. One the template only tests or measures, say with ``length``, stays.
-_MIN_RENDERED_SHARE = 0.5
+#: Letters that stand in for a value's text to see whether the prompt shows it.
+_STAND_INS = ("q", "z")
+
+#: How many cuts are estimated from what others saved before bisecting instead.
+_MAX_ESTIMATES = 3
 
 
 class Truncation(str, Enum):
@@ -335,7 +338,6 @@ def _render(
             )
         text, tokens = _give_way(
             compiled,
-            text,
             tokens,
             values,
             originals,
@@ -353,11 +355,18 @@ def _render(
     )
 
 
+class _Attempt(NamedTuple):
+    """A render with variables cut to ``cuts``; infinite tokens if it failed."""
+
+    cuts: Mapping[str, int]
+    text: str
+    tokens: float
+
+
 def _give_way(
     compiled: Any,
-    text: str,
     tokens: int,
-    values: dict[str, Any],
+    values: Mapping[str, Any],
     originals: Mapping[str, Any],
     allowances: dict[str, int],
     settings: Mapping[str, TemplateVariable],
@@ -367,116 +376,155 @@ def _give_way(
     referenced: Optional[frozenset[str]],
 ) -> tuple[str, int]:
     """Cut variables as ``strategy`` orders until the prompt fits."""
-    shares = _rendered_shares(compiled, text, values, settings, referenced)
-    sizes = {name: budget.count_tokens(values[name]) for name in shares}
-    while True:
-        limits = _allocate(sizes, shares, tokens - budget.remaining, strategy, settings)
-        exhausted = limits is None
-        if limits is None:
-            limits = dict.fromkeys(sizes, 0)
-        # Only what actually shrinks: a variable in a priority the strategy has
-        # not reached, or already under the level, keeps the text it has.
+    sizes = {
+        name: budget.count_tokens(value)
+        for name, value in values.items()
+        if isinstance(value, str)
+        and value
+        and (referenced is None or name in referenced)
+        and settings.get(name, _DEFAULT_VARIABLE).priority is not Priority.CRITICAL
+        and _is_shown(compiled, values, name)
+    }
+
+    def attempt(limits: Mapping[str, int]) -> _Attempt:
         cuts = {name: limit for name, limit in limits.items() if limit < sizes[name]}
-        if not cuts:
-            # Nothing left to give: rendering again would repeat this round for
-            # ever. A tokenizer that counts some non-empty text as no tokens at
-            # all lands here on the first round.
-            raise _cannot_fit(tokens, budget)
-        sizes.update(cuts)
-        allowances.update(cuts)
-        _cut(values, originals, cuts, settings, budget.tokenizer, marker)
-        text = _render_text(compiled, values)
-        tokens = budget.count_tokens(text)
-        if tokens <= budget.remaining:
-            return text, tokens
-        if exhausted:
-            raise _cannot_fit(tokens, budget)
+        trial = dict(values)
+        _cut(trial, originals, cuts, settings, budget.tokenizer, marker)
+        try:
+            text = _render_text(compiled, trial)
+        except Exception:
+            # The template cannot render this cut; another may still fit.
+            return _Attempt(cuts, "", math.inf)
+        return _Attempt(cuts, text, budget.count_tokens(text))
+
+    best = _Attempt({}, "", tokens)
+    for tier in _tiers(sizes, strategy, settings):
+        best = _cut_tier(attempt, best, tier, budget.remaining)
+        if best.tokens <= budget.remaining:
+            allowances.update(best.cuts)
+            return best.text, int(best.tokens)
+    raise _cannot_fit(int(best.tokens), budget)
 
 
-def _rendered_shares(
-    compiled: Any,
-    text: str,
-    values: Mapping[str, Any],
-    settings: Mapping[str, TemplateVariable],
-    referenced: Optional[frozenset[str]],
-) -> dict[str, float]:
-    """How much of each cuttable value the prompt shows, per character of it.
+def _is_shown(compiled: Any, values: Mapping[str, Any], name: str) -> bool:
+    """Whether the prompt shows any of a value's text.
 
-    Rendering with a value emptied measures what it adds, which counts a value
-    written twice double and one in an untaken branch not at all.
+    It does if swapping the text for other text of the same length changes the
+    prompt. A value in an untaken branch changes nothing, and neither does one
+    the template only tests or measures, say with ``length``. Half is swapped
+    at a time, which leaves the other half for the template to test.
     """
-    shares = {}
-    for name, value in values.items():
-        if (
-            not isinstance(value, str)
-            or not value
-            or (referenced is not None and name not in referenced)
-            or settings.get(name, _DEFAULT_VARIABLE).priority is Priority.CRITICAL
-        ):
+    value = values[name]
+    middle = len(value) // 2
+    told = False
+    for start, end in ((0, middle), (middle, len(value))):
+        try:
+            first, second = (
+                _render_text(
+                    compiled,
+                    {
+                        **values,
+                        name: value[:start] + letter * (end - start) + value[end:],
+                    },
+                )
+                for letter in _STAND_INS
+            )
+        except Exception:
+            # The template cannot render the stand-in, which says nothing of it.
             continue
-        emptied = _render_text(compiled, {**values, name: ""})
-        share = (len(text) - len(emptied)) / len(value)
-        if share >= _MIN_RENDERED_SHARE:
-            shares[name] = share
-    return shares
+        if first != second:
+            return True
+        told = True
+    return not told
 
 
-def _allocate(
+def _tiers(
     sizes: Mapping[str, int],
-    shares: Mapping[str, float],
-    needed: int,
     strategy: OverflowStrategy,
     settings: Mapping[str, TemplateVariable],
-) -> Optional[dict[str, int]]:
-    """Token limits that save ``needed`` tokens, or None if emptying cannot."""
-    if strategy is OverflowStrategy.TRUNCATE_LOWEST_PRIORITY:
-        priority = {
-            name: settings.get(name, _DEFAULT_VARIABLE).priority for name in sizes
-        }
-        tiers = [
-            [name for name in sizes if priority[name] is level]
-            for level in sorted(set(priority.values()))
-        ]
-    else:
-        tiers = [list(sizes)]
-
-    limits = dict(sizes)
-    remaining_need: float = needed
-    for tier in tiers:
-        capacity = sum(shares[name] * sizes[name] for name in tier)
-        if capacity >= remaining_need:
-            level = _water_level(
-                [sizes[name] for name in tier],
-                [shares[name] for name in tier],
-                remaining_need,
-            )
-            for name in tier:
-                limits[name] = min(sizes[name], level)
-            return limits
-        for name in tier:
-            limits[name] = 0
-        remaining_need -= capacity
-    return None
+) -> list[dict[str, int]]:
+    """The variables that may be cut, in the order they give way together."""
+    if strategy is not OverflowStrategy.TRUNCATE_LOWEST_PRIORITY:
+        return [dict(sizes)]
+    priority = {name: settings.get(name, _DEFAULT_VARIABLE).priority for name in sizes}
+    return [
+        {name: size for name, size in sizes.items() if priority[name] is level}
+        for level in sorted(set(priority.values()))
+    ]
 
 
-def _water_level(sizes: list[int], shares: list[float], needed: float) -> int:
-    """The highest level that cutting every size down to still saves ``needed``.
+def _cut_tier(
+    attempt: Callable[[Mapping[str, int]], _Attempt],
+    start: _Attempt,
+    tier: Mapping[str, int],
+    room: int,
+) -> _Attempt:
+    """Cut ``tier`` to the highest level that fits ``room``, or empty it.
 
     Cutting to a level shortens the longest first, down to the next longest,
-    which is truncate_longest. Assumes cutting to zero saves enough.
+    which is truncate_longest. How much a cut saves is never assumed: every
+    level is rendered, and the tokens of the prompt it gives are counted.
     """
 
-    def saved(level: int) -> float:
-        return sum(share * max(0, size - level) for size, share in zip(sizes, shares))
+    if not tier:
+        return start
 
-    enough, too_little = 0, max(sizes)
+    def removed(level: int) -> int:
+        return sum(max(0, size - level) for size in tier.values())
+
+    fitting, tried = None, start
+    enough, too_little = 0, max(tier.values())
+    # Tokens the prompt saves for each one cut, as the last render shows.
+    rate, estimates = 1.0, 0
+    while too_little - enough > 1:
+        level = (enough + too_little) // 2
+        if rate and estimates < _MAX_ESTIMATES:
+            estimates += 1
+            level = _water_level(removed, too_little, (start.tokens - room) / rate)
+            level = min(max(level, enough + 1), too_little - 1)
+        tried = attempt({**start.cuts, **dict.fromkeys(tier, level)})
+        if tried.tokens <= room:
+            enough, fitting = level, tried
+            if room - tried.tokens <= level // 100:
+                break
+        else:
+            too_little = level
+        rate = max(0.0, start.tokens - tried.tokens) / removed(level)
+    # With nothing fitting, the last level tried was a token each.
+    return fitting or _empty_tier(attempt, start, tried, tier)
+
+
+def _water_level(removed: Callable[[int], int], too_little: int, needed: float) -> int:
+    """The highest level that cutting down to removes ``needed`` tokens."""
+    enough = 0
     while too_little - enough > 1:
         middle = (enough + too_little) // 2
-        if saved(middle) >= needed:
+        if removed(middle) >= needed:
             enough = middle
         else:
             too_little = middle
     return enough
+
+
+def _empty_tier(
+    attempt: Callable[[Mapping[str, int]], _Attempt],
+    start: _Attempt,
+    least: _Attempt,
+    tier: Mapping[str, int],
+) -> _Attempt:
+    """Empty ``tier``, but for variables the template needs some text of."""
+
+    def emptying(names: Iterable[str]) -> _Attempt:
+        return attempt(
+            {**start.cuts, **dict.fromkeys(tier, 1), **dict.fromkeys(names, 0)}
+        )
+
+    emptied = emptying(tier)
+    if emptied.tokens > least.tokens:
+        emptied = emptying(
+            [name for name in tier if emptying([name]).tokens <= least.tokens]
+        )
+    return min(emptied, least, start, key=lambda tried: tried.tokens)
 
 
 def _cut(
