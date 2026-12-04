@@ -311,3 +311,37 @@ def build_view_aggregate(
         "avg_null_rate": sum(null_rates) / len(null_rates) if null_rates else 0.0,
         "max_null_rate": max(null_rates) if null_rates else 0.0,
     }
+
+
+# ------------------------------------------------------------------ #
+#  Service-level aggregate builder (batch path, from view aggregates)
+# ------------------------------------------------------------------ #
+
+
+def build_service_aggregate(
+    view_metrics: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute service-level aggregate stats from per-view aggregates.
+
+    The null rates describe the features of the service, as they do when
+    ``build_view_aggregate`` is given the features directly: a view's
+    average counts once per feature of that view, and the maximum is the
+    highest ``max_null_rate`` of any view.
+
+    Returns a dict with keys: total_feature_views, total_features,
+    avg_null_rate, max_null_rate.
+    """
+    rated = [m for m in view_metrics if m.get("avg_null_rate") is not None]
+    rated_features = sum(m.get("total_features") or 0 for m in rated)
+    null_rate_sum = sum(
+        m["avg_null_rate"] * (m.get("total_features") or 0) for m in rated
+    )
+    max_null_rates = [
+        m["max_null_rate"] for m in view_metrics if m.get("max_null_rate") is not None
+    ]
+    return {
+        "total_feature_views": len(view_metrics),
+        "total_features": sum(m.get("total_features") or 0 for m in view_metrics),
+        "avg_null_rate": null_rate_sum / rated_features if rated_features else 0.0,
+        "max_null_rate": max(max_null_rates) if max_null_rates else 0.0,
+    }
