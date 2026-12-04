@@ -6,6 +6,8 @@ from urllib.parse import quote
 import httpx
 from fastmcp.exceptions import ToolError
 
+from feast.tracing import trace_headers
+
 logger = logging.getLogger(__name__)
 
 #: Feast error bodies are echoed back to the caller (and to the LLM), so
@@ -56,6 +58,8 @@ class FeastClient:
         headers: Dict[str, str] = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
+        # Puts Feast's MLflow span under this tool call's span.
+        headers.update(trace_headers())
         return headers
 
     async def request(
