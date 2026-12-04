@@ -11,7 +11,7 @@ from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
-from feast.data_source import KafkaSource
+from feast.data_source import KafkaSource, PushSource
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -1131,6 +1131,44 @@ def test_materialize_transformation_view_with_pull_latest_features(tmp_path) -> 
     ).to_dict()
     assert online["sum_amount"] == [60.0]
     assert online["count_amount"] == [3]
+
+
+def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None:
+    """Materialization reads the batch source of a push source, so it must use
+    the batch source's field mapping."""
+    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        {
+            "driver_id": [1, 2],
+            "raw_score": [0.5, 0.7],
+            "event_timestamp": [end - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(tmp_path / "driver_scores.parquet")
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    scores = FileSource(
+        name="driver_scores",
+        path=str(tmp_path / "driver_scores.parquet"),
+        timestamp_field="event_timestamp",
+        field_mapping={"raw_score": "score"},
+    )
+    scores_push = PushSource(name="driver_scores_push", batch_source=scores)
+    driver_scores = FeatureView(
+        name="driver_scores",
+        entities=[driver],
+        schema=[Field(name="score", dtype=Float32)],
+        source=scores_push,
+        ttl=timedelta(days=1),
+    )
+
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "push_field_mapping"))
+    store.apply([driver, scores, scores_push, driver_scores])
+    store.materialize(end - timedelta(days=1), end)
+
+    online = store.get_online_features(
+        features=["driver_scores:score"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+    assert online["score"] == pytest.approx([0.5, 0.7])
 
 
 def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
