@@ -291,3 +291,101 @@ def test_get_historical_features_non_entity_default_end_date_is_utc(tmp_path):
     end_date = provider.get_historical_features.call_args.kwargs["end_date"]
     assert end_date.utcoffset() == timedelta(0)
     assert before <= utils.make_tzaware(end_date) <= after
+
+
+def _local_store_with_one_feature_view(tmp_path):
+    from datetime import timedelta
+
+    from feast import Entity, FeatureView, Field, FileSource
+    from feast.infra.offline_stores.dask import DaskOfflineStoreConfig
+    from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+    from feast.repo_config import RepoConfig
+    from feast.types import Int64
+    from feast.value_type import ValueType
+
+    now = utils._utc_now().replace(microsecond=0)
+    pd.DataFrame(
+        {
+            "driver_id": [1001, 1002],
+            "value": [1, 2],
+            "event_timestamp": [now - timedelta(hours=2), now - timedelta(hours=1)],
+        }
+    ).to_parquet(tmp_path / "driver_stats.parquet")
+
+    store = FeatureStore(
+        config=RepoConfig(
+            project="materialize_logging",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            entity_key_serialization_version=3,
+            offline_store=DaskOfflineStoreConfig(),
+            online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+        )
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    driver_stats = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="driver_id", dtype=Int64), Field(name="value", dtype=Int64)],
+        source=FileSource(
+            path=str(tmp_path / "driver_stats.parquet"),
+            timestamp_field="event_timestamp",
+        ),
+    )
+    store.apply([driver, driver_stats])
+    return store, now
+
+
+def test_materialize_logs_progress_instead_of_printing(tmp_path, caplog, capsys):
+    from datetime import timedelta
+
+    store, now = _local_store_with_one_feature_view(tmp_path)
+    capsys.readouterr()
+
+    with caplog.at_level(logging.INFO, logger="feast.feature_store"):
+        store.materialize(start_date=now - timedelta(days=1), end_date=now)
+
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "feast.feature_store"
+    ]
+    assert any(
+        m.startswith("Materializing 1 feature views from ")
+        and m.endswith(" into the sqlite online store.")
+        for m in messages
+    ), messages
+    assert "driver_stats:" in messages
+    assert all(
+        r.levelno == logging.INFO
+        for r in caplog.records
+        if r.getMessage().startswith("Materializing ")
+    )
+    assert capsys.readouterr().out == ""
+
+
+def test_materialize_incremental_logs_progress_instead_of_printing(
+    tmp_path, caplog, capsys
+):
+    store, now = _local_store_with_one_feature_view(tmp_path)
+    capsys.readouterr()
+
+    with caplog.at_level(logging.INFO, logger="feast.feature_store"):
+        store.materialize_incremental(end_date=now)
+
+    messages = [
+        r.getMessage() for r in caplog.records if r.name == "feast.feature_store"
+    ]
+    assert any(
+        m.startswith("Materializing 1 feature views to ")
+        and m.endswith(" into the sqlite online store.")
+        for m in messages
+    ), messages
+    assert any(
+        m.startswith("driver_stats from ") and m.endswith(":") for m in messages
+    ), messages
+    assert all(
+        r.levelno == logging.INFO
+        for r in caplog.records
+        if r.getMessage().startswith(("Materializing ", "driver_stats"))
+    )
+    assert capsys.readouterr().out == ""
