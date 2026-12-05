@@ -1,29 +1,32 @@
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import List, Optional, Set, Union
+from typing import List, Mapping, Optional, Set, Union
 
 import pyarrow as pa
 
 from feast import BatchFeatureView, StreamFeatureView
 from feast.data_source import DataSource
 from feast.infra.compute_engines.backends.base import DataFrameBackend
+from feast.infra.compute_engines.dag.change import ChangeSet
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
 from feast.infra.compute_engines.dag.model import DAGFormat
 from feast.infra.compute_engines.dag.node import DAGNode
 from feast.infra.compute_engines.local.arrow_table_value import ArrowTableValue
+from feast.infra.compute_engines.local.incremental_join import (
+    IncrementalInnerJoinState,
+    execute_incremental_inner_join,
+    initialize_inner_join_state,
+)
 from feast.infra.compute_engines.local.local_node import LocalNode
 from feast.infra.compute_engines.utils import (
+    ENTITY_TS_ALIAS,
     create_offline_store_retrieval_job,
-)
-from feast.infra.offline_stores.offline_utils import (
-    infer_event_timestamp_from_entity_df,
+    infer_entity_timestamp_column,
 )
 from feast.utils import _convert_arrow_to_proto
 
 logger = logging.getLogger(__name__)
-
-ENTITY_TS_ALIAS = "__entity_event_timestamp"
 
 
 class LocalSourceReadNode(LocalNode):
@@ -34,12 +37,14 @@ class LocalSourceReadNode(LocalNode):
         column_info: ColumnInfo,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
         self.column_info = column_info
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> ArrowTableValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -48,6 +53,7 @@ class LocalSourceReadNode(LocalNode):
             start_time=self.start_time,
             end_time=self.end_time,
             column_info=self.column_info,
+            allow_pull_latest=self.allow_pull_latest,
         )
         arrow_table = retrieval_job.to_arrow()
         if self.column_info.field_mapping:
@@ -79,6 +85,10 @@ class LocalJoinNode(LocalNode):
         for val in input_values:
             val.assert_format(DAGFormat.ARROW)
 
+        # The upstream source-read node has already renamed columns via
+        # field_mapping, so use the mapped join keys for joining (see #5942).
+        join_keys = self.column_info.join_keys_columns
+
         # Convert all upstream ArrowTables to backend DataFrames
         joined_df = self.backend.from_arrow(input_values[0].data)
         for val in input_values[1:]:
@@ -86,7 +96,7 @@ class LocalJoinNode(LocalNode):
             joined_df = self.backend.join(
                 joined_df,
                 next_df,
-                on=self.column_info.join_keys,
+                on=join_keys,
                 how=self.how,
             )
 
@@ -95,7 +105,7 @@ class LocalJoinNode(LocalNode):
             entity_df = self.backend.from_arrow(pa.Table.from_pandas(context.entity_df))
 
             entity_schema = dict(zip(entity_df.columns, entity_df.dtypes))
-            entity_ts_col = infer_event_timestamp_from_entity_df(entity_schema)
+            entity_ts_col = infer_entity_timestamp_column(entity_schema)
 
             if entity_ts_col != ENTITY_TS_ALIAS:
                 entity_df = self.backend.rename_columns(
@@ -105,12 +115,58 @@ class LocalJoinNode(LocalNode):
             joined_df = self.backend.join(
                 entity_df,
                 joined_df,
-                on=self.column_info.join_keys,
+                on=join_keys,
                 how="left",
             )
 
         result = self.backend.to_arrow(joined_df)
         return ArrowTableValue(result)
+
+    def initialize_incremental(
+        self, context: ExecutionContext, primary_keys: tuple[str, ...]
+    ) -> None:
+        if len(self.inputs) != 2:
+            raise ValueError(
+                f"Incremental join '{self.name}' requires exactly two inputs"
+            )
+        if self.how != "inner":
+            raise ValueError(
+                f"Incremental join '{self.name}' only supports inner joins"
+            )
+        if context.entity_df is not None:
+            raise ValueError(
+                f"Incremental join '{self.name}' does not support an entity dataframe"
+            )
+        output = context.node_outputs[self.name]
+        output.assert_format(DAGFormat.ARROW)
+        input_names = (self.inputs[0].name, self.inputs[1].name)
+        context.node_states[self.name] = initialize_inner_join_state(
+            node_name=self.name,
+            input_names=input_names,
+            node_states=context.node_states,
+            output_rows=output.data.to_pylist(),
+            output_primary_keys=primary_keys,
+            join_keys=tuple(self.column_info.join_keys_columns),
+        )
+
+    def execute_incremental(
+        self,
+        context: ExecutionContext,
+        input_changes: Mapping[str, ChangeSet],
+    ) -> ChangeSet:
+        state = context.node_states[self.name]
+        if not isinstance(state, IncrementalInnerJoinState):
+            raise TypeError(f"Incremental join '{self.name}' is not initialized")
+        input_names = (self.inputs[0].name, self.inputs[1].name)
+        updated, output_changes = execute_incremental_inner_join(
+            node_name=self.name,
+            input_names=input_names,
+            state=state,
+            input_changes=input_changes,
+            backend=self.backend,
+        )
+        context.node_states[self.name] = updated
+        return output_changes
 
 
 class LocalFilterNode(LocalNode):
@@ -137,14 +193,18 @@ class LocalFilterNode(LocalNode):
 
         if ENTITY_TS_ALIAS in self.backend.columns(df):
             # filter where feature.ts <= entity.event_timestamp
-            df = df[df[timestamp_column] <= df[ENTITY_TS_ALIAS]]
+            df = self.backend.filter_by_mask(
+                df, df[timestamp_column] <= df[ENTITY_TS_ALIAS]
+            )
 
             # TTL: feature.ts >= entity.event_timestamp - ttl
             if self.ttl:
                 lower_bound = df[ENTITY_TS_ALIAS] - self.backend.to_timedelta_value(
                     self.ttl
                 )
-                df = df[df[timestamp_column] >= lower_bound]
+                df = self.backend.filter_by_mask(
+                    df, df[timestamp_column] >= lower_bound
+                )
 
         # Optional user-defined filter expression (e.g., "value > 0")
         if self.filter_expr:
@@ -193,8 +253,10 @@ class LocalDedupNode(LocalNode):
 
         # Extract join_keys, timestamp, and created_ts from context
 
-        # Dedup strategy: sort and drop_duplicates
-        dedup_keys = self.column_info.join_keys
+        # Dedup strategy: sort and drop_duplicates. Use the mapped join key
+        # names so we look up the columns that the source-read node has
+        # already renamed (see issue #5942).
+        dedup_keys = self.column_info.join_keys_columns
         if dedup_keys:
             sort_keys = [self.column_info.timestamp_column]
             if (
@@ -361,10 +423,11 @@ class LocalOutputNode(LocalNode):
 
     def execute(self, context: ExecutionContext) -> ArrowTableValue:
         input_table = self.get_single_table(context).data
-        context.node_outputs[self.name] = input_table
+        output = ArrowTableValue(data=input_table)
+        context.node_outputs[self.name] = output
 
         if input_table.num_rows == 0:
-            return input_table
+            return output
 
         if self.feature_view.online:
             online_store = context.online_store
@@ -374,16 +437,25 @@ class LocalOutputNode(LocalNode):
                 for entity in self.feature_view.entity_columns
             }
 
-            rows_to_write = _convert_arrow_to_proto(
-                input_table, self.feature_view, join_key_to_value_type
+            batch_size = (
+                context.repo_config.materialization_config.online_write_batch_size
             )
-
-            online_store.online_write_batch(
-                config=context.repo_config,
-                table=self.feature_view,
-                data=rows_to_write,
-                progress=lambda x: None,
+            # Single batch if None (backward compatible), otherwise use configured batch_size
+            batches = (
+                [input_table]
+                if batch_size is None
+                else input_table.to_batches(max_chunksize=batch_size)
             )
+            for batch in batches:
+                rows_to_write = _convert_arrow_to_proto(
+                    batch, self.feature_view, join_key_to_value_type
+                )
+                online_store.online_write_batch(
+                    config=context.repo_config,
+                    table=self.feature_view,
+                    data=rows_to_write,
+                    progress=lambda x: None,
+                )
 
         if self.feature_view.offline:
             offline_store = context.offline_store
@@ -394,4 +466,4 @@ class LocalOutputNode(LocalNode):
                 progress=lambda x: None,
             )
 
-        return input_table
+        return output

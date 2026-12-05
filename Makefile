@@ -21,6 +21,16 @@ TOOL_DIR := $(ROOT_DIR)/tools
 export GOBIN=$(TOOL_DIR)/bin
 export PATH := $(TOOL_DIR)/bin:$(PATH)
 
+# CI installs the exact, mutually compatible dependency set via
+# `uv pip sync` from the pinned sdk/python/requirements/pyXX-ci-requirements.txt
+# (install-python-dependencies-ci). uv.lock is not committed, so a plain
+# `uv run` would auto-sync and re-resolve the uncapped pyproject dependencies,
+# which can install an inconsistent set -- e.g. protobuf older than the gencode
+# baked into grpcio's health_pb2, which then fails the protobuf gencode/runtime
+# check at import time. Run every `uv run` target against the already-installed
+# environment instead of re-resolving. (pixi-based targets are unaffected.)
+export UV_NO_SYNC := 1
+
 MVN := mvn -f java/pom.xml ${MAVEN_EXTRA_OPTS}
 OS := linux
 ifeq ($(shell uname -s), Darwin)
@@ -29,7 +39,7 @@ endif
 TRINO_VERSION ?= 376
 PYTHON_VERSION = ${shell python --version | grep -Eo '[0-9]\.[0-9]+'}
 
-PYTHON_VERSIONS := 3.10 3.11 3.12
+PYTHON_VERSIONS := 3.11 3.12 3.13
 
 define get_env_name
 $(subst .,,py$(1))
@@ -68,10 +78,12 @@ precommit-check: format-python lint-python ## Run all precommit checks
 	@echo "✅ All precommit checks passed"
 
 # Install precommit hooks with correct stages
-install-precommit: ## Install precommit hooks (runs on commit, not push)
+install-precommit: ## Install precommit hooks (runs on commit + commit-msg + pre-push)
 	uv pip install pre-commit
 	pre-commit install --hook-type pre-commit
-	@echo "✅ Precommit hooks installed (will run on commit, not push)"
+	pre-commit install --hook-type commit-msg
+	pre-commit install --hook-type pre-push
+	@echo "✅ Precommit hooks installed (lint on commit, commitlint on commit-msg, lint on push)"
 
 # Manual full type check
 mypy-full: ## Full MyPy type checking with all files
@@ -91,6 +103,7 @@ setup-scripts: ## Make helper scripts executable
 install-python-dependencies-dev: ## Install Python dev dependencies using uv (editable install)
 	uv pip sync --require-hashes sdk/python/requirements/py$(PYTHON_VERSION)-ci-requirements.txt
 	uv pip install --no-deps -e .
+	$(MAKE) install-precommit
 
 install-python-dependencies-minimal: ## Install minimal Python dependencies using uv (editable install)
 	uv pip sync --require-hashes sdk/python/requirements/py$(PYTHON_VERSION)-minimal-requirements.txt
@@ -102,15 +115,18 @@ install-python-dependencies-minimal: ## Install minimal Python dependencies usin
 # Used in github actions/ci
 install-python-dependencies-ci: ## Install Python CI dependencies using uv pip sync
 	# Create virtualenv if it doesn't exist
-	uv venv .venv
-	# Install CPU-only torch first to prevent CUDA dependency issues (Linux only)
-	@if [ "$$(uname -s)" = "Linux" ]; then \
-		echo "Installing dependencies with torch CPU index for Linux..."; \
-		uv pip sync --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match sdk/python/requirements/py$(PYTHON_VERSION)-ci-requirements.txt; \
-	else \
-		echo "Installing dependencies from PyPI for macOS..."; \
-		uv pip sync sdk/python/requirements/py$(PYTHON_VERSION)-ci-requirements.txt; \
+	@if [ ! -d .venv ]; then \
+		echo "Creating virtualenv..."; \
+		uv venv .venv; \
 	fi
+	# Must match the --torch-backend used to compile the CI lock, otherwise the
+	# recorded CPU-wheel hashes (from download.pytorch.org) fail to verify.
+	# The lock is universal, so one command serves both Linux and macOS.
+	# --build-constraints pins build-time deps of source builds to the lock too
+	# (e.g. sqlglotc on Python 3.10 has no wheel and must compile the locked sqlglot).
+	uv pip sync --torch-backend cpu \
+		--build-constraints sdk/python/requirements/py$(PYTHON_VERSION)-ci-requirements.txt \
+		sdk/python/requirements/py$(PYTHON_VERSION)-ci-requirements.txt
 	uv pip install --no-deps -e .
 
 # Used in github actions/ci
@@ -133,23 +149,16 @@ lock-python-dependencies-all: ## Recompile and lock all Python dependency sets f
 	rm -rf sdk/python/requirements/* 2>/dev/null || true
 	$(foreach ver,$(PYTHON_VERSIONS),\
 		pixi run --environment $(call get_env_name,$(ver)) --manifest-path infra/scripts/pixi/pixi.toml \
-			"uv pip compile -p $(ver) --no-strip-extras pyproject.toml --extra ci \
+			"uv pip compile -p $(ver) --universal --no-strip-extras pyproject.toml --extra ci \
+			--torch-backend cpu \
 			--generate-hashes --output-file sdk/python/requirements/py$(ver)-ci-requirements.txt" && \
+		python3 infra/scripts/add_cpu_torch_hashes.py --python-version $(ver) sdk/python/requirements/py$(ver)-ci-requirements.txt && \
 		pixi run --environment $(call get_env_name,$(ver)) --manifest-path infra/scripts/pixi/pixi.toml \
 			"uv pip compile -p $(ver) --no-strip-extras pyproject.toml \
 			--generate-hashes --output-file sdk/python/requirements/py$(ver)-requirements.txt" && \
 		pixi run --environment $(call get_env_name,$(ver)) --manifest-path infra/scripts/pixi/pixi.toml \
 			"uv pip compile -p $(ver) --no-strip-extras pyproject.toml --extra minimal \
 			--generate-hashes --output-file sdk/python/requirements/py$(ver)-minimal-requirements.txt" && \
-		pixi run --environment $(call get_env_name,$(ver)) --manifest-path infra/scripts/pixi/pixi.toml \
-			"uv pip compile -p $(ver) --no-strip-extras pyproject.toml --extra minimal-sdist-build \
-			--no-emit-package milvus-lite \
-			--generate-hashes --output-file sdk/python/requirements/py$(ver)-minimal-sdist-requirements.txt" && \
-		pixi run --environment $(call get_env_name,$(ver)) --manifest-path infra/scripts/pixi/pixi.toml \
-			"uv pip install -p $(ver) pybuild-deps==0.5.0 pip==25.0.1 && \
-			pybuild-deps compile --generate-hashes \
-			-o sdk/python/requirements/py$(ver)-minimal-sdist-requirements-build.txt \
-			sdk/python/requirements/py$(ver)-minimal-sdist-requirements.txt" && \
 	) true
 
 compile-protos-python: ## Compile Python protobuf files
@@ -164,10 +173,20 @@ benchmark-python-local: ## Run integration + benchmark tests for Python (local d
 ##@ Tests
 
 test-python-unit: ## Run Python unit tests (use pattern=<pattern> to filter tests, e.g., pattern=milvus, pattern=test_online_retrieval.py, pattern=test_online_retrieval.py::test_get_online_features_milvus)
-	uv run python -m pytest -n 8 --color=yes $(if $(pattern),-k "$(pattern)") \
-		--ignore=sdk/python/tests/component/ray \
-		--ignore=sdk/python/tests/component/spark \
-		sdk/python/tests
+	# --no-sync: CI installs via hashed uv pip sync first; re-sync can downgrade protobuf.
+	uv run --no-sync python -m pytest -n 8 --color=yes $(if $(pattern),-k "$(pattern)") \
+		--cov=feast \
+		--cov-report=xml \
+		--cov-report=term-missing \
+		sdk/python/tests/unit
+
+# Standalone `feast mcp` server (feast[mcp-server] extra). Already covered by
+# test-python-unit; this target is for iterating on the MCP server alone.
+test-python-unit-mcp: ## Run unit tests for the standalone `feast mcp` server
+	uv run python -m pytest -n 4 --color=yes $(if $(pattern),-k "$(pattern)") \
+		--cov=sdk/python/feast/mcp \
+		--cov-report=term-missing \
+		sdk/python/tests/unit/mcp
 
 # Fast unit tests only
 test-python-unit-fast: ## Run fast unit tests only (no external dependencies)
@@ -185,8 +204,8 @@ test-python-smoke: ## Quick smoke test for development
 		-n 4 --tb=short
 
 test-python-integration: ## Run Python integration tests (CI)
-	uv run python -m pytest --tb=short -v -n 8 --integration --color=yes --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "(not snowflake or not test_historical_features_main)" \
+	uv run --no-sync python -m pytest --tb=short -v -n 8 --integration --color=yes --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
+		-k "not snowflake" \
 		-m "not rbac_remote_integration_test and not ray_offline_stores_only" \
 		--ignore=sdk/python/tests/integration/registration \
 		--ignore=sdk/python/tests/component/ray \
@@ -203,7 +222,7 @@ test-python-integration-parallel: ## Run integration tests with enhanced paralle
 test-python-integration-local: ## Run Python integration tests (local dev mode)
 	FEAST_IS_LOCAL_TEST=True \
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
-	uv run python -m pytest --tb=short -v -n auto --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
+	uv run --no-sync python -m pytest --tb=short -v -n auto --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
 		-k "not test_lambda_materialization and not test_snowflake_materialization" \
 		-m "not rbac_remote_integration_test and not ray_offline_stores_only" \
 		--ignore=sdk/python/tests/component/ray \
@@ -214,7 +233,7 @@ test-python-integration-local: ## Run Python integration tests (local dev mode)
 test-python-integration-rbac-remote: ## Run Python remote RBAC integration tests
 	FEAST_IS_LOCAL_TEST=True \
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
-	uv run python -m pytest --tb=short -v -n 8 --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
+	uv run --no-sync python -m pytest --tb=short -v -n 8 --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
 		-k "not test_lambda_materialization and not test_snowflake_materialization" \
 		-m "rbac_remote_integration_test and not ray_offline_stores_only" \
 		--log-cli-level=INFO -s \
@@ -279,6 +298,7 @@ test-python-universal-spark: ## Run Python Spark integration tests
 			not test_push_features_to_offline_store.py and \
 			not gcs_registry and \
 			not s3_registry and \
+			not snowflake_registry and \
 			not test_universal_types and \
 			not test_snowflake" \
  	 sdk/python/tests
@@ -313,6 +333,7 @@ test-python-universal-trino: ## Run Python Trino integration tests
 			not test_push_features_to_offline_store.py and \
 			not gcs_registry and \
 			not s3_registry and \
+			not snowflake_registry and \
 			not test_universal_types and \
             not test_snowflake" \
  	 sdk/python/tests
@@ -328,6 +349,7 @@ test-python-universal-mssql: ## Run Python MSSQL integration tests
  	python -m pytest -n 8 --integration \
  	 	-k "not gcs_registry and \
 			not s3_registry and \
+			not snowflake_registry and \
 			not test_lambda_materialization and \
 			not test_snowflake and \
 			not test_historical_features_persisting and \
@@ -361,6 +383,7 @@ test-python-universal-athena: ## Run Python Athena integration tests
 		    not test_historical_retrieval_fails_on_validation and \
 			not gcs_registry and \
 			not s3_registry and \
+			not snowflake_registry and \
 			not test_snowflake" \
 	sdk/python/tests
 
@@ -381,6 +404,7 @@ test-python-universal-postgres-offline: ## Run Python Postgres integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
 				not test_snowflake and \
  				not test_spark" \
  			sdk/python/tests
@@ -402,6 +426,7 @@ test-python-universal-postgres-offline: ## Run Python Postgres integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
 				not test_snowflake and \
  				not test_spark" \
  			sdk/python/tests
@@ -424,6 +449,7 @@ test-python-universal-postgres-online: ## Run Python Postgres integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
 				not test_snowflake" \
  			sdk/python/tests
@@ -443,6 +469,7 @@ test-python-universal-postgres-online: ## Run Python Postgres integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
  				not test_validation and \
  				not test_spark_materialization_consistency and \
@@ -465,6 +492,7 @@ test-python-universal-mysql-online: ## Run Python MySQL integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
 				not test_snowflake" \
  			sdk/python/tests
@@ -495,6 +523,7 @@ test-python-universal-hazelcast: ## Run Python Hazelcast integration tests
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
 				not test_snowflake" \
  			sdk/python/tests
@@ -513,6 +542,7 @@ test-python-universal-cassandra-no-cloud-providers: ## Run Python Cassandra inte
 	  not test_nullable_online_store				  and \
 	  not gcs_registry 								  and \
 	  not s3_registry								  and \
+	  not snowflake_registry						  and \
 	  not test_snowflake" \
 	sdk/python/tests
 
@@ -531,6 +561,7 @@ test-python-universal-elasticsearch-online: ## Run Python Elasticsearch online s
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
 				not test_snowflake" \
  			sdk/python/tests
@@ -550,6 +581,7 @@ test-python-universal-mongodb-online: ## Run Python MongoDB online store integra
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
  				not test_universal_types and \
 				not test_snowflake" \
  			sdk/python/tests
@@ -570,6 +602,7 @@ test-python-universal-singlestore-online: ## Run Python Singlestore online store
 			-k "not test_universal_cli and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
 				not test_snowflake" \
 			sdk/python/tests
 
@@ -604,6 +637,7 @@ test-python-universal-couchbase-offline: ## Run Python Couchbase offline store i
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
 				not test_snowflake and \
 				not test_universal_types" \
 			sdk/python/tests
@@ -623,6 +657,7 @@ test-python-universal-couchbase-online:	## Run Python Couchbase online store int
 				not test_push_features_to_offline_store and \
 				not gcs_registry and \
 				not s3_registry and \
+				not snowflake_registry and \
 				not test_universal_types and \
 				not test_snowflake" \
 		sdk/python/tests
@@ -706,10 +741,16 @@ push-feast-operator-docker: ## Push Feast Operator Docker image
 	$(MAKE) docker-push
 
 build-feast-operator-docker: ## Build Feast Operator Docker image
-	cd infra/feast-operator && \
-	IMAGE_TAG_BASE=$(REGISTRY)/feast-operator \
-	VERSION=$(VERSION) \
-	$(MAKE) docker-build
+	@if [ -n "$(DOCKER_PLATFORMS)" ]; then \
+		cd infra/feast-operator && \
+		docker buildx build --push --platform=$(DOCKER_PLATFORMS) \
+			--tag $(REGISTRY)/feast-operator:$(VERSION) -f Dockerfile .; \
+	else \
+		cd infra/feast-operator && \
+		IMAGE_TAG_BASE=$(REGISTRY)/feast-operator \
+		VERSION=$(VERSION) \
+		$(MAKE) docker-build; \
+	fi
 
 build-feast-operator-docker-on-mac: ## Build Feast Operator Docker image on Mac
 	cd infra/feast-operator && \
@@ -725,6 +766,20 @@ build-go-feature-server-docker: ## Build Go Feature Server Docker iamge
 
 push-go-feature-server-docker: ## Push Go Feature Server Docker image
 	docker push $(REGISTRY)/go-feature-server:$(VERSION)
+
+push-feast-mcp-docker: ## Push Feast MCP Server Docker image
+	docker push $(REGISTRY)/feast-mcp:$(VERSION)
+
+# Wraps an already-published feature-server image, so that image must exist
+# before this builds. BASE_TAG defaults to VERSION; override it to wrap an
+# older feature-server release.
+build-feast-mcp-docker: ## Build Feast MCP Server Docker image
+	docker buildx build $(if $(DOCKER_PLATFORMS),--platform $(DOCKER_PLATFORMS),) \
+		--build-arg BASE_IMAGE=$(REGISTRY)/feature-server \
+		--build-arg BASE_TAG=$(if $(BASE_TAG),$(BASE_TAG),$(VERSION)) \
+		-t $(REGISTRY)/feast-mcp:$(VERSION) \
+		-f sdk/python/feast/mcp/docker/Dockerfile \
+		$(if $(filter true,$(DOCKER_PUSH)),--push,--load) sdk/python/feast/mcp/docker
 
 ##@ Dev images
 
@@ -793,12 +848,11 @@ build-helm-docs: ## Build helm docs
 # Note: these require node and yarn to be installed
 
 build-ui: ## Build Feast UI
-	cd $(ROOT_DIR)/sdk/python/feast/ui && yarn upgrade @feast-dev/feast-ui --latest && yarn install && npm run build --omit=dev
-
-build-ui-local: ## Build Feast UI locally
 	cd $(ROOT_DIR)/ui && yarn install && npm run build --omit=dev
 	rm -rf $(ROOT_DIR)/sdk/python/feast/ui/build
 	cp -r $(ROOT_DIR)/ui/build $(ROOT_DIR)/sdk/python/feast/ui/
+
+build-ui-local: build-ui ## Build Feast UI locally
 
 format-ui: ## Format Feast UI
 	cd $(ROOT_DIR)/ui && NPM_TOKEN= yarn install && NPM_TOKEN= yarn format

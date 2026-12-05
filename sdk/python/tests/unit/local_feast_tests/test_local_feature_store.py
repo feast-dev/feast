@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+import sqlite3
+from datetime import datetime, timedelta, timezone
 from tempfile import mkstemp
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -8,22 +9,28 @@ from pytest_lazyfixture import lazy_fixture
 
 from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
+from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
-from feast.data_source import KafkaSource
+from feast.data_source import KafkaSource, PushSource
 from feast.entity import Entity
-from feast.errors import ConflictingFeatureViewNames
+from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
 from feast.feature_store import FeatureStore
 from feast.feature_view import DUMMY_ENTITY_ID, DUMMY_ENTITY_NAME, FeatureView
 from feast.field import Field
-from feast.infra.offline_stores.file_source import FileSource
+from feast.infra.offline_stores.file_source import FileSource, SavedDatasetFileStorage
 from feast.infra.online_stores.dynamodb import DynamoDBOnlineStore
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.policy import RoleBasedPolicy
-from feast.repo_config import RegistryConfig, RepoConfig
+from feast.project import Project
+from feast.repo_config import MaterializationConfig, RegistryConfig, RepoConfig
+from feast.repo_contents import RepoContents
+from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import stream_feature_view
+from feast.transformation.pandas_transformation import PandasTransformation
 from feast.types import Array, Bytes, Float32, Int64, String, ValueType, from_value_type
 from tests.universal.feature_repos.universal.feature_views import TAGS
 from tests.utils.cli_repo_creator import CliRunner, get_example_repo
@@ -445,6 +452,149 @@ def test_apply_permissions(test_feature_store):
     "test_feature_store",
     [lazy_fixture("feature_store_with_local_registry")],
 )
+def test_apply_delete_saved_dataset(test_feature_store):
+    """Test that a saved dataset can be deleted using objects_to_delete with partial=False."""
+    assert isinstance(test_feature_store, FeatureStore)
+
+    saved_dataset = SavedDataset(
+        name="my_saved_dataset",
+        features=["driver_fv:conv_rate"],
+        join_keys=["driver_id"],
+        storage=SavedDatasetFileStorage(path="my_saved_dataset.parquet"),
+    )
+    test_feature_store.registry.apply_saved_dataset(
+        saved_dataset, test_feature_store.project, commit=True
+    )
+    assert len(test_feature_store.list_saved_datasets()) == 1
+
+    test_feature_store.apply(
+        objects=[], objects_to_delete=[saved_dataset], partial=False
+    )
+
+    assert test_feature_store.list_saved_datasets() == []
+
+    test_feature_store.teardown()
+
+
+def _apply_feature_view_to_delete(test_feature_store, file_source):
+    """Register an entity and a feature view, and return the feature view."""
+    entity = Entity(
+        name="driver_entity", join_keys=["test_key"], value_type=ValueType.INT64
+    )
+    driver_fv = FeatureView(
+        name="driver_fv_to_delete",
+        entities=[entity],
+        schema=[Field(name="test_key", dtype=Int64)],
+        source=file_source,
+    )
+    test_feature_store.apply([entity, driver_fv])
+
+    fvs = test_feature_store.list_batch_feature_views()
+    assert len(fvs) == 1
+    assert fvs[0].name == driver_fv.name
+
+    return driver_fv
+
+
+def _deletion_source_dataframe():
+    """Build the small source frame both deletion tests register against."""
+    now = pd.Timestamp.utcnow().round("ms")
+    return pd.DataFrame(
+        {
+            "test_key": [1, 2, 1, 3, 3],
+            "feature_value": [0.1, 0.2, 0.3, 4.0, 5.0],
+            "ts_1": [
+                now,
+                now - pd.Timedelta(hours=4),
+                now - pd.Timedelta(hours=3),
+                now - pd.Timedelta(hours=2),
+                now - pd.Timedelta(hours=1),
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_delete_feature_view(test_feature_store):
+    """Test the delete_feature_view lifecycle documented in registry.md.
+
+    Mirrors the end-to-end snippet in docs/getting-started/components/registry.md:
+    list the object, delete it by name, list again to confirm it is gone, and
+    check that fetching it afterwards raises FeatureViewNotFoundException.
+    """
+    assert isinstance(test_feature_store, FeatureStore)
+
+    with prep_file_source(
+        df=_deletion_source_dataframe(), timestamp_field="ts_1"
+    ) as file_source:
+        driver_fv = _apply_feature_view_to_delete(test_feature_store, file_source)
+
+        # Delete the feature view by name
+        test_feature_store.delete_feature_view(driver_fv.name)
+
+        # Verify feature view is deleted
+        assert len(test_feature_store.list_batch_feature_views()) == 0
+
+        # Verify get_feature_view raises FeatureViewNotFoundException
+        with pytest.raises(FeatureViewNotFoundException):
+            test_feature_store.get_feature_view(driver_fv.name)
+
+    test_feature_store.teardown()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_delete_feature_view_raises_when_missing(test_feature_store):
+    """Deleting a feature view that was never registered raises, as documented."""
+    assert isinstance(test_feature_store, FeatureStore)
+
+    with pytest.raises(FeatureViewNotFoundException):
+        test_feature_store.delete_feature_view("feature_view_that_does_not_exist")
+
+    test_feature_store.teardown()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_apply_delete_feature_view(test_feature_store):
+    """Test that a feature view can be deleted using objects_to_delete with partial=False.
+
+    This is the `feast apply` path called out in the hint block in registry.md,
+    and is distinct from the delete_feature_view path covered above.
+    """
+    assert isinstance(test_feature_store, FeatureStore)
+
+    with prep_file_source(
+        df=_deletion_source_dataframe(), timestamp_field="ts_1"
+    ) as file_source:
+        driver_fv = _apply_feature_view_to_delete(test_feature_store, file_source)
+
+        # Delete the feature view using objects_to_delete
+        test_feature_store.apply(
+            objects=[], objects_to_delete=[driver_fv], partial=False
+        )
+
+        # Verify feature view is deleted
+        assert len(test_feature_store.list_batch_feature_views()) == 0
+
+        # Verify get_feature_view raises FeatureViewNotFoundException
+        with pytest.raises(FeatureViewNotFoundException):
+            test_feature_store.get_feature_view(driver_fv.name)
+
+    test_feature_store.teardown()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
 @pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
 def test_reapply_feature_view(test_feature_store, dataframe_source):
     with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
@@ -507,6 +657,69 @@ def test_reapply_feature_view(test_feature_store, dataframe_source):
         # Check Feature View
         fv_stored = test_feature_store.get_feature_view(fv2.name)
         assert len(fv_stored.materialization_intervals) == 0
+
+        test_feature_store.teardown()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
+def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
+    test_feature_store, dataframe_source
+):
+    """Regression test for https://github.com/feast-dev/feast/issues/5965.
+
+    _materialize_odfv must resolve source feature views' join key *columns*
+    (FeatureView.join_keys), not their entity *names* (FeatureView.entities),
+    when building the entity_df and querying the offline store. Before the
+    fix, this failed whenever an Entity's name differed from its join_keys.
+    """
+    with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
+        # Entity name ("id") intentionally differs from its join key
+        # ("id_join_key"), mirroring the exact repro from the issue.
+        e = Entity(name="id", join_keys=["id_join_key"])
+
+        source_fv = FeatureView(
+            name="my_feature_view_1",
+            schema=[Field(name="float_col", dtype=Float32)],
+            entities=[e],
+            source=file_source,
+            ttl=timedelta(days=3650),
+        )
+
+        def transform(features_df: pd.DataFrame) -> pd.DataFrame:
+            out = pd.DataFrame()
+            out["label"] = features_df["float_col"].apply(
+                lambda v: "high" if v >= 1 else "low"
+            )
+            return out
+
+        odfv = OnDemandFeatureView(
+            name="my_odfv",
+            entities=[e],
+            sources=[source_fv],
+            schema=[Field(name="label", dtype=String)],
+            feature_transformation=PandasTransformation(
+                udf=transform, udf_string="transform"
+            ),
+            write_to_online_store=True,
+        )
+
+        test_feature_store.apply([e, source_fv, odfv])
+
+        # Should not raise. Before the fix, this raised
+        # FeastJoinKeysDuringMaterialization because _materialize_odfv
+        # queried the offline store for a column named "id" (the entity
+        # name) instead of "id_join_key" (the actual join key column).
+        test_feature_store.materialize_incremental(end_date=datetime.now(timezone.utc))
+
+        response = test_feature_store.get_online_features(
+            features=["my_odfv:label"],
+            entity_rows=[{"id_join_key": 1}],
+        ).to_dict()
+        assert response["label"][0] is not None
 
         test_feature_store.teardown()
 
@@ -795,6 +1008,232 @@ def feature_store_with_local_registry():
             entity_key_serialization_version=3,
         )
     )
+
+
+def _sqlite_tables(path) -> set:
+    conn = sqlite3.connect(path)
+    try:
+        return {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master").fetchall()
+        }
+    finally:
+        conn.close()
+
+
+def _sqlite_store_config(
+    tmp_path, project: str, online_store: str = "online_store.db"
+) -> RepoConfig:
+    return RepoConfig(
+        registry=str(tmp_path / "registry.db"),
+        project=project,
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / online_store)),
+        entity_key_serialization_version=3,
+    )
+
+
+def _plan_and_apply(store: FeatureStore, entity: Entity, feature_views) -> None:
+    """Applies like `feast apply` does: plan against the registry, then apply the diffs."""
+    repo_contents = RepoContents(
+        projects=[Project(name=store.project)],
+        data_sources=[fv.batch_source for fv in feature_views],
+        feature_views=list(feature_views),
+        on_demand_feature_views=[],
+        stream_feature_views=[],
+        label_views=[],
+        entities=[entity],
+        feature_services=[],
+        permissions=[],
+    )
+    registry_diff, infra_diff, new_infra = store.plan(repo_contents)
+    store._apply_diffs(registry_diff, infra_diff, new_infra)
+
+
+def _driver_stats_view(tmp_path, entity: Entity, name: str) -> FeatureView:
+    return FeatureView(
+        name=name,
+        entities=[entity],
+        schema=[Field(name="conv_rate", dtype=Float32)],
+        source=FileSource(
+            path=str(tmp_path / "driver_stats.parquet"),
+            timestamp_field="event_timestamp",
+        ),
+    )
+
+
+def test_apply_after_teardown_recreates_online_store_tables(tmp_path):
+    config = _sqlite_store_config(tmp_path, "teardown_apply")
+    online_store_path = tmp_path / "online_store.db"
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    feature_view = _driver_stats_view(tmp_path, entity, "driver_stats")
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, entity, [feature_view])
+    assert "teardown_apply_driver_stats" in _sqlite_tables(online_store_path)
+
+    store.teardown()
+    assert not online_store_path.exists()
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, entity, [feature_view])
+    assert "teardown_apply_driver_stats" in _sqlite_tables(online_store_path)
+
+    store.teardown()
+
+
+def test_materialize_transformation_view_with_pull_latest_features(tmp_path) -> None:
+    """A transformation must see all feature values in the time range."""
+    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        {
+            "user_id": [1, 1, 1],
+            "amount": [10.0, 20.0, 30.0],
+            "event_timestamp": [end - timedelta(hours=h) for h in (3, 2, 1)],
+        }
+    ).to_parquet(tmp_path / "transactions.parquet")
+    user = Entity(name="user", join_keys=["user_id"])
+    transactions = FileSource(
+        path=str(tmp_path / "transactions.parquet"), timestamp_field="event_timestamp"
+    )
+
+    @batch_feature_view(
+        mode="pandas",
+        # The decorator is annotated List[str] but requires Entity objects.
+        entities=[user],  # type: ignore[list-item]
+        source=transactions,
+        schema=[
+            Field(name="user_id", dtype=Int64),
+            Field(name="sum_amount", dtype=Float32),
+            Field(name="count_amount", dtype=Int64),
+        ],
+        offline=False,
+    )
+    def user_amount_stats(df: pd.DataFrame) -> pd.DataFrame:
+        return (
+            df.groupby("user_id")
+            .agg(
+                sum_amount=("amount", "sum"),
+                count_amount=("amount", "count"),
+                event_timestamp=("event_timestamp", "max"),
+            )
+            .reset_index()
+        )
+
+    config = _sqlite_store_config(tmp_path, "pull_latest")
+    config.materialization_config = MaterializationConfig(pull_latest_features=True)
+    store = FeatureStore(config=config)
+    store.apply([user, user_amount_stats])
+    store.materialize(end - timedelta(days=1), end)
+
+    online = store.get_online_features(
+        features=["user_amount_stats:sum_amount", "user_amount_stats:count_amount"],
+        entity_rows=[{"user_id": 1}],
+    ).to_dict()
+    assert online["sum_amount"] == [60.0]
+    assert online["count_amount"] == [3]
+
+
+def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None:
+    """Materialization reads the batch source of a push source, so it must use
+    the batch source's field mapping."""
+    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        {
+            "driver_id": [1, 2],
+            "raw_score": [0.5, 0.7],
+            "event_timestamp": [end - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(tmp_path / "driver_scores.parquet")
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    scores = FileSource(
+        name="driver_scores",
+        path=str(tmp_path / "driver_scores.parquet"),
+        timestamp_field="event_timestamp",
+        field_mapping={"raw_score": "score"},
+    )
+    scores_push = PushSource(name="driver_scores_push", batch_source=scores)
+    driver_scores = FeatureView(
+        name="driver_scores",
+        entities=[driver],
+        schema=[Field(name="score", dtype=Float32)],
+        source=scores_push,
+        ttl=timedelta(days=1),
+    )
+
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "push_field_mapping"))
+    store.apply([driver, scores, scores_push, driver_scores])
+    store.materialize(end - timedelta(days=1), end)
+
+    online = store.get_online_features(
+        features=["driver_scores:score"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+    assert online["score"] == pytest.approx([0.5, 0.7])
+
+
+def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
+    """`feast projects delete` only deletes registry metadata, not online store
+    tables, so the tracked infra must survive it: a later apply of a renamed view
+    still has to drop the obsolete table."""
+    config = _sqlite_store_config(tmp_path, "projects_delete")
+    online_store_path = tmp_path / "online_store.db"
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, entity, [_driver_stats_view(tmp_path, entity, "old_stats")])
+    assert "projects_delete_old_stats" in _sqlite_tables(online_store_path)
+
+    # Same as `feast projects delete`: registry metadata only, no teardown_infra.
+    store.registry.delete_project("projects_delete")
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, entity, [_driver_stats_view(tmp_path, entity, "new_stats")])
+
+    tables = _sqlite_tables(online_store_path)
+    assert "projects_delete_new_stats" in tables
+    assert "projects_delete_old_stats" not in tables
+
+    store.teardown()
+
+
+def test_teardown_keeps_infra_of_other_projects_in_shared_registry(tmp_path):
+    """Two projects share a file registry but not an online store. Tearing one
+    down must not forget the other's tables, or a later apply of the other
+    project can no longer drop the tables it removes."""
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    gone_config = _sqlite_store_config(tmp_path, "gone", "gone_online.db")
+    kept_config = _sqlite_store_config(tmp_path, "kept", "kept_online.db")
+    gone_online_store_path = tmp_path / "gone_online.db"
+    kept_online_store_path = tmp_path / "kept_online.db"
+
+    gone_store = FeatureStore(config=gone_config)
+    _plan_and_apply(gone_store, entity, [_driver_stats_view(tmp_path, entity, "stats")])
+    kept_store = FeatureStore(config=kept_config)
+    _plan_and_apply(
+        kept_store, entity, [_driver_stats_view(tmp_path, entity, "old_stats")]
+    )
+    assert "kept_old_stats" in _sqlite_tables(kept_online_store_path)
+
+    gone_store = FeatureStore(config=gone_config)
+    gone_store.teardown()
+    assert not gone_online_store_path.exists()
+
+    kept_store = FeatureStore(config=kept_config)
+    tracked = {
+        infra_object.name
+        for infra_object in kept_store.registry.get_infra("kept").infra_objects
+    }
+    assert tracked == {"kept_old_stats"}
+
+    _plan_and_apply(
+        kept_store, entity, [_driver_stats_view(tmp_path, entity, "new_stats")]
+    )
+    tables = _sqlite_tables(kept_online_store_path)
+    assert "kept_new_stats" in tables
+    assert "kept_old_stats" not in tables
+    assert not gone_online_store_path.exists()
+
+    kept_store.teardown()
 
 
 @pytest.mark.parametrize(

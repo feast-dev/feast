@@ -28,6 +28,26 @@ import "feast/core/DataSource.proto";
 import "feast/core/Feature.proto";
 import "feast/core/Transformation.proto";
 
+// Lifecycle state of a feature view.
+enum FeatureViewState {
+    // Default value for backward compatibility. Treated as AVAILABLE_ONLINE
+    // for existing feature views that predate the state machine.
+    STATE_UNSPECIFIED = 0;
+
+    // Feature view has been registered via feast apply but no data is available.
+    CREATED = 1;
+
+    // Feature engineering / offline data generation is complete.
+    // The feature view is ready to be materialized.
+    GENERATED = 2;
+
+    // Materialization is currently in progress.
+    MATERIALIZING = 3;
+
+    // Materialization completed. Features are available in the online store.
+    AVAILABLE_ONLINE = 4;
+}
+
 message FeatureView {
     // User-specified specifications of this feature view.
     FeatureViewSpec spec = 1;
@@ -36,7 +56,38 @@ message FeatureView {
     FeatureViewMeta meta = 2;
 }
 
-// Next available id: 18
+// Configuration for how feature values are retained in an online store.
+// This message is currently a declarative contract; online store implementations
+// opt into sequence behavior separately.
+message OnlineConfig {
+    enum Mode {
+        // Preserve the current behavior: one latest value per entity.
+        LATEST = 0;
+
+        // Retain an ordered sequence of values per entity.
+        SEQUENCE = 1;
+    }
+
+    Mode mode = 1;
+
+    // Maximum number of events retained per entity. 0 means no length limit.
+    int32 max_length = 2;
+
+    // Maximum event age in whole seconds. 0 means no age limit.
+    int64 max_age_seconds = 3;
+
+    enum WriteMode {
+        // Preserve the current upsert behavior.
+        OVERWRITE = 0;
+
+        // Append a new event without overwriting earlier events.
+        APPEND = 1;
+    }
+
+    WriteMode write_mode = 4;
+}
+
+// Next available id: 22
 // TODO(adchia): refactor common fields from this and ODFV into separate metadata proto
 message FeatureViewSpec {
     // Name of the feature view. Must be unique. Not updated.
@@ -94,6 +145,20 @@ message FeatureViewSpec {
 
     // Whether schema validation is enabled during materialization
     bool enable_validation = 17;
+
+    // User-specified version pin (e.g. "latest", "v2", "version2")
+    string version = 18;
+
+    // Organizational unit that owns this feature view (e.g. "ads", "search").
+    string org = 19;
+
+    // Whether this feature view is disabled for serving and materialization.
+    // When true, the feature view will not serve online features or be materialized.
+    // Defaults to false (enabled) for backward compatibility.
+    bool disabled = 20;
+
+    // Online retention and write semantics for this feature view.
+    OnlineConfig online_config = 21;
 }
 
 message FeatureViewMeta {
@@ -105,6 +170,15 @@ message FeatureViewMeta {
 
     // List of pairs (start_time, end_time) for which this feature view has been materialized.
     repeated MaterializationInterval materialization_intervals = 3;
+
+    // The current version number of this feature view in the version history.
+    int32 current_version_number = 4;
+
+    // Auto-generated UUID identifying this specific version.
+    string version_id = 5;
+
+    // Lifecycle state of this feature view.
+    FeatureViewState state = 6;
 }
 
 message MaterializationInterval {

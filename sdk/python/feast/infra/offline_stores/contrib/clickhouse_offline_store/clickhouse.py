@@ -31,7 +31,7 @@ from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.utils.clickhouse.clickhouse_config import ClickhouseConfig
 from feast.infra.utils.clickhouse.connection_utils import get_client
 from feast.saved_dataset import SavedDatasetStorage
-from feast.utils import _utc_now, make_tzaware
+from feast.utils import compute_non_entity_date_range
 
 
 class ClickhouseOfflineStoreConfig(ClickhouseConfig):
@@ -39,6 +39,8 @@ class ClickhouseOfflineStoreConfig(ClickhouseConfig):
 
 
 class ClickhouseOfflineStore(OfflineStore):
+    supports_filter_by_created_timestamp = True
+
     @staticmethod
     def get_historical_features(
         config: RepoConfig,
@@ -48,6 +50,7 @@ class ClickhouseOfflineStore(OfflineStore):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool = False,
+        filter_by_created_timestamp: bool = False,
         **kwargs,
     ) -> RetrievalJob:
         assert isinstance(config.offline_store, ClickhouseOfflineStoreConfig)
@@ -56,12 +59,11 @@ class ClickhouseOfflineStore(OfflineStore):
 
         # Handle non-entity retrieval mode
         if entity_df is None:
-            end_date = kwargs.get("end_date", None)
-            if end_date is None:
-                end_date = _utc_now()
-            else:
-                end_date = make_tzaware(end_date)
-
+            start_date, end_date = compute_non_entity_date_range(
+                feature_views,
+                start_date=kwargs.get("start_date"),
+                end_date=kwargs.get("end_date"),
+            )
             entity_df = pd.DataFrame({"event_timestamp": [end_date]})
 
         entity_schema = _get_entity_schema(entity_df, config)
@@ -124,6 +126,7 @@ class ClickhouseOfflineStore(OfflineStore):
                     entity_df_columns=entity_schema.keys(),
                     query_template=MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN,
                     full_feature_names=full_feature_names,
+                    filter_by_created_timestamp=filter_by_created_timestamp,
                 )
                 yield query
             finally:
@@ -390,6 +393,13 @@ def arrow_to_ch_type(t_str: str, nullable: bool) -> str:
     try:
         if t_str.startswith("timestamp"):
             return _arrow_to_ch_timestamp_type(t_str)
+        if t_str.startswith("date"):
+            # Date only holds 1970-01-01 to 2149-06-06 and clamps other values; Date32
+            # also holds dates outside that range.
+            return "Date32"
+        decimal = re.fullmatch(r"decimal\d+\((\d+), (\d+)\)", t_str)
+        if decimal is not None:
+            return f"Decimal({decimal.group(1)}, {decimal.group(2)})"
         return {
             "bool": "Boolean",
             "int8": "Int8",
@@ -399,10 +409,11 @@ def arrow_to_ch_type(t_str: str, nullable: bool) -> str:
             "uint8": "UInt8",
             "uint16": "UInt16",
             "uint32": "UInt32",
-            "uint64": "Uint64",
+            "uint64": "UInt64",
             "float": "Float32",
             "double": "Float64",
             "string": "String",
+            "large_string": "String",
         }[t_str]
     except KeyError:
         raise ValueError(f"Unsupported type: {t_str}")
@@ -466,7 +477,7 @@ WITH entity_dataframe AS (
             {% if featureview.entities %}
             ,(
                 {% for entity in featureview.entities %}
-                    CAST("{{entity}}" as VARCHAR) ||
+                    CAST(LENGTH(CAST("{{entity}}" AS VARCHAR)) AS VARCHAR) || ':' || CAST("{{entity}}" AS VARCHAR) ||
                 {% endfor %}
                 CAST("{{entity_df_event_timestamp_col}}" AS VARCHAR)
             ) AS "{{featureview.name}}__entity_row_unique_id"
@@ -529,16 +540,24 @@ WITH entity_dataframe AS (
         entity_dataframe.entity_timestamp,
         entity_dataframe."{{featureview.name}}__entity_row_unique_id"
     FROM "{{ featureview.name }}__subquery" AS subquery
+    {% if featureview.entities %}
     INNER JOIN "{{ featureview.name }}__entity_dataframe" AS entity_dataframe
-    ON TRUE
+    ON
         {% for entity in featureview.entities %}
-        AND subquery."{{ entity }}" = entity_dataframe."{{ entity }}"
+        {% if not loop.first %}AND {% endif %}subquery."{{ entity }}" = entity_dataframe."{{ entity }}"
         {% endfor %}
+    {% else %}
+    CROSS JOIN "{{ featureview.name }}__entity_dataframe" AS entity_dataframe
+    {% endif %}
     WHERE TRUE
         AND subquery.event_timestamp <= entity_dataframe.entity_timestamp
 
         {% if featureview.ttl == 0 %}{% else %}
         AND subquery.event_timestamp >= entity_dataframe.entity_timestamp - interval {{ featureview.ttl }} second
+        {% endif %}
+
+        {% if filter_by_created_timestamp and featureview.created_timestamp_column %}
+        AND subquery.created_timestamp <= entity_dataframe.entity_timestamp
         {% endif %}
 ),
 
@@ -564,10 +583,7 @@ WITH entity_dataframe AS (
  Thus we only need to compute the latest timestamp of each feature.
 */
 "{{ featureview.name }}__latest" AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        "{{featureview.name}}__entity_row_unique_id"
+    SELECT *
     FROM
     (
         SELECT *,
@@ -585,20 +601,12 @@ WITH entity_dataframe AS (
 ),
 
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 "{{ featureview.name }}__cleaned" AS (
-    SELECT base.*
-    FROM "{{ featureview.name }}__base" as base
-    INNER JOIN "{{ featureview.name }}__latest"
-    USING(
-        "{{featureview.name}}__entity_row_unique_id",
-        event_timestamp
-        {% if featureview.created_timestamp_column %}
-            ,created_timestamp
-        {% endif %}
-    )
+    SELECT * FROM "{{ featureview.name }}__latest"
 ){% if loop.last %}{% else %}, {% endif %}
 
 
@@ -618,6 +626,7 @@ LEFT JOIN (
             ,"{% if full_feature_names %}{{ featureview.name }}__{{featureview.field_mapping.get(feature, feature)}}{% else %}{{ featureview.field_mapping.get(feature, feature) }}{% endif %}"
         {% endfor %}
     FROM "{{ featureview.name }}__cleaned"
-) AS "{{featureview.name}}" USING ("{{featureview.name}}__entity_row_unique_id")
+) AS "{{featureview.name}}"
+ON "{{featureview.name}}"."{{featureview.name}}__entity_row_unique_id" = entity_dataframe."{{featureview.name}}__entity_row_unique_id"
 {% endfor %}
 """

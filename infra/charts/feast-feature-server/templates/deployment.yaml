@@ -11,10 +11,12 @@ spec:
       {{- include "feast-feature-server.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-    {{- with .Values.podAnnotations }}
+    {{- if or .Values.podAnnotations .Values.metrics.enabled }}
       annotations:
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- if .Values.metrics.enabled }}
+        {{- end }}
+        {{- if $.Values.metrics.enabled }}
         instrumentation.opentelemetry.io/inject-python: "true"
         {{- end }}
     {{- end }}
@@ -41,8 +43,13 @@ spec:
           env:
             - name: FEATURE_STORE_YAML_BASE64
               value: {{ .Values.feature_store_yaml_base64 }}
+            {{- if .Values.intraCommunicationSecret.name }}
             - name: INTRA_COMMUNICATION_BASE64
-              value: {{ "intra-server-communication" | b64enc }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.intraCommunicationSecret.name }}
+                  key: {{ .Values.intraCommunicationSecret.key }}
+            {{- end }}
             {{- with .Values.extraEnvs}}
               {{- toYaml . | nindent 12 }}
             {{- end}}

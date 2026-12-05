@@ -21,6 +21,8 @@ import (
 )
 
 var isOpenShift = false
+var hasServiceMonitorCRD = false
+var hasMlflowCRD = false
 
 func IsRegistryServer(featureStore *feastdevv1.FeatureStore) bool {
 	return IsLocalRegistry(featureStore) && featureStore.Status.Applied.Services.Registry.Local.Server != nil
@@ -90,6 +92,7 @@ func ApplyDefaultsToStatus(cr *feastdevv1.FeatureStore) {
 	cr.Status.FeastVersion = feastversion.FeastVersion
 
 	applied := &cr.Status.Applied
+	applyDefaultAuthzConfig(applied)
 	if applied.FeastProjectDir == nil {
 		applied.FeastProjectDir = &feastdevv1.FeastProjectDir{
 			Init: &feastdevv1.FeastInitOptions{},
@@ -98,6 +101,7 @@ func ApplyDefaultsToStatus(cr *feastdevv1.FeatureStore) {
 	if applied.Services == nil {
 		applied.Services = &feastdevv1.FeatureStoreServices{}
 	}
+	defaultFeatureServerImage := getFeatureServerImageForSpec(applied)
 	services := applied.Services
 	if services.RunFeastApplyOnInit == nil {
 		services.RunFeastApplyOnInit = boolPtr(true)
@@ -127,7 +131,7 @@ func ApplyDefaultsToStatus(cr *feastdevv1.FeatureStore) {
 			}
 
 			if services.Registry.Local.Server != nil {
-				setDefaultCtrConfigs(&services.Registry.Local.Server.ContainerConfigs.DefaultCtrConfigs)
+				setDefaultCtrConfigs(&services.Registry.Local.Server.ContainerConfigs.DefaultCtrConfigs, defaultFeatureServerImage)
 				// Set default for GRPC: true if nil
 				if services.Registry.Local.Server.GRPC == nil {
 					defaultGRPC := true
@@ -158,38 +162,38 @@ func ApplyDefaultsToStatus(cr *feastdevv1.FeatureStore) {
 		}
 
 		if services.OfflineStore.Server != nil {
-			setDefaultCtrConfigs(&services.OfflineStore.Server.ContainerConfigs.DefaultCtrConfigs)
+			setDefaultCtrConfigs(&services.OfflineStore.Server.ContainerConfigs.DefaultCtrConfigs, defaultFeatureServerImage)
 		}
 	}
 
-	// default to onlineStore service deployment
+	// default to onlineStore service deployment unless it is explicitly disabled
 	if services.OnlineStore == nil {
 		services.OnlineStore = &feastdevv1.OnlineStore{}
 	}
-	if services.OnlineStore.Persistence == nil {
-		services.OnlineStore.Persistence = &feastdevv1.OnlineStorePersistence{}
-	}
-
-	if services.OnlineStore.Persistence.DBPersistence == nil {
-		if services.OnlineStore.Persistence.FilePersistence == nil {
-			services.OnlineStore.Persistence.FilePersistence = &feastdevv1.OnlineStoreFilePersistence{}
+	if !services.OnlineStore.Disabled {
+		if services.OnlineStore.Persistence == nil {
+			services.OnlineStore.Persistence = &feastdevv1.OnlineStorePersistence{}
 		}
 
-		if len(services.OnlineStore.Persistence.FilePersistence.Path) == 0 {
-			services.OnlineStore.Persistence.FilePersistence.Path = defaultOnlineStorePath(cr)
+		if services.OnlineStore.Persistence.DBPersistence == nil {
+			if services.OnlineStore.Persistence.FilePersistence == nil {
+				services.OnlineStore.Persistence.FilePersistence = &feastdevv1.OnlineStoreFilePersistence{}
+			}
+
+			if len(services.OnlineStore.Persistence.FilePersistence.Path) == 0 {
+				services.OnlineStore.Persistence.FilePersistence.Path = defaultOnlineStorePath(cr)
+			}
+
+			ensurePVCDefaults(services.OnlineStore.Persistence.FilePersistence.PvcConfig, OnlineFeastType)
 		}
 
-		ensurePVCDefaults(services.OnlineStore.Persistence.FilePersistence.PvcConfig, OnlineFeastType)
+		if services.OnlineStore.Server == nil {
+			services.OnlineStore.Server = &feastdevv1.ServerConfigs{}
+		}
+		setDefaultCtrConfigs(&services.OnlineStore.Server.ContainerConfigs.DefaultCtrConfigs, defaultFeatureServerImage)
 	}
 
-	if services.OnlineStore.Server == nil {
-		services.OnlineStore.Server = &feastdevv1.ServerConfigs{}
-	}
-	setDefaultCtrConfigs(&services.OnlineStore.Server.ContainerConfigs.DefaultCtrConfigs)
-
-	if services.UI != nil {
-		setDefaultCtrConfigs(&services.UI.ContainerConfigs.DefaultCtrConfigs)
-	}
+	setDefaultServiceImages(services, defaultFeatureServerImage)
 
 	if applied.CronJob == nil {
 		applied.CronJob = &feastdevv1.FeastCronJob{}
@@ -197,11 +201,37 @@ func ApplyDefaultsToStatus(cr *feastdevv1.FeatureStore) {
 	setDefaultCronJobConfigs(applied.CronJob)
 }
 
-func setDefaultCtrConfigs(defaultConfigs *feastdevv1.DefaultCtrConfigs) {
+// setDefaultServiceImages defaults the container image for services that share the
+// feature-server image but have no dedicated defaulting logic elsewhere (UI, MCP server).
+func setDefaultServiceImages(services *feastdevv1.FeatureStoreServices, defaultFeatureServerImage string) {
+	if services.UI != nil {
+		setDefaultCtrConfigs(&services.UI.ContainerConfigs.DefaultCtrConfigs, defaultFeatureServerImage)
+	}
+	if services.McpServer != nil {
+		setDefaultCtrConfigs(&services.McpServer.ContainerConfigs.DefaultCtrConfigs, defaultFeatureServerImage)
+	}
+}
+
+func applyDefaultAuthzConfig(applied *feastdevv1.FeatureStoreSpec) {
+	if applied.AuthzConfig == nil {
+		applied.AuthzConfig = &feastdevv1.AuthzConfig{
+			KubernetesAuthz: &feastdevv1.KubernetesAuthz{},
+		}
+	}
+}
+
+func setDefaultCtrConfigs(defaultConfigs *feastdevv1.DefaultCtrConfigs, defaultImage string) {
 	if defaultConfigs.Image == nil {
-		img := getFeatureServerImage()
+		img := defaultImage
 		defaultConfigs.Image = &img
 	}
+}
+
+func getFeatureServerImageForSpec(spec *feastdevv1.FeatureStoreSpec) string {
+	if spec != nil && spec.FeastProjectDir != nil && spec.FeastProjectDir.Packaged != nil && spec.FeastProjectDir.Packaged.Image != "" {
+		return spec.FeastProjectDir.Packaged.Image
+	}
+	return getFeatureServerImage()
 }
 
 func getFeatureServerImage() string {
@@ -209,6 +239,16 @@ func getFeatureServerImage() string {
 		return img
 	}
 	return DefaultImage
+}
+
+// getInitContainerImage resolves the image for feast-init / feast-apply.
+// Order: spec.services.initImage → spec.feastProjectDir.packaged.image →
+// RELATED_IMAGE_FEATURE_SERVER → DefaultImage.
+func getInitContainerImage(spec *feastdevv1.FeatureStoreSpec) string {
+	if spec != nil && spec.Services != nil && spec.Services.InitImage != nil && len(*spec.Services.InitImage) > 0 {
+		return *spec.Services.InitImage
+	}
+	return getFeatureServerImageForSpec(spec)
 }
 
 func checkOfflineStoreFilePersistenceType(value string) error {
@@ -316,7 +356,7 @@ func hasAttrib(s interface{}, fieldName string, value interface{}) (bool, error)
 	val := reflect.ValueOf(s)
 
 	// Check that the object is a pointer so we can modify it
-	if val.Kind() != reflect.Ptr || val.IsNil() {
+	if val.Kind() != reflect.Pointer || val.IsNil() {
 		return false, fmt.Errorf("expected a pointer to struct, got %v", val.Kind())
 	}
 
@@ -374,6 +414,18 @@ func IsOpenShift() bool {
 	return isOpenShift
 }
 
+// HasServiceMonitorCRD returns whether the monitoring.coreos.com API group
+// (Prometheus Operator) is available in the cluster.
+func HasServiceMonitorCRD() bool {
+	return hasServiceMonitorCRD
+}
+
+// HasMlflowCRD returns whether the mlflow.opendatahub.io API group
+// (MLflow Operator) is available in the cluster.
+func HasMlflowCRD() bool {
+	return hasMlflowCRD
+}
+
 // SetIsOpenShift sets the global flag isOpenShift by the controller manager.
 // We don't need to keep fetching the API every reconciliation cycle that we need to know about the platform.
 func SetIsOpenShift(cfg *rest.Config) {
@@ -393,13 +445,14 @@ func SetIsOpenShift(cfg *rest.Config) {
 	for _, v := range apiList.Groups {
 		if v.Name == "route.openshift.io" {
 			isOpenShift = true
-			break
+		}
+		if v.Name == "monitoring.coreos.com" {
+			hasServiceMonitorCRD = true
+		}
+		if v.Name == "mlflow.opendatahub.io" {
+			hasMlflowCRD = true
 		}
 	}
-}
-
-func missingOidcSecretProperty(property OidcPropertyType) error {
-	return fmt.Errorf(OidcMissingSecretError, property)
 }
 
 // getEnvVar returns the position of the EnvVar found by name
@@ -442,6 +495,11 @@ func GetUIContainer(deployment appsv1.Deployment) *corev1.Container {
 
 func GetOnlineContainer(deployment appsv1.Deployment) *corev1.Container {
 	_, container := getContainerByType(OnlineFeastType, deployment.Spec.Template.Spec)
+	return container
+}
+
+func GetMcpServerContainer(deployment appsv1.Deployment) *corev1.Container {
+	_, container := getContainerByType(McpServerFeastType, deployment.Spec.Template.Spec)
 	return container
 }
 

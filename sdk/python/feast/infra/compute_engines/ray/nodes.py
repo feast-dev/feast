@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Union
 
 import dill
 import pandas as pd
@@ -20,10 +20,14 @@ from feast.infra.compute_engines.dag.node import DAGNode
 from feast.infra.compute_engines.dag.value import DAGValue
 from feast.infra.compute_engines.ray.config import RayComputeEngineConfig
 from feast.infra.compute_engines.ray.utils import (
+    _is_empty_batch,
     safe_batch_processor,
     write_to_online_store,
 )
-from feast.infra.compute_engines.utils import create_offline_store_retrieval_job
+from feast.infra.compute_engines.utils import (
+    ENTITY_TS_ALIAS,
+    create_offline_store_retrieval_job,
+)
 from feast.infra.ray_initializer import get_ray_wrapper
 from feast.infra.ray_shared_utils import (
     apply_field_mapping,
@@ -32,9 +36,6 @@ from feast.infra.ray_shared_utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Entity timestamp alias for historical feature retrieval
-ENTITY_TS_ALIAS = "__entity_event_timestamp"
 
 
 class RayReadNode(DAGNode):
@@ -50,6 +51,7 @@ class RayReadNode(DAGNode):
         config: RayComputeEngineConfig,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -57,6 +59,7 @@ class RayReadNode(DAGNode):
         self.config = config
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the read operation to load data from the offline store."""
@@ -67,6 +70,7 @@ class RayReadNode(DAGNode):
                 context=context,
                 start_time=self.start_time,
                 end_time=self.end_time,
+                allow_pull_latest=self.allow_pull_latest,
             )
 
             if hasattr(retrieval_job, "to_ray_dataset"):
@@ -329,11 +333,13 @@ class RayAggregationNode(DAGNode):
         config: RayComputeEngineConfig,
         enable_tiling: bool = False,
         hop_size: Optional[timedelta] = None,
+        created_timestamp_col: Optional[str] = None,
     ):
         super().__init__(name)
         self.aggregations = aggregations
         self.group_by_keys = group_by_keys
         self.timestamp_col = timestamp_col
+        self.created_timestamp_col = created_timestamp_col
         self.config = config
         self.enable_tiling = enable_tiling
         self.hop_size = hop_size
@@ -443,6 +449,21 @@ class RayAggregationNode(DAGNode):
                     final_pdf, self.group_by_keys, self.timestamp_col
                 )
 
+            # Tiling drops the created timestamp; add back the latest per group.
+            if (
+                self.created_timestamp_col
+                and self.created_timestamp_col in input_pdf.columns
+                and not final_pdf.empty
+            ):
+                latest_created = (
+                    input_pdf.groupby(self.group_by_keys)[self.created_timestamp_col]
+                    .max()
+                    .reset_index()
+                )
+                final_pdf = final_pdf.merge(
+                    latest_created, on=self.group_by_keys, how="left"
+                )
+
             aggregated_dataset = ray_wrapper.from_pandas(final_pdf)
 
         return DAGValue(
@@ -543,6 +564,10 @@ class RayAggregationNode(DAGNode):
 
         # Combine aggregation results
         if agg_results:
+            # Keep the latest timestamps per group; the online write needs them.
+            for ts_col in (self.timestamp_col, self.created_timestamp_col):
+                if ts_col and ts_col in df.columns:
+                    agg_results.append(grouped[ts_col].max())
             result_df = pd.concat(agg_results, axis=1)
 
             # Reset index to make group keys regular columns
@@ -559,6 +584,20 @@ class RayAggregationNode(DAGNode):
 class RayDedupNode(DAGNode):
     """
     Ray node for deduplicating records.
+
+    Two dedup strategies are provided:
+
+    * **Materialization** (``is_materialization=True``): per-block
+      ``drop_duplicates``.  This is streaming-friendly because it never needs
+      to see all blocks at once.  Any cross-block duplicates are resolved by
+      the online store, which does an UPSERT and therefore naturally keeps the
+      last-written value.  This avoids the ``groupby().map_groups()`` full
+      shuffle that would otherwise block until every single block was produced.
+
+    * **Historical retrieval** (``is_materialization=False``): global
+      ``groupby().map_groups()``.  Correctness is required here because the
+      entity-timestamp join must return exactly one feature row per
+      (entity, query-timestamp) pair.
     """
 
     def __init__(
@@ -566,10 +605,12 @@ class RayDedupNode(DAGNode):
         name: str,
         column_info,
         config: RayComputeEngineConfig,
+        is_materialization: bool = False,
     ):
         super().__init__(name)
         self.column_info = column_info
         self.config = config
+        self.is_materialization = is_materialization
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the deduplication operation."""
@@ -577,39 +618,59 @@ class RayDedupNode(DAGNode):
         input_value.assert_format(DAGFormat.RAY)
         dataset: Dataset = input_value.data
 
-        @safe_batch_processor
-        def deduplicate_batch(batch: pd.DataFrame) -> pd.DataFrame:
-            """Remove duplicates from the batch."""
-            # Get deduplication keys
-            join_keys = self.column_info.join_keys
-            timestamp_col = self.column_info.timestamp_column
+        join_keys = self.column_info.join_keys
+        timestamp_col = self.column_info.timestamp_column
 
-            if join_keys:
-                # Sort by join keys and timestamp (most recent first)
-                sort_columns = join_keys + [timestamp_col]
-                available_columns = [
-                    col for col in sort_columns if col in batch.columns
+        if join_keys:
+            if self.is_materialization:
+                # Per-block dedup: streaming-safe, no full shuffle required.
+                # Cross-block duplicates are handled by the online-store UPSERT.
+                #
+                # IMPORTANT: do NOT call dataset.schema() here.  For streaming
+                # datasets backed by slow map_batches actors, .schema() triggers
+                # eager block execution to
+                # infer the output type.  Those blocks are consumed and LOST —
+                # they never reach the write stage.  We therefore defer the
+                # column-existence check to inside _dedup_block, which runs in
+                # a worker per block without interfering with streaming.
+                _join_keys = list(join_keys)
+                _ts_col = timestamp_col
+
+                def _dedup_block(block: pd.DataFrame) -> pd.DataFrame:
+                    available = [k for k in _join_keys if k in block.columns]
+                    if not available:
+                        return block
+                    if _ts_col and _ts_col in block.columns:
+                        block = block.sort_values(_ts_col, ascending=False)
+                    return block.drop_duplicates(subset=available)
+
+                dataset = dataset.map_batches(_dedup_block, batch_format="pandas")
+            else:
+                # Global dedup via groupby: required for historical retrieval
+                # where the entity–timestamp join must return exactly one row
+                # per (entity, query-timestamp) pair.
+                # NOTE: groupby().map_groups() is a full shuffle and blocks
+                # until ALL upstream blocks are produced.  Use only when
+                # correctness across partition boundaries is mandatory.
+                available_join_keys = [
+                    k for k in join_keys if k in dataset.schema().names
                 ]
+                available_ts_col = (
+                    timestamp_col if timestamp_col in dataset.schema().names else None
+                )
 
-                if available_columns:
-                    # Sort and deduplicate
-                    sorted_batch = batch.sort_values(
-                        available_columns,
-                        ascending=[True] * len(join_keys)
-                        + [False],  # Recent timestamps first
+                if available_join_keys:
+
+                    def _keep_latest_in_group(group: pd.DataFrame) -> pd.DataFrame:
+                        if available_ts_col and available_ts_col in group.columns:
+                            group = group.sort_values(available_ts_col, ascending=False)
+                        return group.head(1)
+
+                    dataset = dataset.groupby(available_join_keys).map_groups(
+                        _keep_latest_in_group, batch_format="pandas"
                     )
 
-                    # Keep first occurrence (most recent) for each join key combination
-                    deduped_batch = sorted_batch.drop_duplicates(
-                        subset=join_keys,
-                        keep="first",
-                    )
-
-                    return deduped_batch
-
-            return batch
-
-        deduped_dataset = dataset.map_batches(deduplicate_batch, batch_format="pandas")
+        deduped_dataset = dataset
 
         return DAGValue(
             data=deduped_dataset,
@@ -672,11 +733,14 @@ class RayTransformationNode(DAGNode):
             elif callable(self.transformation):
                 transformation_serialized = dill.dumps(self.transformation)
 
-            @safe_batch_processor
+            # Not wrapped in safe_batch_processor: a failed UDF must fail the job.
             def apply_transformation_with_serialized_udf(
                 batch: pd.DataFrame,
             ) -> pd.DataFrame:
                 """Apply the transformation using pre-serialized UDF."""
+                if _is_empty_batch(batch):
+                    return batch
+
                 if transformation_serialized:
                     transformation_func = dill.loads(transformation_serialized)
                     transformed_batch = transformation_func(batch)
@@ -688,10 +752,36 @@ class RayTransformationNode(DAGNode):
 
                 return transformed_batch
 
+            num_gpus = getattr(self.config, "num_gpus", None) or None
+            task_options: Dict[str, Any] = dict(
+                getattr(self.config, "worker_task_options", None) or {}
+            )
+            if num_gpus:
+                task_options["num_gpus"] = num_gpus
+            batch_format = (
+                getattr(self.config, "gpu_batch_format", "pandas")
+                if num_gpus
+                else "pandas"
+            )
+            # Only the scheduling-relevant subset flows into map_batches
+            _MAP_BATCHES_RESOURCE_KEYS = {
+                "num_gpus",
+                "num_cpus",
+                "accelerator_type",
+                "resources",
+            }
+            map_kwargs: Dict[str, Any] = {
+                "batch_format": batch_format,
+                "concurrency": self.config.max_workers or 12,
+                **{
+                    k: v
+                    for k, v in task_options.items()
+                    if k in _MAP_BATCHES_RESOURCE_KEYS
+                },
+            }
             transformed_dataset = dataset.map_batches(
                 apply_transformation_with_serialized_udf,
-                batch_format="pandas",
-                concurrency=self.config.max_workers or 12,
+                **map_kwargs,
             )
 
         return DAGValue(
@@ -799,9 +889,12 @@ class RayWriteNode(DAGNode):
             feature_view=self.feature_view, repo_config=context.repo_config
         )
 
-        @safe_batch_processor
+        # Not wrapped in safe_batch_processor: a failed write must fail the job.
         def write_batch_with_serialized_artifacts(batch: pd.DataFrame) -> pd.DataFrame:
             """Write each batch using pre-serialized artifacts."""
+            if _is_empty_batch(batch):
+                return batch
+
             (
                 feature_view,
                 online_store,
@@ -830,10 +923,19 @@ class RayWriteNode(DAGNode):
 
             return batch
 
+        # Resolve write concurrency from config.
+        # write_concurrency takes precedence; falls back to max_workers, then 1.
+        if self.config is not None and self.config.write_concurrency is not None:
+            _write_concurrency = self.config.write_concurrency
+        elif self.config is not None and self.config.max_workers is not None:
+            _write_concurrency = self.config.max_workers
+        else:
+            _write_concurrency = 1
+
         written_dataset = dataset.map_batches(
             write_batch_with_serialized_artifacts,
             batch_format="pandas",
-            concurrency=self.config.max_workers if self.config else 12,
+            concurrency=_write_concurrency,
         )
         written_dataset = written_dataset.materialize()
 

@@ -1,17 +1,29 @@
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta, timezone, tzinfo
+from typing import Callable
+
 import numpy as np
 import pandas as pd
 import pyarrow
 import pytest
 
 from feast.protos.feast.types.Value_pb2 import Map, MapList
+from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
 from feast.type_map import (
     _convert_value_type_str_to_value_type,
     _python_dict_to_map_proto,
     _python_list_to_map_list_proto,
+    _python_value_to_map_key_proto,
     arrow_to_pg_type,
     feast_value_type_to_pa,
     feast_value_type_to_python_type,
+    mssql_to_feast_value_type,
+    pa_to_athena_value_type,
     pa_to_feast_value_type,
+    pa_to_mssql_type,
     pa_to_redshift_value_type,
     pg_type_to_feast_value_type,
     python_type_to_feast_value_type,
@@ -44,6 +56,125 @@ def test_null_unix_timestamp_list():
     converted = feast_value_type_to_python_type(protos[0])
 
     assert converted[0] is None
+
+
+@pytest.mark.parametrize(
+    "nanoseconds, expected_seconds, expected",
+    [
+        (
+            -500000000,
+            -1,
+            datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        (
+            1704067201000000000,
+            1704067201,
+            datetime(2024, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_unix_timestamp_list_from_nanosecond_array(
+    nanoseconds: int, expected_seconds: int, expected: datetime
+) -> None:
+    array = pyarrow.array(
+        [[nanoseconds, None]], type=pyarrow.list_(pyarrow.timestamp("ns"))
+    )
+    values = array.to_numpy(zero_copy_only=False)
+
+    [proto] = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP_LIST)
+
+    assert proto.unix_timestamp_list_val.val[0] == expected_seconds
+    assert feast_value_type_to_python_type(proto) == [expected, None]
+
+
+@pytest.fixture
+def non_utc_local_timezone(monkeypatch):
+    """Run the test with a local timezone that is not UTC."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("Changing the process timezone requires time.tzset")
+    # POSIX fixed offset (UTC-8), so no timezone database is needed.
+    monkeypatch.setenv("TZ", "UTC+8")
+    time.tzset()
+    assert datetime.now().astimezone().utcoffset() != timedelta(0)
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+class _NoOffsetTimezone(tzinfo):
+    """A tzinfo whose utcoffset() is None, so datetimes using it are naive."""
+
+    def utcoffset(self, dt):
+        return None
+
+    def dst(self, dt):
+        return None
+
+    def tzname(self, dt):
+        return None
+
+
+@pytest.mark.parametrize("naive_tzinfo", [None, _NoOffsetTimezone()])
+@pytest.mark.parametrize(
+    "value_type",
+    [
+        ValueType.UNIX_TIMESTAMP,
+        ValueType.UNIX_TIMESTAMP_LIST,
+        ValueType.UNIX_TIMESTAMP_SET,
+    ],
+)
+def test_naive_datetime_unix_timestamp_is_utc(
+    non_utc_local_timezone, value_type, naive_tzinfo
+):
+    """A naive datetime is read as UTC, not in the local timezone."""
+    naive = datetime(2024, 7, 1, 12, 0, 0, tzinfo=naive_tzinfo)
+    assert naive.utcoffset() is None
+    value = naive if value_type == ValueType.UNIX_TIMESTAMP else [naive]
+
+    proto = python_values_to_proto_values([value], value_type)[0]
+    converted = feast_value_type_to_python_type(proto)
+
+    expected = datetime(2024, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
+    if value_type == ValueType.UNIX_TIMESTAMP:
+        assert converted == expected
+    else:
+        assert list(converted) == [expected]
+
+
+_PRE_EPOCH_DATETIME = datetime(1969, 12, 31, 23, 59, 59, 500000, tzinfo=timezone.utc)
+_PRE_EPOCH_DATETIME64 = np.datetime64("1969-12-31T23:59:59.5")
+
+
+@pytest.mark.parametrize(
+    "value_type, value",
+    [
+        (ValueType.UNIX_TIMESTAMP, _PRE_EPOCH_DATETIME),
+        (ValueType.UNIX_TIMESTAMP, pd.Timestamp(_PRE_EPOCH_DATETIME)),
+        (ValueType.UNIX_TIMESTAMP, _PRE_EPOCH_DATETIME64),
+        (ValueType.UNIX_TIMESTAMP_LIST, [_PRE_EPOCH_DATETIME]),
+        (ValueType.UNIX_TIMESTAMP_LIST, [_PRE_EPOCH_DATETIME64]),
+        (ValueType.UNIX_TIMESTAMP_SET, [_PRE_EPOCH_DATETIME]),
+        (ValueType.ZONED_TIMESTAMP, _PRE_EPOCH_DATETIME),
+        (ValueType.ZONED_TIMESTAMP, pd.Timestamp(_PRE_EPOCH_DATETIME)),
+    ],
+)
+def test_pre_epoch_fractional_second_floors(value_type, value):
+    """A pre-1970 instant with a fractional second floors to the earlier second,
+    as numpy's datetime64[s] cast does, instead of rounding up to the epoch."""
+    proto = python_values_to_proto_values([value], value_type)[0]
+    converted = feast_value_type_to_python_type(proto)
+
+    expected = datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    if isinstance(value, list):
+        assert list(converted) == [expected]
+    else:
+        assert converted == expected
+
+
+def test_pre_epoch_fractional_second_map_key_floors():
+    """A pre-1970 SCALAR_MAP datetime key floors like a UNIX_TIMESTAMP value."""
+    key = _python_value_to_map_key_proto(_PRE_EPOCH_DATETIME)
+    assert key.unix_timestamp_key == -1
 
 
 @pytest.mark.parametrize(
@@ -84,6 +215,9 @@ def test_python_values_to_proto_values_bool(values):
         (np.array([None]), ValueType.BYTES_LIST, None),
         (np.array([None]), ValueType.STRING_LIST, None),
         (np.array([None]), ValueType.UNIX_TIMESTAMP_LIST, None),
+        ([np.array([], dtype=np.int32)], ValueType.INT32_LIST, []),
+        ([np.array([], dtype=np.float32)], ValueType.FLOAT_LIST, []),
+        ([np.array([], dtype=np.bool_)], ValueType.BOOL_LIST, []),
         ([b"[1,2,3]"], ValueType.INT64_LIST, [1, 2, 3]),
         ([b"[1,2,3]"], ValueType.INT32_LIST, [1, 2, 3]),
         ([b"[1.5,2.5,3.5]"], ValueType.FLOAT_LIST, [1.5, 2.5, 3.5]),
@@ -100,6 +234,34 @@ def test_python_values_to_proto_values_bytes_to_list(values, value_type, expecte
     assert converted == expected
 
 
+@pytest.mark.parametrize(
+    "value_type", [ValueType.BYTES, ValueType.PDF_BYTES, ValueType.IMAGE_BYTES]
+)
+def test_python_values_to_proto_values_binary(value_type):
+    protos = python_values_to_proto_values([b"%PDF-1.3", None], value_type)
+    assert feast_value_type_to_python_type(protos[0]) == b"%PDF-1.3"
+    assert feast_value_type_to_python_type(protos[1]) is None
+
+
+@pytest.mark.parametrize(
+    "values, value_type, expected",
+    (
+        ([b"[1,2]", None, b"[3]"], ValueType.INT64_LIST, [[1, 2], None, [3]]),
+        ([b"[1,2]", None, b"[3]"], ValueType.INT32_LIST, [[1, 2], None, [3]]),
+        ([b"[1.5]", None], ValueType.DOUBLE_LIST, [[1.5], None]),
+        ([b"[1.5]", None], ValueType.FLOAT_LIST, [[1.5], None]),
+        ([b'["a"]', None], ValueType.STRING_LIST, [["a"], None]),
+        ([b"[true,false]", None], ValueType.BOOL_LIST, [[True, False], None]),
+    ),
+)
+def test_python_values_to_proto_values_bytes_to_list_with_null(
+    values, value_type, expected
+):
+    """A JSON-encoded array column keeps its nulls, as the set path already does."""
+    protos = python_values_to_proto_values(values, value_type)
+    assert [feast_value_type_to_python_type(proto) for proto in protos] == expected
+
+
 def test_python_values_to_proto_values_bytes_to_list_not_supported():
     with pytest.raises(TypeError):
         _ = python_values_to_proto_values([b"[]"], ValueType.BYTES_LIST)
@@ -110,6 +272,26 @@ def test_python_values_to_proto_values_int_list_with_null_not_supported():
     arr = df["column"].to_numpy()
     with pytest.raises(TypeError):
         _ = python_values_to_proto_values(arr, ValueType.INT32_LIST)
+
+
+@pytest.mark.parametrize(
+    "timestamps",
+    [
+        pd.Series(pd.to_datetime(["2024-01-01"])).astype("datetime64[us]"),
+        pd.Series(pd.to_datetime(["2024-01-01"], utc=True)).astype(
+            "datetime64[ms, UTC]"
+        ),
+        pd.Series(pd.to_datetime(["2024-01-01"], utc=True)).dt.tz_convert(
+            "America/New_York"
+        ),
+    ],
+)
+def test_python_type_to_feast_value_type_timestamp_dtypes(timestamps):
+    """A datetime column is a timestamp whatever its unit or timezone."""
+    value_type = python_type_to_feast_value_type(
+        "ts", value=timestamps.iloc[0], type_name=str(timestamps.dtype)
+    )
+    assert value_type == ValueType.UNIX_TIMESTAMP
 
 
 class TestMapTypes:
@@ -520,10 +702,51 @@ class TestMapArrowTypeSupport:
         """Test that 'MAP_LIST' string converts to ValueType.MAP_LIST."""
         assert _convert_value_type_str_to_value_type("MAP_LIST") == ValueType.MAP_LIST
 
+    @pytest.mark.parametrize("value_type", list(ValueType), ids=lambda v: v.name)
+    def test_convert_value_type_str_round_trips_every_name(self, value_type):
+        """Every ValueType name converts back to that ValueType."""
+        assert _convert_value_type_str_to_value_type(value_type.name) == value_type
+
+    @pytest.mark.parametrize(
+        "arrow_type, expected",
+        [
+            (pyarrow.int8(), "smallint"),
+            (pyarrow.binary(), "bytea"),
+            (pyarrow.large_binary(), "bytea"),
+            (pyarrow.null(), "text"),
+            (pyarrow.date32(), "date"),
+            (pyarrow.date64(), "date"),
+            (pyarrow.decimal128(10, 2), "numeric"),
+        ],
+    )
+    def test_arrow_to_pg_type_uses_postgres_type_names(self, arrow_type, expected):
+        """Postgres has no tinyint, binary or null type; the entity dataframe
+        upload builds CREATE TABLE from these names."""
+        assert arrow_to_pg_type(str(arrow_type)) == expected
+
     def test_arrow_to_pg_type_map(self):
         """Test that Arrow map type converts to Postgres jsonb."""
         assert arrow_to_pg_type("map<string, string>") == "jsonb"
         assert arrow_to_pg_type("map<string, int64>") == "jsonb"
+
+    def test_pa_to_athena_value_type_unsigned_ints_widen(self):
+        """Unsigned Arrow ints must widen to a signed Athena type that can
+        hold their full range. Athena has no unsigned integer types, so
+        mapping every uintN to tinyint (signed -128..127) overflows for any
+        value above 127 in the generated CREATE TABLE DDL. Each uintN must map
+        to the next-larger signed type, matching arrow_to_pg_type's widening.
+        """
+        assert pa_to_athena_value_type(pyarrow.uint8()) == "smallint"
+        assert pa_to_athena_value_type(pyarrow.uint16()) == "int"
+        assert pa_to_athena_value_type(pyarrow.uint32()) == "bigint"
+        assert pa_to_athena_value_type(pyarrow.uint64()) == "bigint"
+
+    def test_pa_to_athena_value_type_signed_ints_unchanged(self):
+        """Signed Arrow ints keep their same-width Athena type (no regression)."""
+        assert pa_to_athena_value_type(pyarrow.int8()) == "tinyint"
+        assert pa_to_athena_value_type(pyarrow.int16()) == "smallint"
+        assert pa_to_athena_value_type(pyarrow.int32()) == "int"
+        assert pa_to_athena_value_type(pyarrow.int64()) == "bigint"
 
     def test_pg_type_to_feast_value_type_json(self):
         """Test that Postgres json/jsonb types convert to ValueType.MAP."""
@@ -534,6 +757,45 @@ class TestMapArrowTypeSupport:
         """Test that Postgres json[]/jsonb[] types convert to ValueType.MAP_LIST."""
         assert pg_type_to_feast_value_type("json[]") == ValueType.MAP_LIST
         assert pg_type_to_feast_value_type("jsonb[]") == ValueType.MAP_LIST
+
+    def test_pg_type_to_feast_value_type_real(self):
+        """Postgres real is single-precision (float4), so it maps to FLOAT, not DOUBLE."""
+        assert pg_type_to_feast_value_type("real") == ValueType.FLOAT
+        assert pg_type_to_feast_value_type("real[]") == ValueType.FLOAT_LIST
+
+    def test_mssql_to_feast_value_type_numeric_widths(self):
+        """SQL Server bigint is a 64-bit integer and float defaults to float(53),
+        an 8-byte double, so neither may be narrowed to a 32-bit float."""
+        assert mssql_to_feast_value_type("bigint") == ValueType.INT64
+        assert mssql_to_feast_value_type("float") == ValueType.DOUBLE
+        assert mssql_to_feast_value_type("real") == ValueType.FLOAT
+        assert mssql_to_feast_value_type("int") == ValueType.INT32
+
+    def test_mssql_to_feast_value_type_decimal_numeric(self):
+        """SQL Server DECIMAL/NUMERIC are exact numeric types, so schema
+        inference must map them to ValueType.DECIMAL instead of rejecting any
+        table that contains such a column."""
+        assert mssql_to_feast_value_type("decimal") == ValueType.DECIMAL
+        assert mssql_to_feast_value_type("numeric") == ValueType.DECIMAL
+
+    @pytest.mark.parametrize(
+        "sql_type", ["datetime2", "smalldatetime", "datetime", "date", "datetimeoffset"]
+    )
+    @pytest.mark.parametrize("spelling", [str.lower, str.upper, str.title])
+    def test_mssql_to_feast_value_type_temporal_types(
+        self, sql_type: str, spelling: Callable[[str], str]
+    ) -> None:
+        """Temporal feature columns must resolve during SQL Server schema inference."""
+        assert mssql_to_feast_value_type(spelling(sql_type)) == ValueType.UNIX_TIMESTAMP
+
+    def test_pa_to_mssql_type_unsigned_ints_widen(self):
+        """MSSQL integer types are signed, except tinyint (unsigned 0..255),
+        which already covers the full uint8 range. uint16/uint32 must widen to
+        the next larger signed type to avoid overflow in the generated DDL."""
+        assert pa_to_mssql_type(pyarrow.uint8()) == "tinyint"
+        assert pa_to_mssql_type(pyarrow.uint16()) == "int"
+        assert pa_to_mssql_type(pyarrow.uint32()) == "bigint"
+        assert pa_to_mssql_type(pyarrow.uint64()) == "bigint"
 
     def test_snowflake_variant_to_map(self):
         """Test that Snowflake VARIANT/OBJECT types convert to ValueType.MAP."""
@@ -604,6 +866,21 @@ class TestEnableValidationOnFeatureView:
         sig = inspect.signature(StreamFeatureView.__init__)
         assert "enable_validation" in sig.parameters
         assert sig.parameters["enable_validation"].default is False
+
+
+class TestDecimalDdlTypes:
+    """Arrow decimals must map to ``decimal(p,s)`` in warehouse DDL."""
+
+    def test_pa_to_redshift_value_type_decimal(self):
+        assert pa_to_redshift_value_type(pyarrow.decimal128(10, 2)) == "decimal(10,2)"
+        assert pa_to_redshift_value_type(pyarrow.decimal128(38, 37)) == "decimal(38,37)"
+
+    def test_pa_to_athena_value_type_decimal(self):
+        assert pa_to_athena_value_type(pyarrow.decimal128(10, 2)) == "decimal(10,2)"
+
+    def test_pa_to_mssql_type_decimal(self):
+        assert pa_to_mssql_type(pyarrow.decimal128(10, 2)) == "decimal(10,2)"
+        assert pa_to_mssql_type(pyarrow.decimal128(38, 37)) == "decimal(38,37)"
 
 
 class TestRedshiftDynamoDBMapSupport:
@@ -1209,6 +1486,22 @@ class TestSparkNativeTypeValidation:
 
         assert from_feast_to_spark_type(String) == StringType()
 
+    def test_feast_uuid_to_spark_string(self):
+        from pyspark.sql.types import StringType
+
+        from feast.infra.compute_engines.spark.nodes import from_feast_to_spark_type
+        from feast.types import Uuid
+
+        assert from_feast_to_spark_type(Uuid) == StringType()
+
+    def test_feast_time_uuid_to_spark_string(self):
+        from pyspark.sql.types import StringType
+
+        from feast.infra.compute_engines.spark.nodes import from_feast_to_spark_type
+        from feast.types import TimeUuid
+
+        assert from_feast_to_spark_type(TimeUuid) == StringType()
+
     def test_feast_int32_to_spark_integer(self):
         from pyspark.sql.types import IntegerType
 
@@ -1257,6 +1550,22 @@ class TestSparkNativeTypeValidation:
 
         assert from_feast_to_spark_type(Bytes) == BinaryType()
 
+    def test_feast_pdf_bytes_to_spark_binary(self):
+        from pyspark.sql.types import BinaryType
+
+        from feast.infra.compute_engines.spark.nodes import from_feast_to_spark_type
+        from feast.types import PdfBytes
+
+        assert from_feast_to_spark_type(PdfBytes) == BinaryType()
+
+    def test_feast_image_bytes_to_spark_binary(self):
+        from pyspark.sql.types import BinaryType
+
+        from feast.infra.compute_engines.spark.nodes import from_feast_to_spark_type
+        from feast.types import ImageBytes
+
+        assert from_feast_to_spark_type(ImageBytes) == BinaryType()
+
     def test_feast_timestamp_to_spark_timestamp(self):
         from pyspark.sql.types import TimestampType
 
@@ -1264,6 +1573,14 @@ class TestSparkNativeTypeValidation:
         from feast.types import UnixTimestamp
 
         assert from_feast_to_spark_type(UnixTimestamp) == TimestampType()
+
+    def test_feast_zoned_timestamp_to_spark_timestamp(self):
+        from pyspark.sql.types import TimestampType
+
+        from feast.infra.compute_engines.spark.nodes import from_feast_to_spark_type
+        from feast.types import ZonedTimestamp
+
+        assert from_feast_to_spark_type(ZonedTimestamp) == TimestampType()
 
     def test_feast_map_to_spark_map(self):
         from pyspark.sql.types import MapType, StringType
@@ -1415,3 +1732,1139 @@ class TestSparkNativeTypeValidation:
         assert not _spark_types_compatible(
             ArrayType(StringType()), ArrayType(IntegerType())
         )
+
+
+class TestUuidTypes:
+    """Test cases for UUID and TIME_UUID value types."""
+
+    def test_uuid_string_roundtrip(self):
+        """UUID string -> proto -> uuid.UUID object roundtrip."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([str(test_uuid)], ValueType.UUID)
+        assert protos[0].uuid_val == str(test_uuid)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, uuid.UUID)
+        assert result == test_uuid
+
+    def test_uuid_object_serialization(self):
+        """uuid.UUID object -> proto serialization (str conversion automatic)."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([test_uuid], ValueType.UUID)
+        assert protos[0].uuid_val == str(test_uuid)
+
+    def test_time_uuid_roundtrip(self):
+        """TIME_UUID string -> proto -> uuid.UUID object roundtrip."""
+        test_uuid = uuid.uuid1()
+        protos = python_values_to_proto_values([str(test_uuid)], ValueType.TIME_UUID)
+        assert protos[0].time_uuid_val == str(test_uuid)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, uuid.UUID)
+        assert result == test_uuid
+
+    def test_uuid_without_feature_type_returns_uuid(self):
+        """With dedicated uuid_val proto field, UUID is identified without feature_type hint."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([str(test_uuid)], ValueType.UUID)
+
+        # No feature_type hint needed — uuid_val field identifies the type
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, uuid.UUID)
+        assert result == test_uuid
+
+    def test_uuid_backward_compat_string_val(self):
+        """UUIDs stored as string_val (old format) still work with feature_type hint."""
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        test_uuid = uuid.uuid4()
+        # Simulate old-format proto with string_val
+        proto = ProtoValue(string_val=str(test_uuid))
+
+        # Without feature_type, returns plain string
+        result = feast_value_type_to_python_type(proto)
+        assert isinstance(result, str)
+
+        # With feature_type hint, returns uuid.UUID
+        result = feast_value_type_to_python_type(proto, ValueType.UUID)
+        assert isinstance(result, uuid.UUID)
+        assert result == test_uuid
+
+    def test_uuid_list_roundtrip(self):
+        """UUID list -> proto -> list of uuid.UUID objects roundtrip."""
+        test_uuids = [uuid.uuid4(), uuid.uuid4()]
+        test_uuid_strs = [str(u) for u in test_uuids]
+        protos = python_values_to_proto_values([test_uuid_strs], ValueType.UUID_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_uuid_object_list_roundtrip(self):
+        """uuid.UUID objects in list -> proto -> list of uuid.UUID roundtrip."""
+        test_uuids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+        protos = python_values_to_proto_values([test_uuids], ValueType.UUID_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_time_uuid_object_list_roundtrip(self):
+        """uuid.UUID objects in TIME_UUID list -> proto -> roundtrip."""
+        test_uuids = [uuid.uuid1(), uuid.uuid1()]
+        protos = python_values_to_proto_values([test_uuids], ValueType.TIME_UUID_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_uuid_list_with_none_roundtrip(self):
+        """None elements in a UUID list are read back as None."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values(
+            [[None, test_uuid, None]], ValueType.UUID_LIST
+        )
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == [None, test_uuid, None]
+
+    def test_time_uuid_list_with_none_roundtrip(self):
+        """None elements in a TIME_UUID list are read back as None."""
+        test_uuid = uuid.uuid1()
+        protos = python_values_to_proto_values(
+            [[test_uuid, None]], ValueType.TIME_UUID_LIST
+        )
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == [test_uuid, None]
+
+    def test_uuid_set_roundtrip(self):
+        """UUID set -> proto -> set of uuid.UUID objects roundtrip."""
+        test_uuids = {uuid.uuid4(), uuid.uuid4(), uuid.uuid4()}
+        protos = python_values_to_proto_values([test_uuids], ValueType.UUID_SET)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, set)
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_time_uuid_set_roundtrip(self):
+        """TIME_UUID set -> proto -> set of uuid.UUID objects roundtrip."""
+        test_uuids = {uuid.uuid1(), uuid.uuid1()}
+        protos = python_values_to_proto_values([test_uuids], ValueType.TIME_UUID_SET)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, set)
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_uuid_object_set_roundtrip(self):
+        """uuid.UUID objects in set -> proto -> set of uuid.UUID roundtrip."""
+        test_uuids = {uuid.uuid4(), uuid.uuid4()}
+        protos = python_values_to_proto_values([test_uuids], ValueType.UUID_SET)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, set)
+        assert result == test_uuids
+
+    def test_uuid_set_backward_compat_string_set_val(self):
+        """UUIDs stored as string_set_val (old format) still work with feature_type hint."""
+        from feast.protos.feast.types.Value_pb2 import StringSet
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        test_uuids = {uuid.uuid4(), uuid.uuid4()}
+        # Simulate old-format proto with string_set_val
+        proto = ProtoValue(string_set_val=StringSet(val=[str(u) for u in test_uuids]))
+
+        # Without feature_type, returns set of strings
+        result = feast_value_type_to_python_type(proto)
+        assert isinstance(result, set)
+        assert all(isinstance(r, str) for r in result)
+
+        # With feature_type hint, returns set of uuid.UUID
+        result = feast_value_type_to_python_type(proto, ValueType.UUID_SET)
+        assert isinstance(result, set)
+        assert all(isinstance(r, uuid.UUID) for r in result)
+        assert result == test_uuids
+
+    def test_pg_uuid_type_mapping(self):
+        """PostgreSQL uuid type maps to ValueType.UUID."""
+        assert pg_type_to_feast_value_type("uuid") == ValueType.UUID
+        assert pg_type_to_feast_value_type("uuid[]") == ValueType.UUID_LIST
+
+
+class TestDecimalTypes:
+    """Test cases for DECIMAL, DECIMAL_LIST, and DECIMAL_SET value types."""
+
+    def test_decimal_string_roundtrip(self):
+        """Decimal string -> proto -> decimal.Decimal object roundtrip."""
+        import decimal
+
+        val = decimal.Decimal("3.14159265358979323846")
+        protos = python_values_to_proto_values([str(val)], ValueType.DECIMAL)
+        assert protos[0].decimal_val == str(val)
+
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, decimal.Decimal)
+        assert result == val
+
+    def test_decimal_object_serialization(self):
+        """decimal.Decimal object -> proto serialization (str conversion automatic)."""
+        import decimal
+
+        val = decimal.Decimal("99.99")
+        protos = python_values_to_proto_values([val], ValueType.DECIMAL)
+        assert protos[0].decimal_val == "99.99"
+
+    def test_decimal_preserves_precision(self):
+        """High-precision decimal values survive the proto round-trip without loss."""
+        import decimal
+
+        high_prec = decimal.Decimal("1.23456789012345678901234567890")
+        protos = python_values_to_proto_values([high_prec], ValueType.DECIMAL)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == high_prec
+
+    def test_decimal_negative_value(self):
+        """Negative decimal values round-trip correctly."""
+        import decimal
+
+        val = decimal.Decimal("-9876.543210")
+        protos = python_values_to_proto_values([val], ValueType.DECIMAL)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == val
+
+    def test_decimal_zero(self):
+        """Zero decimal value round-trips correctly."""
+        import decimal
+
+        val = decimal.Decimal("0")
+        protos = python_values_to_proto_values([val], ValueType.DECIMAL)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == val
+
+    def test_decimal_list_roundtrip(self):
+        """DECIMAL_LIST string list -> proto -> list of decimal.Decimal roundtrip."""
+        import decimal
+
+        vals = [decimal.Decimal("1.1"), decimal.Decimal("2.2"), decimal.Decimal("3.3")]
+        val_strs = [str(v) for v in vals]
+        protos = python_values_to_proto_values([val_strs], ValueType.DECIMAL_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert all(isinstance(r, decimal.Decimal) for r in result)
+        assert result == vals
+
+    def test_decimal_object_list_roundtrip(self):
+        """List of decimal.Decimal objects -> proto -> list of decimal.Decimal roundtrip."""
+        import decimal
+
+        vals = [
+            decimal.Decimal("10.5"),
+            decimal.Decimal("20.75"),
+            decimal.Decimal("30.125"),
+        ]
+        protos = python_values_to_proto_values([vals], ValueType.DECIMAL_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert all(isinstance(r, decimal.Decimal) for r in result)
+        assert result == vals
+
+    def test_decimal_list_with_none_roundtrip(self):
+        """None elements in a DECIMAL_LIST are read back as None."""
+        import decimal
+
+        val = decimal.Decimal("1.5")
+        protos = python_values_to_proto_values(
+            [[None, val, None]], ValueType.DECIMAL_LIST
+        )
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == [None, val, None]
+
+    def test_decimal_set_roundtrip(self):
+        """DECIMAL_SET -> proto -> set of decimal.Decimal roundtrip."""
+        import decimal
+
+        vals = {decimal.Decimal("1.1"), decimal.Decimal("2.2"), decimal.Decimal("3.3")}
+        protos = python_values_to_proto_values([vals], ValueType.DECIMAL_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, set)
+        assert all(isinstance(r, decimal.Decimal) for r in result)
+        assert result == vals
+
+    def test_decimal_set_deduplication(self):
+        """Duplicate decimal values in a set are deduplicated."""
+        import decimal
+
+        vals = {decimal.Decimal("5.0"), decimal.Decimal("5.0"), decimal.Decimal("6.0")}
+        protos = python_values_to_proto_values([vals], ValueType.DECIMAL_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, set)
+        assert len(result) == 2
+
+    def test_decimal_type_inference(self):
+        """python_type_to_feast_value_type infers DECIMAL from decimal.Decimal values."""
+        import decimal
+
+        from feast.type_map import python_type_to_feast_value_type
+
+        assert (
+            python_type_to_feast_value_type("price", decimal.Decimal("1.5"))
+            == ValueType.DECIMAL
+        )
+
+    def test_decimal_value_type_string_conversion(self):
+        """_convert_value_type_str_to_value_type handles DECIMAL strings."""
+        from feast.type_map import _convert_value_type_str_to_value_type
+
+        assert _convert_value_type_str_to_value_type("DECIMAL") == ValueType.DECIMAL
+        assert (
+            _convert_value_type_str_to_value_type("DECIMAL_LIST")
+            == ValueType.DECIMAL_LIST
+        )
+        assert (
+            _convert_value_type_str_to_value_type("DECIMAL_SET")
+            == ValueType.DECIMAL_SET
+        )
+
+    def test_decimal_proto_field_name_mapping(self):
+        """PROTO_VALUE_TO_VALUE_TYPE_MAP and VALUE_TYPE_TO_PROTO_VALUE_MAP include DECIMAL."""
+        from feast.type_map import (
+            PROTO_VALUE_TO_VALUE_TYPE_MAP,
+            VALUE_TYPE_TO_PROTO_VALUE_MAP,
+        )
+
+        assert PROTO_VALUE_TO_VALUE_TYPE_MAP["decimal_val"] == ValueType.DECIMAL
+        assert (
+            PROTO_VALUE_TO_VALUE_TYPE_MAP["decimal_list_val"] == ValueType.DECIMAL_LIST
+        )
+        assert PROTO_VALUE_TO_VALUE_TYPE_MAP["decimal_set_val"] == ValueType.DECIMAL_SET
+        assert VALUE_TYPE_TO_PROTO_VALUE_MAP[ValueType.DECIMAL] == "decimal_val"
+        assert (
+            VALUE_TYPE_TO_PROTO_VALUE_MAP[ValueType.DECIMAL_LIST] == "decimal_list_val"
+        )
+        assert VALUE_TYPE_TO_PROTO_VALUE_MAP[ValueType.DECIMAL_SET] == "decimal_set_val"
+
+    def test_decimal_pandas_type(self):
+        """feast_value_type_to_pandas_type returns 'object' for DECIMAL."""
+        from feast.type_map import feast_value_type_to_pandas_type
+
+        assert feast_value_type_to_pandas_type(ValueType.DECIMAL) == "object"
+
+    def test_decimal_pyarrow_type(self):
+        """feast_value_type_to_pa returns pyarrow.string() for DECIMAL scalar/list/set."""
+        import pyarrow
+
+        from feast.type_map import feast_value_type_to_pa
+
+        assert feast_value_type_to_pa(ValueType.DECIMAL) == pyarrow.string()
+        assert feast_value_type_to_pa(ValueType.DECIMAL_LIST) == pyarrow.list_(
+            pyarrow.string()
+        )
+        assert feast_value_type_to_pa(ValueType.DECIMAL_SET) == pyarrow.list_(
+            pyarrow.string()
+        )
+
+    def test_decimal_snowflake_udf(self):
+        """_convert_value_name_to_snowflake_udf maps DECIMAL types to varchar UDFs."""
+        from feast.type_map import _convert_value_name_to_snowflake_udf
+
+        project = "myproject"
+        assert _convert_value_name_to_snowflake_udf("DECIMAL", project) == (
+            f"FEAST_{project.upper()}_SNOWFLAKE_VARCHAR_TO_STRING_PROTO"
+        )
+        assert _convert_value_name_to_snowflake_udf("DECIMAL_LIST", project) == (
+            f"FEAST_{project.upper()}_SNOWFLAKE_ARRAY_VARCHAR_TO_LIST_STRING_PROTO"
+        )
+        assert _convert_value_name_to_snowflake_udf("DECIMAL_SET", project) == (
+            f"FEAST_{project.upper()}_SNOWFLAKE_ARRAY_VARCHAR_TO_LIST_STRING_PROTO"
+        )
+
+
+class TestNestedCollectionTypes:
+    """Tests for nested collection type proto conversion (VALUE_LIST, VALUE_SET)."""
+
+    def test_value_list_proto_roundtrip(self):
+        """Test python_values_to_proto_values and feast_value_type_to_python_type for VALUE_LIST."""
+        values = [[[1, 2, 3], [4, 5]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        assert len(protos) == 1
+        assert protos[0].WhichOneof("val") == "list_val"
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, list)
+        assert len(result) == 2
+
+    def test_value_set_proto_roundtrip(self):
+        """Test VALUE_SET proto conversion."""
+        values = [[["a", "b"], ["c"]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_SET)
+        assert len(protos) == 1
+        assert protos[0].WhichOneof("val") == "set_val"
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, list)
+        assert len(result) == 2
+
+    def test_nested_collection_null_handling(self):
+        """Test that None values are handled correctly."""
+        values = [None]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        assert len(protos) == 1
+        assert protos[0].WhichOneof("val") is None
+
+    def test_convert_value_type_str_nested(self):
+        """Test _convert_value_type_str_to_value_type for nested types."""
+        assert (
+            _convert_value_type_str_to_value_type("VALUE_LIST") == ValueType.VALUE_LIST
+        )
+        assert _convert_value_type_str_to_value_type("VALUE_SET") == ValueType.VALUE_SET
+
+    def test_nested_collection_empty_inner_list(self):
+        """Test that empty inner collections are handled gracefully."""
+        values = [[[], [1, 2]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, list)
+        assert len(result) == 2
+        # Empty inner list should round-trip as None (empty ProtoValue)
+        assert result[0] is None
+        assert result[1] == [1, 2]
+
+    def test_nested_collection_inner_none(self):
+        """Test that None inner elements are handled."""
+        values = [[[1, 2], None, [3]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert len(result) == 3
+        assert result[0] == [1, 2]
+        assert result[1] is None
+        assert result[2] == [3]
+
+    def test_value_list_no_dedup(self):
+        """Test that VALUE_LIST does NOT deduplicate (Array semantics)."""
+        values = [[[1, 1, 2], [3, 3]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result[0] == [1, 1, 2]
+        assert result[1] == [3, 3]
+
+    def test_value_list_proto_roundtrip_values(self):
+        """Test that VALUE_LIST roundtrip preserves actual inner values."""
+        values = [[[1, 2, 3], [4, 5]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result[0] == [1, 2, 3]
+        assert result[1] == [4, 5]
+
+    def test_value_set_proto_roundtrip_values(self):
+        """Test that VALUE_SET roundtrip preserves actual inner values."""
+        values = [[["a", "b"], ["c"]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result[0] == ["a", "b"]
+        assert result[1] == ["c"]
+
+    def test_multi_value_batch_nested(self):
+        """Test multiple nested collection values in a single batch."""
+        values = [[[1, 2], [3]], [[4], [5, 6]]]
+        protos = python_values_to_proto_values(values, ValueType.VALUE_LIST)
+        assert len(protos) == 2
+        r0 = feast_value_type_to_python_type(protos[0])
+        r1 = feast_value_type_to_python_type(protos[1])
+        assert r0 == [[1, 2], [3]]
+        assert r1 == [[4], [5, 6]]
+
+    def test_feast_value_type_to_pa_nested(self):
+        """Test feast_value_type_to_pa for nested collection types."""
+        for vt in (
+            ValueType.VALUE_LIST,
+            ValueType.VALUE_SET,
+        ):
+            pa_type = feast_value_type_to_pa(vt)
+            assert pa_type == pyarrow.list_(pyarrow.list_(pyarrow.string()))
+
+    def test_pa_to_feast_value_type_nested(self):
+        """Test pa_to_feast_value_type recognizes nested list PyArrow types."""
+        assert (
+            pa_to_feast_value_type("list<item: list<item: int64>>")
+            == ValueType.VALUE_LIST
+        )
+        assert (
+            pa_to_feast_value_type("list<item: list<item: string>>")
+            == ValueType.VALUE_LIST
+        )
+        assert (
+            pa_to_feast_value_type("list<item: list<item: double>>")
+            == ValueType.VALUE_LIST
+        )
+
+
+class TestEmptyArrayAsNull:
+    """Regression tests for https://github.com/feast-dev/feast/issues/6255
+    Ensure that an empty numpy array in a scalar feature column is treated as
+    null rather than raising ``ValueError: The truth value of an empty array is
+    ambiguous``.
+    """
+
+    def test_empty_numpy_array_treated_as_null_double(self):
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        result = python_values_to_proto_values(
+            [np.array([]), 1.0, None], ValueType.DOUBLE
+        )
+        assert result[0] == ProtoValue(), (
+            "empty array should produce an empty ProtoValue"
+        )
+        assert result[1].double_val == 1.0
+        assert result[2] == ProtoValue(), (
+            "None should still produce an empty ProtoValue"
+        )
+
+    def test_empty_numpy_array_treated_as_null_int64(self):
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        result = python_values_to_proto_values(
+            [np.array([]), 42, None], ValueType.INT64
+        )
+        assert result[0] == ProtoValue(), (
+            "empty array should produce an empty ProtoValue"
+        )
+        assert result[1].int64_val == 42
+        assert result[2] == ProtoValue()
+
+    def test_empty_numpy_array_treated_as_null_bool(self):
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        result = python_values_to_proto_values(
+            [np.array([]), True, None], ValueType.BOOL
+        )
+        assert result[0] == ProtoValue(), (
+            "empty array should produce an empty ProtoValue"
+        )
+        assert result[1].bool_val is True
+        assert result[2] == ProtoValue()
+
+    def test_array_with_null_element_treated_as_null(self):
+        """A non-empty array containing any null element in a scalar column is treated as null."""
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        result = python_values_to_proto_values(
+            [np.array([np.nan, 1.0]), 3.0], ValueType.DOUBLE
+        )
+        assert result[0] == ProtoValue(), (
+            "array with null element should produce an empty ProtoValue"
+        )
+        assert result[1].double_val == 3.0
+
+    def test_non_empty_array_without_nulls_is_treated_as_null(self):
+        """A non-empty numpy array in a scalar column is always treated as null.
+
+        A scalar feature column cannot hold an ndarray value (protobuf would
+        reject it), so any array-like value – empty or not – is mapped to an
+        empty ProtoValue() rather than crashing with ValueError.
+        """
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        result = python_values_to_proto_values(
+            [np.array([1.0, 2.0]), 3.0, None], ValueType.DOUBLE
+        )
+        # array-like value in a scalar column → null, not a crash
+        assert result[0] == ProtoValue(), (
+            "non-empty array in scalar column should be null"
+        )
+        assert result[1].double_val == 3.0
+        assert result[2] == ProtoValue()
+
+    def test_empty_numpy_array_treated_as_null_unix_timestamp(self):
+        """Array-like values in a scalar UNIX_TIMESTAMP column must not crash."""
+        from datetime import datetime, timezone
+
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        ts = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        result = python_values_to_proto_values(
+            [np.array([]), ts, None], ValueType.UNIX_TIMESTAMP
+        )
+        assert result[0] == ProtoValue(), (
+            "empty array in UNIX_TIMESTAMP scalar column should produce null"
+        )
+        assert result[1].unix_timestamp_val == int(ts.timestamp())
+        assert result[2] == ProtoValue()
+
+    def test_non_empty_array_treated_as_null_unix_timestamp(self):
+        """Non-empty array in a UNIX_TIMESTAMP scalar column should produce null, not crash."""
+        from datetime import datetime, timezone
+
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        ts = datetime(2024, 6, 15, tzinfo=timezone.utc)
+        result = python_values_to_proto_values(
+            [np.array([1, 2, 3]), ts], ValueType.UNIX_TIMESTAMP
+        )
+        assert result[0] == ProtoValue(), (
+            "non-empty array in UNIX_TIMESTAMP scalar column should produce null"
+        )
+        assert result[1].unix_timestamp_val == int(ts.timestamp())
+
+
+class TestValueMapTypes:
+    """Tests for SCALAR_MAP: maps with non-string keys encoded via ScalarMap proto."""
+
+    def test_int_key_roundtrip(self):
+        """Int keys are encoded as int64_key and round-trip back as int."""
+        data = {1: "one", 2: "two", 3: "three"}
+
+        protos = python_values_to_proto_values([data], ValueType.SCALAR_MAP)
+        assert protos[0].WhichOneof("val") == "scalar_map_val"
+        result = feast_value_type_to_python_type(protos[0])
+
+        assert result == {1: "one", 2: "two", 3: "three"}
+
+    def test_long_key_roundtrip(self):
+        """Large int keys (simulating int64/Long) round-trip correctly."""
+        data = {1513185957000: {"svacct_id": 123, "amount": 99.5}}
+
+        protos = python_values_to_proto_values([data], ValueType.SCALAR_MAP)
+        result = feast_value_type_to_python_type(protos[0])
+
+        assert result[1513185957000]["svacct_id"] == 123
+        assert result[1513185957000]["amount"] == 99.5
+
+    def test_uuid_key_roundtrip(self):
+        """UUID keys are encoded as uuid_key strings and decoded back to uuid.UUID."""
+        key1 = uuid.UUID("12345678-1234-5678-1234-567812345678")
+        key2 = uuid.UUID("87654321-4321-8765-4321-876543218765")
+        data = {key1: "first", key2: "second"}
+
+        protos = python_values_to_proto_values([data], ValueType.SCALAR_MAP)
+        result = feast_value_type_to_python_type(protos[0])
+
+        assert result[key1] == "first"
+        assert result[key2] == "second"
+
+    def test_type_inference_non_string_keys_returns_scalar_map(self):
+        """python_type_to_feast_value_type infers SCALAR_MAP for non-string-keyed dicts."""
+        assert python_type_to_feast_value_type("f", {1: "a"}) == ValueType.SCALAR_MAP
+        assert (
+            python_type_to_feast_value_type("f", {uuid.uuid4(): "x"})
+            == ValueType.SCALAR_MAP
+        )
+
+    def test_type_inference_string_keys_returns_map(self):
+        """python_type_to_feast_value_type still infers MAP for string-keyed dicts."""
+        assert python_type_to_feast_value_type("f", {"k": "v"}) == ValueType.MAP
+
+    def test_type_inference_empty_dict_returns_map(self):
+        """Empty dict infers MAP (no key to inspect)."""
+        assert python_type_to_feast_value_type("f", {}) == ValueType.MAP
+
+    def test_none_value_roundtrip(self):
+        """None values in SCALAR_MAP are preserved as None."""
+        data = {10: "present", 20: None}
+
+        protos = python_values_to_proto_values([data], ValueType.SCALAR_MAP)
+        result = feast_value_type_to_python_type(protos[0])
+
+        assert result[10] == "present"
+        assert result[20] is None
+
+    def test_null_value_map(self):
+        """None SCALAR_MAP encodes to empty ProtoValue and decodes to None."""
+        protos = python_values_to_proto_values([None], ValueType.SCALAR_MAP)
+        assert protos[0] == ProtoValue()
+        assert feast_value_type_to_python_type(protos[0]) is None
+
+    def test_empty_value_map(self):
+        """Empty dict encodes and decodes as empty SCALAR_MAP."""
+        protos = python_values_to_proto_values([{}], ValueType.SCALAR_MAP)
+        # empty dict has no non-string key to trigger SCALAR_MAP via inference,
+        # but explicit type forces the path
+        result = feast_value_type_to_python_type(protos[0])
+        assert isinstance(result, dict)
+
+    def test_multiple_value_maps_in_batch(self):
+        """Batch of SCALAR_MAP values all encode correctly."""
+        batch = [{1: "a", 2: "b"}, {10: "x"}, None]
+
+        protos = python_values_to_proto_values(batch, ValueType.SCALAR_MAP)
+        assert feast_value_type_to_python_type(protos[0]) == {1: "a", 2: "b"}
+        assert feast_value_type_to_python_type(protos[1]) == {10: "x"}
+        assert feast_value_type_to_python_type(protos[2]) is None
+
+    def test_nested_map_value_in_value_map(self):
+        """SCALAR_MAP can hold nested dicts as values (encoded as MAP vals)."""
+        inner = {"name": "alice", "score": 42}
+        data = {100: inner}
+
+        protos = python_values_to_proto_values([data], ValueType.SCALAR_MAP)
+        result = feast_value_type_to_python_type(protos[0])
+
+        assert result[100]["name"] == "alice"
+        assert result[100]["score"] == 42
+
+    def test_invalid_key_type_raises(self):
+        """Passing an unsupported key type raises TypeError."""
+
+        class Unsupported:
+            pass
+
+        with pytest.raises(TypeError, match="Unsupported key type for SCALAR_MAP"):
+            python_values_to_proto_values([{Unsupported(): "v"}], ValueType.SCALAR_MAP)
+
+    def test_proto_field_name_in_map(self):
+        """scalar_map_val maps to ValueType.SCALAR_MAP in PROTO_VALUE_TO_VALUE_TYPE_MAP."""
+        from feast.type_map import PROTO_VALUE_TO_VALUE_TYPE_MAP
+
+        assert PROTO_VALUE_TO_VALUE_TYPE_MAP["scalar_map_val"] == ValueType.SCALAR_MAP
+
+
+class TestArrowArrayStringListMaterialization:
+    """Regression tests for Array(String) columns from Arrow/Athena materialization.
+
+    Arrow/Athena deserializes Array(String) feature columns as numpy.ndarray with
+    object dtype. Two bugs were triggered:
+
+    1. ValueError: "The truth value of an empty array is ambiguous"
+       — when an empty ndarray reached the scalar null-check `elif not pd.isnull(value)`.
+
+    2. TypeError: "bad argument type for built-in operation"
+       — when proto_type(val=<ndarray>) was called; protobuf rejects ndarrays.
+
+    Both are fixed by _sanitize_list_value, which converts ndarrays to plain Python
+    lists and replaces None elements with a type-appropriate zero/empty default
+    (see _LIST_NONE_DEFAULTS).
+    """
+
+    def test_sanitize_list_value_ndarray(self):
+        """ndarray is converted to a plain Python list."""
+        from feast.type_map import _sanitize_list_value
+
+        arr = np.array(["foo", "bar"], dtype=object)
+        result = _sanitize_list_value(arr, ValueType.STRING_LIST)
+        assert result == ["foo", "bar"]
+        assert isinstance(result, list)
+
+    def test_sanitize_list_value_empty_ndarray(self):
+        """Empty ndarray is converted to an empty Python list."""
+        from feast.type_map import _sanitize_list_value
+
+        arr = np.array([], dtype=object)
+        result = _sanitize_list_value(arr, ValueType.STRING_LIST)
+        assert result == []
+
+    def test_sanitize_list_value_ndarray_with_none(self):
+        """None elements inside a STRING_LIST ndarray are replaced with empty string."""
+        from feast.type_map import _sanitize_list_value
+
+        arr = np.array(["foo", None, "baz"], dtype=object)
+        result = _sanitize_list_value(arr, ValueType.STRING_LIST)
+        assert result == ["foo", "", "baz"]
+
+    def test_sanitize_list_value_plain_list(self):
+        """Plain Python lists without None pass through unchanged."""
+        from feast.type_map import _sanitize_list_value
+
+        lst = ["foo", "bar"]
+        result = _sanitize_list_value(lst, ValueType.STRING_LIST)
+        assert result == ["foo", "bar"]
+
+    def test_sanitize_list_value_plain_list_with_none(self):
+        """None elements in a STRING_LIST plain list are replaced with empty string."""
+        from feast.type_map import _sanitize_list_value
+
+        lst = ["foo", None]
+        result = _sanitize_list_value(lst, ValueType.STRING_LIST)
+        assert result == ["foo", ""]
+
+    def test_sanitize_list_value_numeric_none_replaced(self):
+        """None elements in numeric lists are replaced with a type-appropriate default."""
+        from feast.type_map import _sanitize_list_value
+
+        assert _sanitize_list_value([1, None, 2], ValueType.INT32_LIST) == [1, 0, 2]
+        assert _sanitize_list_value([1, None, 2], ValueType.INT64_LIST) == [1, 0, 2]
+        assert _sanitize_list_value([1.0, None, 2.0], ValueType.FLOAT_LIST) == [
+            1.0,
+            0.0,
+            2.0,
+        ]
+        assert _sanitize_list_value([1.0, None, 2.0], ValueType.DOUBLE_LIST) == [
+            1.0,
+            0.0,
+            2.0,
+        ]
+        assert _sanitize_list_value([True, None, False], ValueType.BOOL_LIST) == [
+            True,
+            False,
+            False,
+        ]
+
+    def test_sanitize_list_value_bytes_none_replaced(self):
+        """None elements in BYTES_LIST are replaced with b''."""
+        from feast.type_map import _sanitize_list_value
+
+        result = _sanitize_list_value([b"x", None], ValueType.BYTES_LIST)
+        assert result == [b"x", b""]
+
+    def test_sanitize_list_value_scalar_passthrough(self):
+        """Non-list, non-ndarray values are returned unchanged."""
+        from feast.type_map import _sanitize_list_value
+
+        assert _sanitize_list_value("hello", ValueType.STRING_LIST) == "hello"
+        assert _sanitize_list_value(42, ValueType.INT32_LIST) == 42
+
+    def test_string_list_from_ndarray(self):
+        """STRING_LIST column with ndarray values materializes without TypeError."""
+        values = [
+            np.array(["foo", "bar"], dtype=object),
+            np.array(["baz"], dtype=object),
+        ]
+        protos = python_values_to_proto_values(values, ValueType.STRING_LIST)
+        assert len(protos) == 2
+        assert list(protos[0].string_list_val.val) == ["foo", "bar"]
+        assert list(protos[1].string_list_val.val) == ["baz"]
+
+    def test_string_list_from_empty_ndarray(self):
+        """Empty ndarray in a STRING_LIST column must not raise ValueError."""
+        values = [
+            np.array([], dtype=object),
+            np.array(["foo"], dtype=object),
+        ]
+        protos = python_values_to_proto_values(values, ValueType.STRING_LIST)
+        assert list(protos[0].string_list_val.val) == []
+        assert list(protos[1].string_list_val.val) == ["foo"]
+
+    def test_string_list_from_ndarray_with_none_elements(self):
+        """None elements inside an ndarray must not cause TypeError in protobuf."""
+        values = [
+            np.array(["foo", None, "baz"], dtype=object),
+        ]
+        protos = python_values_to_proto_values(values, ValueType.STRING_LIST)
+        # None is replaced with empty string
+        assert list(protos[0].string_list_val.val) == ["foo", "", "baz"]
+
+    def test_string_list_null_row_produces_empty_proto(self):
+        """A None row (missing user) produces an empty ProtoValue."""
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        values = [
+            None,
+            np.array(["foo"], dtype=object),
+        ]
+        protos = python_values_to_proto_values(values, ValueType.STRING_LIST)
+        assert protos[0] == ProtoValue()
+        assert list(protos[1].string_list_val.val) == ["foo"]
+
+    def test_mixed_batch_simulating_athena_chunk(self):
+        """Simulate a real Athena chunk: mix of ndarray, empty ndarray, and None rows.
+
+        This is the exact scenario that triggered the TypeError during
+        string_list_features materialization.
+        """
+        from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
+
+        # tags / labels column from Athena
+        values = [
+            np.array(["foo", "bar"], dtype=object),  # normal entity
+            np.array([], dtype=object),  # entity with no values set
+            None,  # missing entity (NULL row)
+            np.array(["baz"], dtype=object),  # normal entity
+            np.array(["qux", None], dtype=object),  # entity with partial null
+        ]
+        protos = python_values_to_proto_values(values, ValueType.STRING_LIST)
+
+        assert list(protos[0].string_list_val.val) == ["foo", "bar"]
+        assert list(protos[1].string_list_val.val) == []
+        assert protos[2] == ProtoValue()
+        assert list(protos[3].string_list_val.val) == ["baz"]
+        assert list(protos[4].string_list_val.val) == ["qux", ""]
+
+
+class TestZonedTimestamp:
+    def test_round_trip_preserves_zone(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        dt = datetime(2026, 6, 17, 9, 0, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+        protos = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)
+        assert protos[0].WhichOneof("val") == "zoned_timestamp_val"
+        assert protos[0].zoned_timestamp_val.zone == "America/Los_Angeles"
+
+        converted = feast_value_type_to_python_type(protos[0])
+        # Same instant AND same wall-clock zone (unlike UNIX_TIMESTAMP, which is UTC).
+        assert converted == dt
+        assert str(converted.tzinfo) == "America/Los_Angeles"
+        assert converted.hour == 9
+
+    def test_distinct_zones_same_instant_are_not_collapsed(self):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        la = datetime(2026, 6, 17, 9, 0, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+        utc = datetime(2026, 6, 17, 16, 0, 0, tzinfo=timezone.utc)  # same instant
+        protos = python_values_to_proto_values([la, utc], ValueType.ZONED_TIMESTAMP)
+        # Same epoch, different zone preserved.
+        assert (
+            protos[0].zoned_timestamp_val.unix_timestamp
+            == protos[1].zoned_timestamp_val.unix_timestamp
+        )
+        assert protos[0].zoned_timestamp_val.zone == "America/Los_Angeles"
+        assert protos[1].zoned_timestamp_val.zone == "UTC"
+
+    def test_naive_datetime_treated_as_utc(self):
+        from datetime import datetime, timezone
+
+        dt = datetime(2026, 6, 17, 12, 0, 0)  # naive
+        protos = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)
+        assert protos[0].zoned_timestamp_val.zone == ""
+        converted = feast_value_type_to_python_type(protos[0])
+        assert converted == dt.replace(tzinfo=timezone.utc)
+
+    def test_null_values(self):
+        protos = python_values_to_proto_values([None], ValueType.ZONED_TIMESTAMP)
+        assert protos[0] == ProtoValue()
+        assert feast_value_type_to_python_type(protos[0]) is None
+
+    def test_value_type_round_trips_to_feast_type(self):
+        from feast.types import ZonedTimestamp, from_value_type
+
+        assert from_value_type(ValueType.ZONED_TIMESTAMP) == ZonedTimestamp
+        assert ZonedTimestamp.to_value_type() == ValueType.ZONED_TIMESTAMP
+
+    def test_fixed_offset_zone_round_trips(self):
+        from datetime import datetime, timedelta, timezone
+
+        # A fixed-offset tzinfo has no IANA key, so _zone_name stores it as an
+        # offset string. Decode must preserve the offset rather than dropping to UTC.
+        offset = timezone(timedelta(hours=-7))
+        dt = datetime(2026, 6, 17, 9, 0, 0, tzinfo=offset)
+        protos = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)
+
+        converted = feast_value_type_to_python_type(protos[0])
+        # Same instant AND same wall-clock offset preserved.
+        assert converted == dt
+        assert converted.utcoffset() == timedelta(hours=-7)
+        assert converted.hour == 9
+
+    def test_str_to_value_type_resolves_zoned_timestamp(self):
+        from feast.type_map import _convert_value_type_str_to_value_type
+
+        # Must not silently fall back to STRING.
+        assert (
+            _convert_value_type_str_to_value_type("ZONED_TIMESTAMP")
+            == ValueType.ZONED_TIMESTAMP
+        )
+
+    def test_not_supported_as_collection_base_type(self):
+        # ZonedTimestamp has no ZONED_TIMESTAMP_LIST/_SET ValueType, so it must be
+        # rejected as an Array/Set base type rather than KeyError-ing later.
+        from feast.types import Array, Set, ZonedTimestamp
+
+        with pytest.raises(ValueError):
+            Array(ZonedTimestamp)
+        with pytest.raises(ValueError):
+            Set(ZonedTimestamp)
+
+    def test_pytz_fixed_offset_round_trips(self):
+        # pyarrow hands back pytz.FixedOffset for an offset-zoned column; its str()
+        # is "pytz.FixedOffset(330)", which used to be stored and decoded as UTC.
+        pytz = pytest.importorskip("pytz")
+        dt = datetime(2026, 6, 17, 9, tzinfo=pytz.FixedOffset(330))
+        protos = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)
+        assert protos[0].zoned_timestamp_val.zone == "UTC+05:30"
+        converted = feast_value_type_to_python_type(protos[0])
+        assert converted == dt
+        assert converted.utcoffset() == timedelta(hours=5, minutes=30)
+        assert converted.hour == 9
+
+    @staticmethod
+    def _arrow_rows(event_time: pyarrow.Array) -> list:
+        # The conversion materialize and write_to_online_store run on each batch.
+        from feast import Entity, FeatureView, Field, FileSource
+        from feast.types import Int64, ZonedTimestamp
+        from feast.utils import _convert_arrow_to_proto
+
+        driver = Entity(name="driver_id", join_keys=["driver_id"])
+        feature_view = FeatureView(
+            name="driver_events",
+            entities=[driver],
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="event_time", dtype=ZonedTimestamp),
+            ],
+            source=FileSource(path="unused.parquet", timestamp_field="ts"),
+        )
+        table = pyarrow.table(
+            {
+                "driver_id": pyarrow.array(range(len(event_time)), pyarrow.int64()),
+                "event_time": event_time,
+                "ts": pyarrow.array(
+                    [datetime(2026, 6, 17, tzinfo=timezone.utc)] * len(event_time)
+                ),
+            }
+        )
+        rows = _convert_arrow_to_proto(
+            table, feature_view, {"driver_id": ValueType.INT64}
+        )
+        return [features["event_time"] for _, features, _, _ in rows]
+
+    def test_arrow_column_keeps_its_zone(self):
+        from zoneinfo import ZoneInfo
+
+        la = ZoneInfo("America/Los_Angeles")
+        nine, ten = (
+            datetime(2026, 6, 17, 9, tzinfo=la),
+            datetime(2026, 6, 17, 10, tzinfo=la),
+        )
+        values = self._arrow_rows(
+            pyarrow.array(
+                [nine, None, ten],
+                type=pyarrow.timestamp("us", tz="America/Los_Angeles"),
+            )
+        )
+        assert [v.zoned_timestamp_val.zone for v in values] == [
+            "America/Los_Angeles",
+            "",
+            "America/Los_Angeles",
+        ]
+        assert values[1] == ProtoValue()
+        decoded = [feast_value_type_to_python_type(v) for v in values]
+        assert decoded == [nine, None, ten]
+        assert decoded[0].hour == 9 and str(decoded[0].tzinfo) == "America/Los_Angeles"
+
+    def test_arrow_column_from_dataframe(self):
+        # A pandas column of datetimes in one zone, as a FileSource or
+        # write_to_online_store DataFrame carries it.
+        ist = timezone(timedelta(hours=5, minutes=30))
+        column = pd.Series([datetime(2026, 6, 17, 9, tzinfo=ist)] * 2)
+        values = self._arrow_rows(pyarrow.Array.from_pandas(column))
+        decoded = [feast_value_type_to_python_type(v) for v in values]
+        assert decoded == list(column)
+        assert decoded[0].utcoffset() == timedelta(hours=5, minutes=30)
+
+    def test_arrow_column_without_zone_is_utc(self):
+        values = self._arrow_rows(
+            pyarrow.array([datetime(2026, 6, 17, 12)], type=pyarrow.timestamp("ns"))
+        )
+        assert values[0].zoned_timestamp_val.zone == ""
+        assert feast_value_type_to_python_type(values[0]) == datetime(
+            2026, 6, 17, 12, tzinfo=timezone.utc
+        )
+
+
+def test_import_does_not_emit_numpy_deprecation_warning():
+    # A unit-less np.datetime64("NaT") uses NumPy's deprecated "generic" unit,
+    # which would make importing feast fail under -W error::DeprecationWarning.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::DeprecationWarning:feast.type_map",
+            "-c",
+            "import feast.type_map",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_null_timestamp_int_value():
+    from feast.type_map import NULL_TIMESTAMP_INT_VALUE
+
+    assert NULL_TIMESTAMP_INT_VALUE == np.iinfo(np.int64).min
+
+
+def test_pa_to_feast_value_type_fixed_size_list():
+    """A fixed-width vector decodes to the same list type as a variable-width one.
+
+    ``fixed_size_list`` is how Arrow-native stores spell an embedding column, and
+    is the type ``Field.vector_length`` validation reads a width from. Feast value
+    types carry no width, so the two spellings must agree.
+    """
+    assert pa_to_feast_value_type("fixed_size_list<item: float>[8]") == (
+        ValueType.FLOAT_LIST
+    )
+    assert pa_to_feast_value_type("fixed_size_list<item: double>[1536]") == (
+        ValueType.DOUBLE_LIST
+    )
+    assert pa_to_feast_value_type("fixed_size_list<item: int64>[4]") == (
+        ValueType.INT64_LIST
+    )
+    assert pa_to_feast_value_type("fixed_size_list<item: int32>[4]") == (
+        ValueType.INT32_LIST
+    )
+    assert pa_to_feast_value_type("fixed_size_list<item: string>[2]") == (
+        ValueType.STRING_LIST
+    )
+    assert pa_to_feast_value_type("fixed_size_list<item: bool>[2]") == (
+        ValueType.BOOL_LIST
+    )
+
+
+def test_pa_to_feast_value_type_fixed_size_list_matches_variable_width():
+    for fixed, variable in [
+        ("fixed_size_list<item: float>[8]", "list<item: float>"),
+        ("fixed_size_list<item: double>[1536]", "list<item: double>"),
+        ("fixed_size_list<item: int64>[4]", "list<item: int64>"),
+        ("fixed_size_list<item: bool>[2]", "list<item: bool>"),
+    ]:
+        assert pa_to_feast_value_type(fixed) == pa_to_feast_value_type(variable)
+
+
+def test_pa_to_feast_value_type_nested_fixed_size_list():
+    assert pa_to_feast_value_type("fixed_size_list<item: list<item: float>>[8]") == (
+        ValueType.VALUE_LIST
+    )
+
+
+def test_pa_to_feast_value_type_fixed_size_list_width_is_not_encoded():
+    """The width is carried by Field.vector_length, not by the value type."""
+    assert pa_to_feast_value_type("fixed_size_list<item: float>[8]") == (
+        pa_to_feast_value_type("fixed_size_list<item: float>[1536]")
+    )
+
+
+def test_pa_to_feast_value_type_decodes_a_real_arrow_vector_type():
+    """Guard the parser against the exact string PyArrow produces."""
+    pa_type = pyarrow.list_(pyarrow.float32(), 8)
+    assert str(pa_type) == "fixed_size_list<item: float>[8]"
+    assert pa_to_feast_value_type(str(pa_type)) == ValueType.FLOAT_LIST
+
+
+@pytest.mark.parametrize(
+    "spark_type, expected",
+    [
+        ("smallint", ValueType.INT32),
+        ("tinyint", ValueType.INT32),
+        ("array<smallint>", ValueType.INT32_LIST),
+        ("array<tinyint>", ValueType.INT32_LIST),
+    ],
+)
+def test_spark_to_feast_value_type_small_ints(spark_type, expected):
+    """SparkSource passes ``DataType.simpleString()``, which spells ShortType and
+    ByteType as ``smallint`` and ``tinyint``."""
+    assert spark_to_feast_value_type(spark_type) == expected
+
+
+@pytest.mark.parametrize(
+    "pa_type, expected",
+    [
+        (pyarrow.int8(), ValueType.INT32),
+        (pyarrow.int16(), ValueType.INT32),
+        (pyarrow.uint8(), ValueType.INT32),
+        (pyarrow.uint16(), ValueType.INT32),
+        (pyarrow.uint32(), ValueType.INT64),
+        (pyarrow.uint64(), ValueType.INT64),
+        (pyarrow.list_(pyarrow.int16()), ValueType.INT32_LIST),
+        (pyarrow.list_(pyarrow.uint32()), ValueType.INT64_LIST),
+    ],
+)
+def test_pa_to_feast_value_type_small_and_unsigned_ints(pa_type, expected):
+    """Narrow and unsigned Arrow integers, e.g. Parquet int16 columns, widen to
+    the smallest Feast integer type that holds every value."""
+    assert pa_to_feast_value_type(str(pa_type)) == expected
+
+
+@pytest.mark.parametrize(
+    "dtype", ["int8", "int16", "uint8", "uint16", "uint32", "uint64"]
+)
+def test_pandas_and_arrow_int_inference_agree(dtype):
+    """A column infers the same Feast type from its pandas dtype and its Arrow type."""
+    values = pd.Series([1, 2], dtype=dtype)
+    from_pandas = python_type_to_feast_value_type(
+        "f", value=values.iloc[0], type_name=str(values.dtype)
+    )
+    from_arrow = pa_to_feast_value_type(str(pyarrow.array(values).type))
+    assert from_pandas == from_arrow

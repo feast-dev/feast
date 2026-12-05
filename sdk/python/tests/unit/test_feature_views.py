@@ -1,9 +1,11 @@
+import copy
 from datetime import timedelta
 
 import pandas as pd
 import pytest
 from typeguard import TypeCheckError
 
+from feast.aggregation import Aggregation
 from feast.batch_feature_view import BatchFeatureView
 from feast.data_format import AvroFormat
 from feast.data_source import KafkaSource
@@ -11,6 +13,7 @@ from feast.entity import Entity
 from feast.feature_view import FeatureView
 from feast.field import Field
 from feast.infra.offline_stores.file_source import FileSource
+from feast.online_config import OnlineConfig
 from feast.protos.feast.core.FeatureView_pb2 import FeatureView as FeatureViewProto
 from feast.protos.feast.core.FeatureView_pb2 import (
     FeatureViewMeta as FeatureViewMetaProto,
@@ -99,6 +102,7 @@ def test_hash():
         ],
         source=file_source,
     )
+
     feature_view_2 = FeatureView(
         name="my-feature-view",
         entities=[],
@@ -154,6 +158,41 @@ def test_proto_conversion():
         and feature_view_proto.spec.batch_source.name == "my-file-source"
         and feature_view_proto.spec.batch_source.type == 1
     )
+
+
+def test_online_config_feature_view_round_trip() -> None:
+    file_source = FileSource(name="events-source", path="events.parquet")
+    online_config = OnlineConfig(
+        mode="sequence",
+        max_length=50,
+        max_age=timedelta(days=90),
+        write_mode="append",
+    )
+    feature_view = FeatureView(
+        name="events",
+        entities=[],
+        schema=[Field(name="value", dtype=Float32)],
+        source=file_source,
+        online_config=online_config,
+    )
+
+    proto = feature_view.to_proto()
+    assert proto.spec.HasField("online_config")
+    assert proto.spec.online_config.mode == proto.spec.online_config.SEQUENCE
+    assert proto.spec.online_config.max_length == 50
+    assert proto.spec.online_config.max_age_seconds == 90 * 24 * 60 * 60
+    assert proto.spec.online_config.write_mode == proto.spec.online_config.APPEND
+
+    round_tripped = FeatureView.from_proto(proto)
+    assert round_tripped.online_config == online_config
+    assert round_tripped == feature_view
+
+
+def test_online_config_is_absent_by_default() -> None:
+    feature_view = FeatureView(name="events")
+
+    assert not feature_view.to_proto().spec.HasField("online_config")
+    assert FeatureView.from_proto(feature_view.to_proto()).online_config is None
 
 
 # TODO(felixwang9817): Add tests for field mapping logic.
@@ -212,6 +251,100 @@ def test_update_materialization_intervals():
         second_updated_feature_view.materialization_intervals[0][1]
         == updated_feature_view.materialization_intervals[0][1]
     )
+
+
+def _fv() -> FeatureView:
+    return FeatureView(
+        name="fv",
+        entities=[Entity(name="entity_1", description="Some entity")],
+        ttl=timedelta(days=1),
+        source=FileSource(path="some path"),
+    )
+
+
+def test_add_materialization_interval_keep_all_is_default():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    # Default mode preserves the historical append-every-run behavior.
+    for i in range(5):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+        )
+    assert len(fv.materialization_intervals) == 5
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 5)
+
+
+def test_add_materialization_interval_coalesce_contiguous():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    # 48 back-to-back 5-minute windows, like incremental materialization.
+    for i in range(48):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+            "coalesce",
+        )
+
+    # Contiguous windows collapse to a single [first_start, last_end] entry.
+    assert len(fv.materialization_intervals) == 1
+    assert fv.materialization_intervals[0][0] == base
+    assert fv.materialization_intervals[0][1] == base + timedelta(minutes=5 * 48)
+    # The materialization cursor is unchanged by coalescing.
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 48)
+
+
+def test_add_materialization_interval_coalesce_keeps_gaps_and_merges_overlap():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    day = timedelta(days=1)
+
+    # Two windows with a gap between them stay separate.
+    fv.add_materialization_interval(base, base + day, "coalesce")
+    fv.add_materialization_interval(base + 3 * day, base + 4 * day, "coalesce")
+    assert len(fv.materialization_intervals) == 2
+
+    # A window overlapping the first extends it rather than adding a row.
+    fv.add_materialization_interval(
+        base + timedelta(hours=12), base + 2 * day, "coalesce"
+    )
+    assert len(fv.materialization_intervals) == 2
+    assert fv.materialization_intervals[0] == (base, base + 2 * day)
+    assert fv.most_recent_end_time == base + 4 * day
+
+
+def test_add_materialization_interval_max_count():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    for i in range(10):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+            "max_count",
+            3,
+        )
+    # Only the 3 most recent windows are kept, and the cursor is preserved.
+    assert len(fv.materialization_intervals) == 3
+    assert fv.materialization_intervals[-1][1] == base + timedelta(minutes=5 * 10)
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 10)
+
+
+def test_add_materialization_interval_max_age_days():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    day = timedelta(days=1)
+    # Windows on 10 consecutive days; keep only those within 3 days of the
+    # latest end. End times run base+1d .. base+10d, cutoff = base+10d - 3d.
+    for i in range(10):
+        fv.add_materialization_interval(
+            base + i * day, base + (i + 1) * day, "max_age_days", 3
+        )
+    ends = [interval[1] for interval in fv.materialization_intervals]
+    cutoff = base + 10 * day - 3 * day
+    assert all(end >= cutoff for end in ends)
+    assert fv.most_recent_end_time == base + 10 * day
+    # Ends base+7d, +8d, +9d, +10d satisfy the inclusive cutoff.
+    assert len(fv.materialization_intervals) == 4
 
 
 def test_create_feature_view_with_chained_views():
@@ -404,6 +537,63 @@ def test_batch_feature_view_serialization_deserialization():
     assert second_deserialized.feature_transformation is not None
 
 
+def test_batch_feature_view_copy() -> None:
+    def transform_udf(df: pd.DataFrame) -> pd.DataFrame:
+        return df
+
+    bfv = BatchFeatureView(
+        name="test_batch_feature_view",
+        entities=[Entity(name="test_entity", join_keys=["entity_id"])],
+        schema=[
+            Field(name="entity_id", dtype=String),
+            Field(name="input_feature", dtype=Int64),
+        ],
+        source=FileSource(
+            name="test-source",
+            path="test_data.parquet",
+            timestamp_field="event_timestamp",
+        ),
+        udf=transform_udf,
+        mode="pandas",
+        batch_engine={"spark.sql.shuffle.partitions": "4"},
+        aggregations=[
+            Aggregation(
+                column="input_feature", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+    )
+
+    bfv_copy = copy.copy(bfv)
+    assert isinstance(bfv_copy, BatchFeatureView)
+    assert bfv_copy == bfv
+    assert bfv_copy.mode == "pandas"
+    assert bfv_copy.udf is transform_udf
+    assert bfv_copy.feature_transformation is bfv.feature_transformation
+    assert bfv_copy.batch_engine == {"spark.sql.shuffle.partitions": "4"}
+    assert bfv_copy.aggregations == bfv.aggregations
+
+    projected = bfv[["input_feature"]]
+    assert isinstance(projected, BatchFeatureView)
+    assert projected.to_proto().spec.HasField("feature_transformation")
+
+
+def test_batch_feature_view_copy_keeps_online_config() -> None:
+    online_config = OnlineConfig(mode="sequence", max_length=50, write_mode="append")
+    bfv = BatchFeatureView(
+        name="events",
+        entities=[],
+        schema=[Field(name="value", dtype=Float32)],
+        source=FileSource(
+            name="events-source",
+            path="events.parquet",
+            timestamp_field="event_timestamp",
+        ),
+        online_config=online_config,
+    )
+
+    assert copy.copy(bfv).online_config == online_config
+
+
 def test_transformation_mode_serialization():
     """
     Test that transformation mode is properly serialized to proto and deserialized back.
@@ -542,3 +732,58 @@ def test_mode_serialization_without_transformation():
         assert deserialized.feature_transformation is not None, (
             "Expected transformation to be present"
         )
+
+
+def test_feature_view_org_field():
+    """Test that the optional `org` field is stored, serialized, and round-trips correctly."""
+    file_source = FileSource(name="my-file-source", path="test.parquet")
+
+    # org is optional — defaults to empty string
+    fv_no_org = FeatureView(
+        name="fv-no-org",
+        entities=[],
+        schema=[Field(name="feature1", dtype=Float32)],
+        source=file_source,
+    )
+    assert fv_no_org.org == ""
+
+    # org can be set explicitly
+    fv_with_org = FeatureView(
+        name="fv-with-org",
+        entities=[],
+        schema=[Field(name="feature1", dtype=Float32)],
+        source=file_source,
+        org="ads",
+    )
+    assert fv_with_org.org == "ads"
+
+    # org is serialized to proto
+    proto = fv_with_org.to_proto()
+    assert proto.spec.org == "ads"
+
+    # org survives a proto round-trip
+    roundtripped = FeatureView.from_proto(proto)
+    assert roundtripped.org == "ads"
+
+    # a view without org round-trips to empty string
+    proto_no_org = fv_no_org.to_proto()
+    assert proto_no_org.spec.org == ""
+    roundtripped_no_org = FeatureView.from_proto(proto_no_org)
+    assert roundtripped_no_org.org == ""
+
+    # equality respects org
+    fv_org_a = FeatureView(
+        name="fv-eq",
+        entities=[],
+        schema=[Field(name="feature1", dtype=Float32)],
+        source=file_source,
+        org="ads",
+    )
+    fv_org_b = FeatureView(
+        name="fv-eq",
+        entities=[],
+        schema=[Field(name="feature1", dtype=Float32)],
+        source=file_source,
+        org="search",
+    )
+    assert fv_org_a != fv_org_b

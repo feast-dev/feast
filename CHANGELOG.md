@@ -1,5 +1,682 @@
 # Changelog
 
+# [0.69.0](https://github.com/feast-dev/feast/compare/v0.68.0...v0.69.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* Accept uuid.UUID values in DataFrame online writes ([a6d2e7a](https://github.com/feast-dev/feast/commit/a6d2e7a66d4115d271c6da2f98782d59f243c616))
+* Allow scaling a FeatureStore whose online store is disabled ([#7070](https://github.com/feast-dev/feast/issues/7070)) ([ebc5692](https://github.com/feast-dev/feast/commit/ebc5692b2a4c8362c78791054e03fea88adb617a)), closes [#6865](https://github.com/feast-dev/feast/issues/6865)
+* Apply Debian security updates in the Go feature server image ([#7247](https://github.com/feast-dev/feast/issues/7247)) ([076211d](https://github.com/feast-dev/feast/commit/076211d64ad657fb7d622cc6319608b201caa4cb))
+* Apply feature view ttl as OUTSIDE_MAX_AGE status on online retrieval ([#7002](https://github.com/feast-dev/feast/issues/7002)) ([5bf4b4c](https://github.com/feast-dev/feast/commit/5bf4b4cb9cce85a81157547d451cd21c311d553b)), closes [#6821](https://github.com/feast-dev/feast/issues/6821)
+* Avoid ON TRUE and multiple USING joins in the ClickHouse point-in-time join ([087a3a2](https://github.com/feast-dev/feast/commit/087a3a2768cd0ac652a1eaba470a679254090593)), closes [#6141](https://github.com/feast-dev/feast/issues/6141)
+* Bind per-feature-view values in the Ray offline store closures ([a6421ac](https://github.com/feast-dev/feast/commit/a6421ace3ae42a81e30bcbe74efbae4a39710756))
+* Bump certifi to 2026.10.23 for emSign G3 root distrust ([d904c27](https://github.com/feast-dev/feast/commit/d904c2764284671eba6a5efff7e011d77364b6ce))
+* Clear a project's infra from the file registry when the project is deleted ([#7228](https://github.com/feast-dev/feast/issues/7228)) ([8d01106](https://github.com/feast-dev/feast/commit/8d011062ed1fd9813ed4faf791b3957290c80bd5))
+* Compare aggregations, mode and tiling in StreamFeatureView equality ([#7034](https://github.com/feast-dev/feast/issues/7034)) ([4ff05d7](https://github.com/feast-dev/feast/commit/4ff05d7e704b9106c3768c1e3a5dc622f6e7ea34))
+* Compare tags, owner and schema in OnDemandFeatureView equality ([62c2e6d](https://github.com/feast-dev/feast/commit/62c2e6dcf8a116b32dd43975a49b34215404c8f5))
+* Convert every chunk of an Arrow table to online store rows ([69ac7b0](https://github.com/feast-dev/feast/commit/69ac7b077ebb0eadee35ff7b928cda6d8303fb0f))
+* Delete saved datasets passed to apply via objects_to_delete ([108c967](https://github.com/feast-dev/feast/commit/108c96704daa72015d8f447a5d503de964c45b3f))
+* Don't let an older write overwrite a newer value in the MySQL online store ([757a201](https://github.com/feast-dev/feast/commit/757a201db8a8f7c19c2f84244268632dba309a6c))
+* Don't let an older write overwrite a newer value in the Postgres online store ([#7277](https://github.com/feast-dev/feast/issues/7277)) ([4183e98](https://github.com/feast-dev/feast/commit/4183e98b120a2dbc951fff18d6eeb1de8e06ade9)), closes [#7260](https://github.com/feast-dev/feast/issues/7260)
+* Enforce required_tags and lineage RBAC, and store BatchFeatureView UDF changes ([#7191](https://github.com/feast-dev/feast/issues/7191)) ([5773d49](https://github.com/feast-dev/feast/commit/5773d496f41f643340864570652e00db4b533075))
+* Fall back to the pod token for OIDC server configs ([fbd13b9](https://github.com/feast-dev/feast/commit/fbd13b9dc93fc8017e685ee1578bdfbb7bc775d7))
+* Filter GitBook default site space client-side when publishing docs ([07056d5](https://github.com/feast-dev/feast/commit/07056d5f25e28ddeb7528832c1f603960a68c347))
+* Fix flaky macos test runner unit tests ([10f981f](https://github.com/feast-dev/feast/commit/10f981f857e88d392f8b8093c661fb3c6f1ab4d7))
+* Fix pagination for compute and OL jobs page ([#7266](https://github.com/feast-dev/feast/issues/7266)) ([8abd14f](https://github.com/feast-dev/feast/commit/8abd14fc2cf49dd0c4835c2412dd6b773a4e9946))
+* Floor pre-1970 fractional-second timestamps when encoding to Unix seconds ([5eefef9](https://github.com/feast-dev/feast/commit/5eefef9e519dec5a1f799b2e441e32a79030b440))
+* Harden offline server permissions and gate SQL entity_df ([dd1d8dd](https://github.com/feast-dev/feast/commit/dd1d8ddc782bab205a31ccd167d3fc84a7713c47))
+* Improve projects context for servers ([f4fb537](https://github.com/feast-dev/feast/commit/f4fb5371f44267ef21c8414a54807d2e438bee29))
+* Infer a type for Snowflake NUMBER(19,0) columns ([#7132](https://github.com/feast-dev/feast/issues/7132)) ([d3d812c](https://github.com/feast-dev/feast/commit/d3d812c4c55c7fd5a1e6cd51addb572df2128ead))
+* Ingest ZonedTimestamp columns from Arrow with their zone ([f2991a1](https://github.com/feast-dev/feast/commit/f2991a1c727ddc4b275b1c49f89a935b4462807c))
+* Keep ConnectionRef tags out of DataSource tags when reading protos ([5efc16f](https://github.com/feast-dev/feast/commit/5efc16f999a80b0d884135f84aa021e6c16f91a0))
+* Keep entity rows apart in the SQL point-in-time joins ([#7124](https://github.com/feast-dev/feast/issues/7124)) ([cc17aad](https://github.com/feast-dev/feast/commit/cc17aada50a689d772b28d281ebdfa5df4caab88)), closes [#6884](https://github.com/feast-dev/feast/issues/6884)
+* Keep event timestamps in remote online store responses ([0f3b8fd](https://github.com/feast-dev/feast/commit/0f3b8fddad4a56121e080a721d01d022c83f60d6))
+* Keep features whose name ends in _y in ibis point-in-time joins ([#7166](https://github.com/feast-dev/feast/issues/7166)) ([cf013eb](https://github.com/feast-dev/feast/commit/cf013eb948d3b7aa13f502884191ec2aaa781b66))
+* Keep HybridOnlineStore routing_tag across FeatureViews ([#6769](https://github.com/feast-dev/feast/issues/6769)) ([4782ba3](https://github.com/feast-dev/feast/commit/4782ba3e169abfab21930199e314cf703ba7cb00))
+* Keep large integers exact when an Arrow column has nulls ([08381cd](https://github.com/feast-dev/feast/commit/08381cd9b5b0113fbe28ed9aa1bd8dd7a076b312))
+* Keep Map, Json and Struct values intact in DataFrame online writes ([#7251](https://github.com/feast-dev/feast/issues/7251)) ([6b7d6e3](https://github.com/feast-dev/feast/commit/6b7d6e361ff0d153662d93f86e9f97b672ed3bcc))
+* Keep null values of the latest tile in tiled aggregations ([f4492f4](https://github.com/feast-dev/feast/commit/f4492f453ccb51fa09f6f54f55f47894b90a4003))
+* Keep nulls in JSON-encoded array columns ([a4e7d12](https://github.com/feast-dev/feast/commit/a4e7d124a9d732b3bc8b39cd1e979a14d333eb8d))
+* Keep the Arrow type of an all-missing feature in OnlineResponse.to_arrow ([#7249](https://github.com/feast-dev/feast/issues/7249)) ([2775e32](https://github.com/feast-dev/feast/commit/2775e32910efb989995f3017b28fc62ef831de35))
+* Keep the dataframe index out of write_to_offline_store ([8512d82](https://github.com/feast-dev/feast/commit/8512d82d90f54a95c88a14b64f6a60ead3b47ae1))
+* Keep the new event range of an overwritten SavedDataset ([#7212](https://github.com/feast-dev/feast/issues/7212)) ([48becdd](https://github.com/feast-dev/feast/commit/48becdde898418d7bbde36129a2fb863e57f6fe0))
+* Keep the source event timestamp separate from request data in Dask retrieval ([#7177](https://github.com/feast-dev/feast/issues/7177)) ([42ed604](https://github.com/feast-dev/feast/commit/42ed60486641c4ffff59bd980e5035ace44bb965)), closes [#7071](https://github.com/feast-dev/feast/issues/7071) [#7190](https://github.com/feast-dev/feast/issues/7190)
+* Keep unmapped join keys in ibis point-in-time joins ([6a1472f](https://github.com/feast-dev/feast/commit/6a1472ffa892a2e28f97e4e59858591bbe21ca4c))
+* Map Arrow decimal columns to valid Redshift and Athena decimal types ([#7122](https://github.com/feast-dev/feast/issues/7122)) ([da5fdfd](https://github.com/feast-dev/feast/commit/da5fdfdddd61bb8132adf737d631260363924c9c))
+* Map dbt DECIMAL and NUMERIC precision like NUMBER ([#7209](https://github.com/feast-dev/feast/issues/7209)) ([a4852e2](https://github.com/feast-dev/feast/commit/a4852e2e3f5fb15a1d146047899a91ae4a622a8d)), closes [#7208](https://github.com/feast-dev/feast/issues/7208)
+* Map MSSQL decimal/numeric columns and emit valid Arrow-to-MSSQL DDL types ([f5dcd3a](https://github.com/feast-dev/feast/commit/f5dcd3ad49324b3c34a3cab4b4653a6d5f199c44)), closes [#7146](https://github.com/feast-dev/feast/issues/7146)
+* Map SQL Server datetime2 and smalldatetime to UNIX_TIMESTAMP ([#7171](https://github.com/feast-dev/feast/issues/7171)) ([483dddb](https://github.com/feast-dev/feast/commit/483dddb254b2a4695d7ce0b1d4039fd10be8e718))
+* Materialize Map features read from Arrow map columns ([439b131](https://github.com/feast-dev/feast/commit/439b131b39edc4f84988a4dbe1cfeede51a5a17c))
+* Materialize zone-aware nanosecond timestamps on DuckDB 2 ([e81e69d](https://github.com/feast-dev/feast/commit/e81e69dd3d1aa37b6be3ffcdd1472aa242bc014e))
+* Naive local default for end_date in get_historical_features ([#7041](https://github.com/feast-dev/feast/issues/7041)) ([b6a3f3c](https://github.com/feast-dev/feast/commit/b6a3f3c8b479522a41eac074c558784523bc8ffe))
+* Pass the project name, not the Project message, to the permission check of ApplyProject ([#7182](https://github.com/feast-dev/feast/issues/7182)) ([01925b0](https://github.com/feast-dev/feast/commit/01925b0e122134b351c685eaa6c60bd7c92eb5d1)), closes [#7181](https://github.com/feast-dev/feast/issues/7181)
+* Preserve units in timestamp list serialization ([1c6641b](https://github.com/feast-dev/feast/commit/1c6641b369756b0dc95855d7690cf0bae01680ed))
+* Pull all feature values for feature views with aggregations or a transformation ([6603df3](https://github.com/feast-dev/feast/commit/6603df35a5528ada614d49225b11a6c0edd17a04))
+* Raise on failed Bigtable mutate_rows statuses in BigtableOnlineStore ([#7245](https://github.com/feast-dev/feast/issues/7245)) ([103899f](https://github.com/feast-dev/feast/commit/103899f91269341428bcf6c5d7abf624a9eacdee))
+* Read Delta Lake tables through the current snapshot in the Dask offline store ([#7229](https://github.com/feast-dev/feast/issues/7229)) ([f2abc7c](https://github.com/feast-dev/feast/commit/f2abc7c926e9257d9700eaf36a13c9ebd1856067)), closes [#7221](https://github.com/feast-dev/feast/issues/7221)
+* Read DuckDB file sources without a file_format as Parquet ([a037863](https://github.com/feast-dev/feast/commit/a0378632c7d6eb057cd3a6e90c92345ae659b27f))
+* Read null Pinecone feature values back as null ([0295326](https://github.com/feast-dev/feast/commit/029532621fb5e2fef5e333c9d89c245862407aff))
+* Read SQLite online features in batches below the bound-variable limit ([903d48d](https://github.com/feast-dev/feast/commit/903d48d021ea4d81d8e413ccab0e5e3190be509b))
+* Refresh pre-computed vectors for pushes with source field mappings ([#7076](https://github.com/feast-dev/feast/issues/7076)) ([67cbcd5](https://github.com/feast-dev/feast/commit/67cbcd53bbd9287b881a523b25b9898d1e1dcfcf))
+* Release Postgres online store connections after a failed query ([#7133](https://github.com/feast-dev/feast/issues/7133)) ([d21b561](https://github.com/feast-dev/feast/commit/d21b561c8dc2f76eef8ae774df1cc89677084350))
+* Report feature freshness over the live workers only ([f887ffd](https://github.com/feast-dev/feast/commit/f887ffdcc69f59575f80209ab93b8284f17f66f4))
+* Report real materialization status for Kubernetes async runs and in the UI ([#7153](https://github.com/feast-dev/feast/issues/7153)) ([c964771](https://github.com/feast-dev/feast/commit/c964771b9f492e4475139d954ff202742e8c6bc8))
+* Require a signed token for intra-server communication ([b5326fd](https://github.com/feast-dev/feast/commit/b5326fd0811ee162a813f8ea6a09890cb62c147e)), closes [#6785](https://github.com/feast-dev/feast/issues/6785)
+* Restore feature table timestamp bounds in Snowflake point-in-time join ([#7230](https://github.com/feast-dev/feast/issues/7230)) ([162386a](https://github.com/feast-dev/feast/commit/162386a4d68e714383eac6c5f06ec53dc7c9760c)), closes [#4850](https://github.com/feast-dev/feast/issues/4850) [#4850](https://github.com/feast-dev/feast/issues/4850)
+* Return on demand features with full feature names and over Python gRPC ([#7236](https://github.com/feast-dev/feast/issues/7236)) ([4639bfb](https://github.com/feast-dev/feast/commit/4639bfb150bad148bcc51922564f5352e2a0822f))
+* Return one row per entity row when source rows tie on their timestamps ([#7270](https://github.com/feast-dev/feast/issues/7270)) ([4a35bff](https://github.com/feast-dev/feast/commit/4a35bff7384a81be0f84b37e5b083e5aaf005511))
+* Run singleton Python ODFVs once per entity row in online reads ([c3c1f4d](https://github.com/feast-dev/feast/commit/c3c1f4d79a77418b771b7bf890e11582240800ac))
+* Run singleton Python ODFVs once per row in historical retrieval ([bd717e6](https://github.com/feast-dev/feast/commit/bd717e61584a7076b12282817eac075e630cc9c2))
+* Serve cached file registry reads without waiting for a refresh ([#7237](https://github.com/feast-dev/feast/issues/7237)) ([136e3b1](https://github.com/feast-dev/feast/commit/136e3b102e8e714fb12d39b3b230b2063efbbd7c))
+* Skip empty nested filter groups in SQLite and Postgres filter translators ([e9a5d27](https://github.com/feast-dev/feast/commit/e9a5d275c5513fa7f5b0514b03152afe1ac84f53))
+* Soft-fail vector registry refresh and make /health liveness-only ([2169609](https://github.com/feast-dev/feast/commit/2169609b212e7e7c54f26e309617034f49080ef6))
+* Stop DynamoDB update_online_store overwriting the item when its read fails ([ec7b722](https://github.com/feast-dev/feast/commit/ec7b7227e5461f289af265ede0a8aa91e5628069))
+* Stop feast plan and apply raising on a changed BatchFeatureView ([ce02644](https://github.com/feast-dev/feast/commit/ce02644004bd51982a147b9c58a725a906894ab3))
+* Stop fetching the registry twice on each feature server refresh ([#7220](https://github.com/feast-dev/feast/issues/7220)) ([031a3b5](https://github.com/feast-dev/feast/commit/031a3b5ea758b985cf2448d79004eab63c7c05fc))
+* Stop Ray retrieval from using a request column as the point-in-time cutoff ([#7214](https://github.com/feast-dev/feast/issues/7214)) ([ade621a](https://github.com/feast-dev/feast/commit/ade621a3509e0751f6b6485d0b888510df2894a1)), closes [#7177](https://github.com/feast-dev/feast/issues/7177) [#7190](https://github.com/feast-dev/feast/issues/7190)
+* Stop TextChunker once a chunk reaches the end of the text ([2f7f57e](https://github.com/feast-dev/feast/commit/2f7f57ee9c2e55248b6936d510219e2d14c4ffff))
+* Store a feature view's new org when it is re-applied ([#7275](https://github.com/feast-dev/feast/issues/7275)) ([fd120ba](https://github.com/feast-dev/feast/commit/fd120ba87253cd956c35161b9a78b504a5804f63)), closes [#6301](https://github.com/feast-dev/feast/issues/6301)
+* Store a LabelView's new entities when it is re-applied ([#7271](https://github.com/feast-dev/feast/issues/7271)) ([e51cd7a](https://github.com/feast-dev/feast/commit/e51cd7a1f5c8a4e602c08345deae78be7bed55a3))
+* suggest available feature views when a lookup misses ([30507c3](https://github.com/feast-dev/feast/commit/30507c349a9687ed6bb2e440657533f5295a8cc2)), closes [#5606](https://github.com/feast-dev/feast/issues/5606)
+* Tighten the shared registry default permissions ([0785b36](https://github.com/feast-dev/feast/commit/0785b36af12cf21da3bb3800461433fc039c0901))
+* Treat an unchanged StreamFeatureView re-apply as metadata-only ([#7279](https://github.com/feast-dev/feast/issues/7279)) ([78210a5](https://github.com/feast-dev/feast/commit/78210a590657d51f389b52ba64f26699b28c60b8))
+* Trino test for parentheses only when the subquery isn’t already wrapped ([b4ab3d6](https://github.com/feast-dev/feast/commit/b4ab3d6e1a5acf93dd7bb4ab78ba447782231950))
+* Update the LabelView source when it is re-applied ([#7211](https://github.com/feast-dev/feast/issues/7211)) ([97e673a](https://github.com/feast-dev/feast/commit/97e673acaa44afae670a7ef5a36af88504c21ec2))
+* use table_format when writing to path-based SparkSource in offline_write_batch ([df4eb44](https://github.com/feast-dev/feast/commit/df4eb4428a7092e2a3f5df3c6dc46c31e75863ef))
+* Use the batch source field mapping when materializing push source views ([86cfee3](https://github.com/feast-dev/feast/commit/86cfee33883f432c586c8e0ff7e1a93772d78598))
+* Use the LabelView labeler field in majority vote resolution ([0f17a38](https://github.com/feast-dev/feast/commit/0f17a38206470a64d5091a905ebc2b32288e57ce))
+* Use TokenReview for service accounts in the Kubernetes token parser ([ff8abe0](https://github.com/feast-dev/feast/commit/ff8abe04deb3923d06ac7d83add4d8c94234cfd6))
+* Use valid ClickHouse type names for Arrow types in entity dataframe uploads ([#7195](https://github.com/feast-dev/feast/issues/7195)) ([025a02c](https://github.com/feast-dev/feast/commit/025a02c47968346922db9ffbc8a6f5aeb06f6766))
+* Use valid Postgres type names for Arrow types in entity dataframe uploads ([171d601](https://github.com/feast-dev/feast/commit/171d601c026d0143cd06cfc0107a7b2353ad263c))
+* Wraps Trino queries in parens ([5585598](https://github.com/feast-dev/feast/commit/55855989e55058ec74f94deaaed72f91ca93d2d8))
+* Write through mutations on file/blob Registry in RegistryServer ([#7254](https://github.com/feast-dev/feast/issues/7254)) ([9467e88](https://github.com/feast-dev/feast/commit/9467e882401d88c530df4a0665a0a00f6b6366d1))
+
+
+### Features
+
+* Add a schema check and mutation timeout to the Milvus online store ([#7118](https://github.com/feast-dev/feast/issues/7118)) ([f540542](https://github.com/feast-dev/feast/commit/f54054233143af469f630185131329e0a6e418b6))
+* Add BM25 field tags to the Milvus online store ([#7144](https://github.com/feast-dev/feast/issues/7144)) ([001d4a6](https://github.com/feast-dev/feast/commit/001d4a6f2b02963a23d12b6f06b25181fda48f66))
+* Add cache_mode none to disable the SQL registry cache ([4714523](https://github.com/feast-dev/feast/commit/47145236d35486f0198d12d78ce711d7414d3612)), closes [#5395](https://github.com/feast-dev/feast/issues/5395)
+* Add change-aware incremental join PoC ([#7028](https://github.com/feast-dev/feast/issues/7028)) ([eb15009](https://github.com/feast-dev/feast/commit/eb1500982ccf28c09f341c6cf7b7f4c8e9f1f0d4))
+* Add configurable retention policy for materialization intervals ([e79514d](https://github.com/feast-dev/feast/commit/e79514d69d134c793028926dd03a476566c8ffe3))
+* Add HTTP status class label to feature server request metrics ([029dc95](https://github.com/feast-dev/feast/commit/029dc95b47d8d476be9025efbb92924be4297b1b)), closes [#6641](https://github.com/feast-dev/feast/issues/6641)
+* Add metrics server certificate flags ([#7243](https://github.com/feast-dev/feast/issues/7243)) ([61dde07](https://github.com/feast-dev/feast/commit/61dde0718875613be053c532ef494958734bef6e))
+* Add online append for sequence feature views ([#7215](https://github.com/feast-dev/feast/issues/7215)) ([806ebb6](https://github.com/feast-dev/feast/commit/806ebb655075d34e4aedb57a13d99503fd07d6b2))
+* Add online sequence configuration foundation ([#6848](https://github.com/feast-dev/feast/issues/6848)) ([a291a0f](https://github.com/feast-dev/feast/commit/a291a0f12bf78bdc28409c97139e43fb347b5da4))
+* Add Python 3.13 support ([d28dd7a](https://github.com/feast-dev/feast/commit/d28dd7a7d3bda2ccf92f0748a68ff8b982e8c3e3)), closes [#7225](https://github.com/feast-dev/feast/issues/7225)
+* Add read_from and client_az options to the Redis GLIDE client ([643b746](https://github.com/feast-dev/feast/commit/643b746629eeeed77e06f9b1bce9d9a2a7804d1c)), closes [#6870](https://github.com/feast-dev/feast/issues/6870) [#7086](https://github.com/feast-dev/feast/issues/7086)
+* Add retrieve_online_documents_v2 support to Qdrant online store ([#6484](https://github.com/feast-dev/feast/issues/6484)) ([7677fab](https://github.com/feast-dev/feast/commit/7677fabf6505c586885a38ad26577dd29f37c0f8))
+* Add TLS certificate options to standalone MCP server ([2a312cc](https://github.com/feast-dev/feast/commit/2a312cc0ea99ee77229494a87d2416f50f63c7db))
+* Add TLS support for the standalone MCP server in the operator ([1d6cfb4](https://github.com/feast-dev/feast/commit/1d6cfb40f47e82872a6275b96867746ca6ef5e88)), closes [#7178](https://github.com/feast-dev/feast/issues/7178)
+* Add zoom, scroll and hover values to the monitoring charts ([#7090](https://github.com/feast-dev/feast/issues/7090)) ([82d263c](https://github.com/feast-dev/feast/commit/82d263ce3aefcc43caa89fce15097a9b3959a795))
+* Batch Bigtable online reads across feature views ([#7198](https://github.com/feast-dev/feast/issues/7198)) ([450e5ec](https://github.com/feast-dev/feast/commit/450e5ec2ad5455b6c5cccc625712cdd2b56438e0)), closes [#3259](https://github.com/feast-dev/feast/issues/3259)
+* Batch DynamoDB online reads across feature views ([915df1f](https://github.com/feast-dev/feast/commit/915df1f89863b827f5650bcd3ac4e52a93819850)), closes [#3259](https://github.com/feast-dev/feast/issues/3259)
+* Configure file paths for dbt imports ([#7016](https://github.com/feast-dev/feast/issues/7016)) ([3377efb](https://github.com/feast-dev/feast/commit/3377efb20da4cf2de8c3c4a51962e70dfe43944f))
+* **context:** Add priority_select for budget-aware section selection ([#7216](https://github.com/feast-dev/feast/issues/7216)) ([2e71a01](https://github.com/feast-dev/feast/commit/2e71a01e80c5f0a33df2054df630fafa1514d5b3))
+* **context:** Add TokenBudget and pluggable tokenizers ([3ece12f](https://github.com/feast-dev/feast/commit/3ece12f005011c7c0fed526573ad70a59f597adf))
+* Enable routing strategies in glide redis client ([#7079](https://github.com/feast-dev/feast/issues/7079)) ([bf74b10](https://github.com/feast-dev/feast/commit/bf74b10c54a812abc39b3f48fa770d20f32be604))
+* Expand MCP feature tools with search filters and online writes ([f214098](https://github.com/feast-dev/feast/commit/f214098255aac0f2b69ff35553a6514ce460cd94))
+* Improve data source page UX ([4b37fff](https://github.com/feast-dev/feast/commit/4b37fffcf6f890ab8155b26292fd9a2e64ff7d43))
+* Retrieve historical features from Trino without an entity dataframe ([6b8ee61](https://github.com/feast-dev/feast/commit/6b8ee6174ff625dc09544cb884cbe9655e108e89))
+* Store arrays and Json natively for every new collection ([4068002](https://github.com/feast-dev/feast/commit/40680022be53a4a9bd77aac6a0a32ee41d254d9a))
+* Support Redis ACL username in the Go feature server's Redis online store ([#7130](https://github.com/feast-dev/feast/issues/7130)) ([021e9af](https://github.com/feast-dev/feast/commit/021e9afd1ddd260a8ba698e5fb69062407647f22))
+* Warn when the dbt import timestamp field is not a timestamp type ([#7038](https://github.com/feast-dev/feast/issues/7038)) ([7e7208b](https://github.com/feast-dev/feast/commit/7e7208b08572f2d0c09f36d85036e3ed1d6228a2))
+
+# [0.68.0](https://github.com/feast-dev/feast/compare/v0.67.0...v0.68.0) (2026-11-10)
+
+
+### Bug Fixes
+
+* add watch verb on clusterroles and clusterrolebindings for feast-operator ([#7062](https://github.com/feast-dev/feast/issues/7062)) ([b6bdda4](https://github.com/feast-dev/feast/commit/b6bdda48fa1ce8a818315ba3b0fb989a77a7705f))
+* Apply on demand feature views in SparkRetrievalJob.to_spark_df() ([#6993](https://github.com/feast-dev/feast/issues/6993)) ([f416309](https://github.com/feast-dev/feast/commit/f4163093d2bfcbe6e62cb0fcce4ce3f977e2517e))
+* Break event timestamp ties by created timestamp in Milvus write batches ([#7084](https://github.com/feast-dev/feast/issues/7084)) ([bbaca76](https://github.com/feast-dev/feast/commit/bbaca76a3b612980202f69ede02e5f14e57818d8))
+* Break event timestamp ties by created timestamp in the Dask offline store ([#6952](https://github.com/feast-dev/feast/issues/6952)) ([eb93b08](https://github.com/feast-dev/feast/commit/eb93b08c8e1126af4a0a1254a797b727ee4efc7e))
+* Build the Go feature server image in two stages ([1e5e90c](https://github.com/feast-dev/feast/commit/1e5e90ca01b0a6b1877a6c809436f0d8d574aad6)), closes [#7060](https://github.com/feast-dev/feast/issues/7060)
+* Fall back to the serialized body when UDF source misses globals ([#6816](https://github.com/feast-dev/feast/issues/6816)) ([f61079f](https://github.com/feast-dev/feast/commit/f61079fae7d9aec5c81cebc00e93163e190075c0))
+* Install patched libbrotli1 to address DSA-6582-1 ([#7096](https://github.com/feast-dev/feast/issues/7096)) ([d458393](https://github.com/feast-dev/feast/commit/d4583933a16dbfda3cc27e9852ec95c2972f4ddf))
+* Keep description, tags and nested types of ODFV schema fields ([8ef6e75](https://github.com/feast-dev/feast/commit/8ef6e7580750476a3c9bb5361e25bb002e71b6b4))
+* Keep entity columns out of StreamFeatureView proto features ([#7033](https://github.com/feast-dev/feast/issues/7033)) ([d520584](https://github.com/feast-dev/feast/commit/d5205846c5dceeb8af5403774236d287d1a4dbf8))
+* Keep the metrics server running when a Gunicorn worker exits ([#7012](https://github.com/feast-dev/feast/issues/7012)) ([68c5d54](https://github.com/feast-dev/feast/commit/68c5d541c1ad728db6cf43ccaf815b24bea76b20)), closes [#7011](https://github.com/feast-dev/feast/issues/7011)
+* Key registry proto caches on the proto, not its id() ([#7085](https://github.com/feast-dev/feast/issues/7085)) ([147adad](https://github.com/feast-dev/feast/commit/147adad5fee373ea1aac8bd815cbbcbbc7162fc9))
+* Log ODFV materialization skips instead of printing them ([#7117](https://github.com/feast-dev/feast/issues/7117)) ([8fdcee7](https://github.com/feast-dev/feast/commit/8fdcee7e13665ae968cbe603badaf79021f07914))
+* Pin build dependencies of source builds to the CI lock ([#7104](https://github.com/feast-dev/feast/issues/7104)) ([dec2f24](https://github.com/feast-dev/feast/commit/dec2f246f579fbe62cd61c47f64bbfcdeb1a7c4a))
+* Populate spec.project in registry REST feature view responses (#… ([#7037](https://github.com/feast-dev/feast/issues/7037)) ([e304a84](https://github.com/feast-dev/feast/commit/e304a84f979b0f3b828b7c778618d7b7eaa6a2d2))
+* Preserve colliding source timestamps in Dask retrieval ([#7071](https://github.com/feast-dev/feast/issues/7071)) ([1396c88](https://github.com/feast-dev/feast/commit/1396c8884decd0d5b3998e0631c44ab4346753ec))
+* Preserve Dask historical requests without eligible features ([#7000](https://github.com/feast-dev/feast/issues/7000)) ([fff09f7](https://github.com/feast-dev/feast/commit/fff09f7691ba60b6f38e2117d269bb825f8e701f))
+* Read None elements of UUID and Decimal lists as None ([#7039](https://github.com/feast-dev/feast/issues/7039)) ([03f30fe](https://github.com/feast-dev/feast/commit/03f30feb49e2a83bb29bbaad175ed52fb25789b3))
+* Retire the support of Python3.10 ([#7101](https://github.com/feast-dev/feast/issues/7101)) ([a56766e](https://github.com/feast-dev/feast/commit/a56766ede8a8200873b2f08c12341a6d868f0391)), closes [#7104](https://github.com/feast-dev/feast/issues/7104) [#7089](https://github.com/feast-dev/feast/issues/7089) [#7106](https://github.com/feast-dev/feast/issues/7106) [#7105](https://github.com/feast-dev/feast/issues/7105)
+* Serialize UUID and TimeUuid entity keys ([#7032](https://github.com/feast-dev/feast/issues/7032)) ([0c845a1](https://github.com/feast-dev/feast/commit/0c845a109f803ecdc9983ed59474421e360315c3))
+* Stop the Ray engine from hiding materialization errors ([#7026](https://github.com/feast-dev/feast/issues/7026)) ([7903e2e](https://github.com/feast-dev/feast/commit/7903e2edc615b4dbbcdf158a8c2921da06867d1b)), closes [#7024](https://github.com/feast-dev/feast/issues/7024)
+* **ui:** stop treating the monitoring baseline as the latest window ([#7056](https://github.com/feast-dev/feast/issues/7056)) ([0f01802](https://github.com/feast-dev/feast/commit/0f01802af7ebdc87986da9d8350b255309f60d7b)), closes [#7054](https://github.com/feast-dev/feast/issues/7054)
+* Use date-only bounds for partition filters built from string timestamps ([#7116](https://github.com/feast-dev/feast/issues/7116)) ([b1f2168](https://github.com/feast-dev/feast/commit/b1f2168ec86bc38ee01af23dbf1f817a11cbaca8))
+* Validate entity column types in feast dbt import ([#7067](https://github.com/feast-dev/feast/issues/7067)) ([abca80c](https://github.com/feast-dev/feast/commit/abca80c4bb7d4e386b548aa3267d6ae2d1fffae6)), closes [#5876](https://github.com/feast-dev/feast/issues/5876)
+* Warm up the whole DynamoDB connection pool ([#6985](https://github.com/feast-dev/feast/issues/6985)) ([8ce548c](https://github.com/feast-dev/feast/commit/8ce548cba72b8c25008d13f8f5607a9df1534ca3))
+
+
+### Features
+
+* Add --gc-freeze option to feast serve ([#7089](https://github.com/feast-dev/feast/issues/7089)) ([aad0c15](https://github.com/feast-dev/feast/commit/aad0c158365d0e579900fe558966cc9d02bda1d9))
+* Add native complex types and scalar index tags to the Milvus online store ([#7120](https://github.com/feast-dev/feast/issues/7120)) ([f7068d6](https://github.com/feast-dev/feast/commit/f7068d6e2d05a1ec69ea721e08de2501096821f9))
+* Add num_partitions and partition_key_isolation to the Milvus online store ([#7083](https://github.com/feast-dev/feast/issues/7083)) ([68de84e](https://github.com/feast-dev/feast/commit/68de84e25bd378c2944d73fd226cd4147ae0925a)), closes [#6940](https://github.com/feast-dev/feast/issues/6940)
+* Add Pinecone online store integration ([#6585](https://github.com/feast-dev/feast/issues/6585)) ([7a84f2a](https://github.com/feast-dev/feast/commit/7a84f2a7948610b18a83be81c29c61a91fc56f0a))
+* Add PolarisSource and PolarisProvider for Apache Polaris ([#7006](https://github.com/feast-dev/feast/issues/7006)) ([386759c](https://github.com/feast-dev/feast/commit/386759c1787b1a16a2e1ad7783db00e709cf4b26))
+* Add row deletion to the Milvus online store ([#7082](https://github.com/feast-dev/feast/issues/7082)) ([d3e2041](https://github.com/feast-dev/feast/commit/d3e2041b9636b904033f247a78fc013abf9d5e77))
+* Add upstream FeatureView lineage support for PushSource ([#6853](https://github.com/feast-dev/feast/issues/6853)) ([c9b9d72](https://github.com/feast-dev/feast/commit/c9b9d72b5e05c3526353320c806ed97dfdeb7d7a))
+* Optional nameless pre-computed vectors with a schema fingerprint ([#7077](https://github.com/feast-dev/feast/issues/7077)) ([9420fac](https://github.com/feast-dev/feast/commit/9420face88bd2b63c69e4abba638f6df64faf2d4))
+
+
+### Performance Improvements
+
+* Scan Lance sources lazily in the DuckDB offline store ([1299e4e](https://github.com/feast-dev/feast/commit/1299e4e10af69f6189973b9852f7d6ac93895060))
+
+# [0.67.0](https://github.com/feast-dev/feast/compare/v0.66.0...v0.67.0) (2026-10-13)
+
+
+### Bug Fixes
+
+* Allow dill 0.4 so UDF serialization works on Python 3.14 ([#6858](https://github.com/feast-dev/feast/issues/6858)) ([139704f](https://github.com/feast-dev/feast/commit/139704f1cfd51e1b8decf4d7413f2c6e3845248a))
+* Allow serving features while a feature view is MATERIALIZING ([#6789](https://github.com/feast-dev/feast/issues/6789)) ([e2d7fe2](https://github.com/feast-dev/feast/commit/e2d7fe27ba89c10b419b2c652643d187c9c3b67e)), closes [#6780](https://github.com/feast-dev/feast/issues/6780)
+* Allowlist the pinned commit SHA flagged by detect-secrets ([4b81d18](https://github.com/feast-dev/feast/commit/4b81d18079fa9a7f00d3e101bf8640a75b5a5d0c))
+* Apply point-in-time filter correctly with the Polars backend ([#6992](https://github.com/feast-dev/feast/issues/6992)) ([01224d0](https://github.com/feast-dev/feast/commit/01224d0be58f822b9a045ad0b9e29230e17fdc29))
+* Authorize registry server writes before deserializing UDFs ([e0ef16e](https://github.com/feast-dev/feast/commit/e0ef16ea1ed149ecd5dc9d4d0aa0fdbfa547f861))
+* Automate versioned documentation publication ([#6763](https://github.com/feast-dev/feast/issues/6763)) ([5ad5592](https://github.com/feast-dev/feast/commit/5ad5592390febfca60c9d88edf7daccbdd156fd6)), closes [#6762](https://github.com/feast-dev/feast/issues/6762)
+* Avoid NumPy generic-unit deprecation when importing feast.type_map ([5fea698](https://github.com/feast-dev/feast/commit/5fea698dbd11fd7592df0cd8ecdddc4122a229f8))
+* Bind metrics, REST registry, ui, and lineage servers dual-stack ([#6886](https://github.com/feast-dev/feast/issues/6886)) ([8d2773c](https://github.com/feast-dev/feast/commit/8d2773c2f7732eb8a036cfa316432dc4a933e76c))
+* Bound Arrow Flight batch size in the offline server ([#6896](https://github.com/feast-dev/feast/issues/6896)) ([d169238](https://github.com/feast-dev/feast/commit/d1692382a4497087b40ac3ea798d9aa9ee595ea9))
+* Compute std and var correctly for tiled aggregations ([213a130](https://github.com/feast-dev/feast/commit/213a130c333bdf6ae47b9d8178c7d2c6aff9f396))
+* Convert PdfBytes values to protos like ImageBytes ([#6968](https://github.com/feast-dev/feast/issues/6968)) ([af20fe4](https://github.com/feast-dev/feast/commit/af20fe4f8fea773137750f3aea3bc5f22822202d))
+* Decode fixed_size_list as the matching Feast list value type ([#6944](https://github.com/feast-dev/feast/issues/6944)) ([8cfe891](https://github.com/feast-dev/feast/commit/8cfe8911a060a3a94e5db10568ab309810e3f8c9))
+* Do not log /metrics requests from the pre-fork metrics server thread ([7087f1f](https://github.com/feast-dev/feast/commit/7087f1f91495c61b8a8c9d79231049b5271111e3)), closes [#6928](https://github.com/feast-dev/feast/issues/6928)
+* Don't return from finally blocks in REST registry helpers ([d7cb4d0](https://github.com/feast-dev/feast/commit/d7cb4d09d2f981bb6ab3a2f3a5125c813ddefe2c))
+* Encode non-finite floats in feature server JSON responses ([#6930](https://github.com/feast-dev/feast/issues/6930)) ([211ecb8](https://github.com/feast-dev/feast/commit/211ecb8860e8eb9c78991516c6200d2a9c726531))
+* Feature freshness logic updated ([#6765](https://github.com/feast-dev/feast/issues/6765)) ([f0bc070](https://github.com/feast-dev/feast/commit/f0bc0700be7029166e6605e407de6d229cd1e93e))
+* Fix monitoring auth ([015cc84](https://github.com/feast-dev/feast/commit/015cc84e0c9788e2ceb75bdb62a65cd3383836da))
+* Handle non-nanosecond timestamps in tiled aggregations ([b8989cb](https://github.com/feast-dev/feast/commit/b8989cb0033b0d17248ab62ed839cf93cb5d1159))
+* Improve feature list column sizing ([#6793](https://github.com/feast-dev/feast/issues/6793)) ([2573693](https://github.com/feast-dev/feast/commit/257369395f4a10ac56a467daaafe261e57a2d1d5))
+* Include vector attributes in Field equality ([#6934](https://github.com/feast-dev/feast/issues/6934)) ([298c3f6](https://github.com/feast-dev/feast/commit/298c3f6a480b6088eba3498194d6e7b0210e8eaa))
+* Increase feast container probe timeouts to avoid false restarts ([e8dbd50](https://github.com/feast-dev/feast/commit/e8dbd509c333507bc66e9a6ad7332e5fd3a10f8a))
+* Infer the tensor type from retrieved values in to_tensor ([a03e323](https://github.com/feast-dev/feast/commit/a03e323d85504fdc2d861b67d779250dd4dc0c6f))
+* Infer timestamps for datetime columns in any unit or timezone ([810391f](https://github.com/feast-dev/feast/commit/810391f3c028a93254eee5326413b4b9f8e1c5a2))
+* Infer vector width when vector_length is undeclared ([0056565](https://github.com/feast-dev/feast/commit/005656522f8110b65a5b9d18e6ca449d7997526b)), closes [#6907](https://github.com/feast-dev/feast/issues/6907)
+* Initialize auth managers in standalone lineage server ([#6873](https://github.com/feast-dev/feast/issues/6873)) ([ecd0d38](https://github.com/feast-dev/feast/commit/ecd0d387e63a19f3d82cd98f630d46cfd8a86784))
+* Keep a zero watermark delay threshold on a Kafka source ([e2e28c7](https://github.com/feast-dev/feast/commit/e2e28c79e941be4451894f179ca7508c0a07b7d3))
+* Keep entity rows apart in the ibis point-in-time join ([a87c070](https://github.com/feast-dev/feast/commit/a87c070e774edf4233d552aa6f31143315498c47))
+* Keep the BatchFeatureView type and settings when copying it ([#6989](https://github.com/feast-dev/feast/issues/6989)) ([013fc57](https://github.com/feast-dev/feast/commit/013fc57284850b0b3ae5e2dc723b796515f68b63))
+* Keep tiling, offline and stream engine settings when copying a StreamFeatureView ([fac0f88](https://github.com/feast-dev/feast/commit/fac0f88d530e5d25df3156364c540b72aa2f9216))
+* Limit tiled max and min aggregations to the window ([2583c45](https://github.com/feast-dev/feast/commit/2583c45a05a0764cb35e04cd411753f1c8c3e126))
+* Load Milvus collections once instead of on every query ([#6882](https://github.com/feast-dev/feast/issues/6882)) ([f9e91fa](https://github.com/feast-dev/feast/commit/f9e91fa8175ba4780100ade4a2ef9ba6092ad870))
+* Make vector length validation reachable, schema-driven and vectorized ([#6909](https://github.com/feast-dev/feast/issues/6909)) ([29af8c0](https://github.com/feast-dev/feast/commit/29af8c0ab71b8684adb8e57a7fca064fc0a20c7d)), closes [#6907](https://github.com/feast-dev/feast/issues/6907)
+* Map INT32_LIST, PDF_BYTES and IMAGE_BYTES type names to their ValueType ([8c1e825](https://github.com/feast-dev/feast/commit/8c1e8250e0cb8f201e7efa52138e5b2c0536b919))
+* Map narrow and unsigned Arrow integer types to Feast value types ([#6960](https://github.com/feast-dev/feast/issues/6960)) ([ae74360](https://github.com/feast-dev/feast/commit/ae743607202672e9fee5857b036c125e3c8584c5))
+* Map Spark smallint and tinyint columns to INT32 ([9d42729](https://github.com/feast-dev/feast/commit/9d42729d471a611597760284e3feaf61e000ca0c))
+* Map SQL Server bigint to INT64 and float to DOUBLE ([6d15533](https://github.com/feast-dev/feast/commit/6d15533e9077d5bff12b5e69e9229674e8b7e06a))
+* Map Trino DECIMAL columns to pyarrow decimal128 ([155bc24](https://github.com/feast-dev/feast/commit/155bc2470eda32a2e57d3ebd25870ca68ab3f848))
+* Normalize Arrow-backed dtypes from Ray Dataset.to_pandas() for pyarrow >=25 compatibility ([#6916](https://github.com/feast-dev/feast/issues/6916)) ([374f1d7](https://github.com/feast-dev/feast/commit/374f1d7aa00b340ee04e4b0cb9b3422c94e788f9))
+* **operator:** Set grpc appProtocol on the offline Service port ([f9dcfb5](https://github.com/feast-dev/feast/commit/f9dcfb5a39ef2305845ee712579c68c7c27698e9))
+* Pin expected tensor to same device in online retrieval test ([#6777](https://github.com/feast-dev/feast/issues/6777)) ([1f2584d](https://github.com/feast-dev/feast/commit/1f2584dba9db23fd23df0a79c97802ee0c1504ed))
+* Preserve an unset aggregation time window across a proto round-trip ([2000379](https://github.com/feast-dev/feast/commit/2000379e3affb544104948db9a13f8dcf310c53d))
+* Preserve entity row order in precomputed reads ([ce37029](https://github.com/feast-dev/feast/commit/ce37029129d412aa3db8c2fb04b996946dcb00c9))
+* Pull the MinIO test image from pgsty/minio ([fe27230](https://github.com/feast-dev/feast/commit/fe27230aaa191dce549d231c0b3963d88cbba89b))
+* Pull the MinIO test image from quay ([#6838](https://github.com/feast-dev/feast/issues/6838)) ([367001b](https://github.com/feast-dev/feast/commit/367001bf5be77c236d5ad57506e5b0fc75f83941))
+* Raise Trino monitoring query errors other than a missing table ([6161766](https://github.com/feast-dev/feast/commit/61617666751e3512e71449bc76a39b983b54de39))
+* Read Kafka and Kinesis sources without a batch source from proto ([a620f5c](https://github.com/feast-dev/feast/commit/a620f5ccc48dc13e4b5004373354cfa67434059c))
+* Read naive datetimes as UTC in UnixTimestamp values ([bc703d9](https://github.com/feast-dev/feast/commit/bc703d9a0bf4f58ee172adf9340e6fe8dca8844d))
+* Record which storage class wrote a custom_storage payload ([#6988](https://github.com/feast-dev/feast/issues/6988)) ([c0545f7](https://github.com/feast-dev/feast/commit/c0545f7c0a33565110e75125e1281152ec53f775))
+* Refresh the SQL registry cache after deleting a data source ([66c55e3](https://github.com/feast-dev/feast/commit/66c55e37a2e35b351bc6ad4b6b8c598d93257941))
+* Refresh the SQL registry cache after deleting a permission ([6b212f5](https://github.com/feast-dev/feast/commit/6b212f59d7491ddab04753aed952796a4f98afb9))
+* Reject unknown resource types and actions in the REST permission API ([a5eaa36](https://github.com/feast-dev/feast/commit/a5eaa3640a89ac1120ca142fda53c32e2336d458))
+* Remove pip install command from Redis GLIDE docstring ([66ff990](https://github.com/feast-dev/feast/commit/66ff99061004f0d088a31128a812fce071b8ae00))
+* Remove runtime pip install hints from mlflow errors ([dd9f099](https://github.com/feast-dev/feast/commit/dd9f099a230c2419c12f913319f595210944a99e))
+* Remove unsupported vector_len from PostgreSQL tutorial config ([fcc9a85](https://github.com/feast-dev/feast/commit/fcc9a85fc56e3f81d106ae3fb5cbeafe6f80a018))
+* Repair Chronon operator validation and Pixi CI setup ([#6947](https://github.com/feast-dev/feast/issues/6947)) ([3710f78](https://github.com/feast-dev/feast/commit/3710f7874ab96e3d68cb1a2a0d89bb252dc1139a))
+* Report Dask monitoring read errors instead of no data ([81673d9](https://github.com/feast-dev/feast/commit/81673d95b204c3b292c104c81b9eb52f790a2d33))
+* Resolve feature view batch source name against registry ([f8883d0](https://github.com/feast-dev/feast/commit/f8883d0f2672771cdf3435201ccb464121c77569))
+* Restrict UI server CORS to trusted origins ([#6986](https://github.com/feast-dev/feast/issues/6986)) ([5e7ef3e](https://github.com/feast-dev/feast/commit/5e7ef3e76e1e75bbd82827b65d20f7b0efbec100))
+* Return feature_view_metadata from the REST feature server ([#6927](https://github.com/feast-dev/feast/issues/6927)) ([bc5aeef](https://github.com/feast-dev/feast/commit/bc5aeef7c8146dd0879a4dc8925e840247b7366f))
+* Serve aliased on demand feature views in feature services ([823b92e](https://github.com/feast-dev/feast/commit/823b92e056baab1c635e5004e3c99e79e7c1be28))
+* Snapshot tag filters in registry cache keys ([81e1546](https://github.com/feast-dev/feast/commit/81e1546ca531bd5a93bf365c74b60b822aa8feb0))
+* Stabilize materialization checks across hour boundaries ([#6948](https://github.com/feast-dev/feast/issues/6948)) ([acadb17](https://github.com/feast-dev/feast/commit/acadb17fca797e8bcb8b600e851f31bb7e2646cf))
+* Stop the Couchbase online store reporting failed writes as written ([b3f3c98](https://github.com/feast-dev/feast/commit/b3f3c9803553dc9edbe9149d647098d4868b275d))
+* Support SQL registry dump ([b60f9c7](https://github.com/feast-dev/feast/commit/b60f9c7091886881939d0b46e90135c353da89a7))
+* Treat datetimes with a None utcoffset as naive ([687bee8](https://github.com/feast-dev/feast/commit/687bee85e63822193f194324e51b2fd393a3c50c))
+* Unwrap SecretStr tokens when building Trino auth objects ([#6771](https://github.com/feast-dev/feast/issues/6771)) ([922db5c](https://github.com/feast-dev/feast/commit/922db5caac62532610d836e635104172a32e786c))
+* Use a valid ShuffleStrategy for the Ray DatasetContext ([6259f5c](https://github.com/feast-dev/feast/commit/6259f5ca737d333562eb7bdf083e7ae906e2c54a))
+* Use do_exchange for offline server reads to support HPA ([bae07fc](https://github.com/feast-dev/feast/commit/bae07fc4c68578f2a5b4299c46bf1fe3542bd672))
+* Use group_by in Polars backend aggregation ([#6965](https://github.com/feast-dev/feast/issues/6965)) ([7b9fad2](https://github.com/feast-dev/feast/commit/7b9fad2ac46e70c7b4b72c11174085efb6d0bc45))
+* Use upstream kubectl image as feast-operator CronJob default ([d6cc1dc](https://github.com/feast-dev/feast/commit/d6cc1dce86845b11b721850c8f2930cdfd1453cf))
+* Use UTC end bound and correct docs for disable_event_timestamp ([#6956](https://github.com/feast-dev/feast/issues/6956)) ([cc07c82](https://github.com/feast-dev/feast/commit/cc07c825759185ac8a4d2709e26989a766638381)), closes [#6936](https://github.com/feast-dev/feast/issues/6936)
+
+
+### Features
+
+* Add a non-JVM read path for Lance data sources ([#6943](https://github.com/feast-dev/feast/issues/6943)) ([e2a53bb](https://github.com/feast-dev/feast/commit/e2a53bb2f047add2c2b07cd5cd71ea34fd96bd79)), closes [#6925](https://github.com/feast-dev/feast/issues/6925) [#5782](https://github.com/feast-dev/feast/issues/5782) [#6909](https://github.com/feast-dev/feast/issues/6909)
+* Add a non-JVM write path for Lance data sources ([#6945](https://github.com/feast-dev/feast/issues/6945)) ([f754323](https://github.com/feast-dev/feast/commit/f754323687f7054f6f27f280a54610905828b842)), closes [#6943](https://github.com/feast-dev/feast/issues/6943) [#6909](https://github.com/feast-dev/feast/issues/6909)
+* Add Chronon online and offline store integrations ([#6188](https://github.com/feast-dev/feast/issues/6188)) ([dd059c6](https://github.com/feast-dev/feast/commit/dd059c6d7388b63fadaf8f047b11934cf5189aec))
+* Add consistency_level to the Milvus online store config ([97296c1](https://github.com/feast-dev/feast/commit/97296c19f17a05417a439d4bbc31130727a6232f))
+* Add dualStack server option to the Feast operator ([#6887](https://github.com/feast-dev/feast/issues/6887)) ([725a147](https://github.com/feast-dev/feast/commit/725a1470ea7e464a0188d21e249d89ff6fc665aa)), closes [#6977](https://github.com/feast-dev/feast/issues/6977)
+* Add Lance optional dependencies ([#6958](https://github.com/feast-dev/feast/issues/6958)) ([20bc993](https://github.com/feast-dev/feast/commit/20bc993ebac993df0eeb811344a9c1422c3e1a1b))
+* Add LanceFormat table format with version/tag pinning ([1196e22](https://github.com/feast-dev/feast/commit/1196e2233bd8c94534240b2cbb2c308209f980be)), closes [#5650](https://github.com/feast-dev/feast/issues/5650)
+* Add MLflow as a first-class offline DataSource for Feast ([#6702](https://github.com/feast-dev/feast/issues/6702)) ([3667772](https://github.com/feast-dev/feast/commit/3667772a29dead154500ac38f54678ae91c6c3a2))
+* Add optional GLIDE client for Redis online reads ([#6870](https://github.com/feast-dev/feast/issues/6870)) ([6e9a532](https://github.com/feast-dev/feast/commit/6e9a532c9938f1258263422d7e3832720eb82453))
+* Add quality monitoring features for Trino offline store ([#6779](https://github.com/feast-dev/feast/issues/6779)) ([9340545](https://github.com/feast-dev/feast/commit/9340545a3a1f8cd39cf86b04f7daf41e9118deb9))
+* Add SavedDatasetLanceStorage ([1118d3e](https://github.com/feast-dev/feast/commit/1118d3eeab8a150eecada91a27056ceb853faa1c))
+* Add standalone MCP server as a first-class component ([0efab5c](https://github.com/feast-dev/feast/commit/0efab5c5a15f07f842e234f9b264919c4a8afde3)), closes [python-keycloak#623](https://github.com/python-keycloak/issues/623)
+* Add structured audit logging for MCP feature server ([#6456](https://github.com/feast-dev/feast/issues/6456)) ([640ac70](https://github.com/feast-dev/feast/commit/640ac70601425b5f1e2fa6ef22ed637b336a1068))
+* Add Trino compute engine for batch retrieval and materialization ([#6898](https://github.com/feast-dev/feast/issues/6898)) ([11a47b4](https://github.com/feast-dev/feast/commit/11a47b42d66e82f31f3a46d73340bae797d39548))
+* Batch Postgres online reads across feature views ([#6832](https://github.com/feast-dev/feast/issues/6832)) ([514bee7](https://github.com/feast-dev/feast/commit/514bee738b7357c807f731d7f94ddae8246e3d74)), closes [#3259](https://github.com/feast-dev/feast/issues/3259)
+* **bigtable:** Make write batch size and concurrency configurable ([#6847](https://github.com/feast-dev/feast/issues/6847)) ([5388522](https://github.com/feast-dev/feast/commit/53885227189d5a3dc15372dfc1d7263d955d068e))
+* Bucket feature count labels in latency metrics ([#6811](https://github.com/feast-dev/feast/issues/6811)) ([d9ea120](https://github.com/feast-dev/feast/commit/d9ea12024d62fc0ae25a34cdd55c13aba8fc4db2))
+* Expose runtime version in Feast UI ([#6843](https://github.com/feast-dev/feast/issues/6843)) ([fa8f06b](https://github.com/feast-dev/feast/commit/fa8f06b1f41fd4518a788fcc2fd9e50791643b0d))
+* Make Milvus index and search params configurable ([ef743ff](https://github.com/feast-dev/feast/commit/ef743ff9e49af3e1dac30da69a18eee0df908334))
+* Offline write batch for IcebergSource ([5be5ed0](https://github.com/feast-dev/feast/commit/5be5ed0cbe146947ca974b65093ef1e72a624bb7))
+* OpenLineage consumer improvements - dataset versioning, column lineage, ownership ([69f294e](https://github.com/feast-dev/feast/commit/69f294ea63939c3268232d73f378843e47c68a88))
+* **operator:** Add tolerations and nodeSelector to the FeatureStore CR ([#6741](https://github.com/feast-dev/feast/issues/6741)) ([03dac6f](https://github.com/feast-dev/feast/commit/03dac6f33d197d4dce25c0dd451c66dbe4d9fc3c))
+* Serve the MCP server dual-stack on --host :: ([4fc9726](https://github.com/feast-dev/feast/commit/4fc97261f1c11211f6c1e34ba41b0cdc4e3810c1))
+* Support Milvus partition keys in the Milvus online store ([0ed3285](https://github.com/feast-dev/feast/commit/0ed3285b5c73369f97f993cb49553f27c66af33f))
+* Support token, uri and db_name in the Milvus online store ([c5efecd](https://github.com/feast-dev/feast/commit/c5efecdfa7984863dab57dc400b703375bec2cc9))
+* Version-pinning for FeatureService (online + offline) ([#6718](https://github.com/feast-dev/feast/issues/6718)) ([787845a](https://github.com/feast-dev/feast/commit/787845a823b1c1319f194294262eb4ed33f3fec2))
+
+
+### Performance Improvements
+
+* Avoid pandas copy in Spark reads ([#6878](https://github.com/feast-dev/feast/issues/6878)) ([4771156](https://github.com/feast-dev/feast/commit/4771156fc2d2fd6f6db16463f07f2654ff22d787))
+* Decouple metrics HTTP server into a dedicated child process ([#6855](https://github.com/feast-dev/feast/issues/6855)) ([0b621de](https://github.com/feast-dev/feast/commit/0b621de5a864d1d80173c559a6eb729bd6e83d47))
+* Reduce online serving hot-path overhead from metrics and audit logging ([5ee7ee3](https://github.com/feast-dev/feast/commit/5ee7ee30b4fe7a0550db3710ac08bd78216caeb1))
+
+# [0.66.0](https://github.com/feast-dev/feast/compare/v0.65.0...v0.66.0) (2026-08-21)
+
+
+### Bug Fixes
+
+* Add connection pre-warming for DynamoDB async client ([89240fa](https://github.com/feast-dev/feast/commit/89240fad90e58cda8ce20ef2b83b18931b8f0ea3)), closes [#6060](https://github.com/feast-dev/feast/issues/6060)
+* Add remote registry client extra ([#6697](https://github.com/feast-dev/feast/issues/6697)) ([b8dfcb0](https://github.com/feast-dev/feast/commit/b8dfcb0e0b0e01e77ff56cb1fbb3e38b1077da2f))
+* Address review feedback on FIPS cipher suite configuration ([4a35fba](https://github.com/feast-dev/feast/commit/4a35fbab9ba628afd58d8e230e1e6619dbecd12b))
+* Allow remote-registry first apply for new projects ([39d408d](https://github.com/feast-dev/feast/commit/39d408d6e7c91f622f1a63363f4c2e5dbc450234))
+* Avoid importing feast.feature_store at mcp_server import time ([ddb2e9a](https://github.com/feast-dev/feast/commit/ddb2e9ad54d06ed2fd4035d51de6da9729ca7293))
+* Bump pymssql to >=2.3.6 for macOS arm64 wheel support ([181eb35](https://github.com/feast-dev/feast/commit/181eb35790b9c7cc94321f35b22f89cd114e8867)), closes [#5636](https://github.com/feast-dev/feast/issues/5636) [#5193](https://github.com/feast-dev/feast/issues/5193) [#5636](https://github.com/feast-dev/feast/issues/5636)
+* Call ApplySavedDataset RPC instead of ApplyFeatureService in RemoteRegistry.apply_saved_dataset() ([934d341](https://github.com/feast-dev/feast/commit/934d34175d233d8cb83dc37095d3da228007a2d6))
+* Catch missing dbt parser dependency in dbt CLI commands ([#6534](https://github.com/feast-dev/feast/issues/6534)) ([3c2ae3c](https://github.com/feast-dev/feast/commit/3c2ae3c0bde569166ec8c6093e6b96341416ad6a))
+* Default authentication to kubernetes auth ([6a4690a](https://github.com/feast-dev/feast/commit/6a4690a1fc837e8afb537ebd60b6f93bc9e7d02e))
+* Defer feature-freshness thread to post-fork to avoid Gunicorn deadlock ([#6648](https://github.com/feast-dev/feast/issues/6648)) ([104ad10](https://github.com/feast-dev/feast/commit/104ad10403e4e7dcb27145a86b2523c1c4639612)), closes [#6647](https://github.com/feast-dev/feast/issues/6647)
+* Do not pass undeclared feature view columns to ODFV UDFs ([#6527](https://github.com/feast-dev/feast/issues/6527)) ([75b9463](https://github.com/feast-dev/feast/commit/75b94639487abad556d97f9460ad6927306f574d))
+* downgrade mcp pin to 1.29.0 and fix CI lockfiles and unit tests ([98e5bca](https://github.com/feast-dev/feast/commit/98e5bca7a6b29b2c1b81ee458323a26f3f1e70b3)), closes [#6706](https://github.com/feast-dev/feast/issues/6706)
+* Feast apply silently ignoring ttl updates to None or timedelta(0) ([#6709](https://github.com/feast-dev/feast/issues/6709)) ([97b0f25](https://github.com/feast-dev/feast/commit/97b0f25ea2afa442b9e2056eb66545f212b58a22)), closes [#6703](https://github.com/feast-dev/feast/issues/6703)
+* Fix mypy TorchTensor type alias error ([#6712](https://github.com/feast-dev/feast/issues/6712)) ([34de6fa](https://github.com/feast-dev/feast/commit/34de6fabc28b430afbe266075311530be3a6c3ee)), closes [#5563](https://github.com/feast-dev/feast/issues/5563)
+* Fixed data source creation form gaps ([5d0f7d6](https://github.com/feast-dev/feast/commit/5d0f7d61e0ded15e65d79d98dfc231b4c6e7d10b))
+* Handle parameterized and complex Trino types in type map ([326554d](https://github.com/feast-dev/feast/commit/326554d4713d35a1a1caa16c983b2f8b503ae170))
+* Isolate default user permissions ([e37adbf](https://github.com/feast-dev/feast/commit/e37adbf9ac6586c15a2715be955e1899a4f25e9b))
+* Isolate projection join key maps ([d1c709d](https://github.com/feast-dev/feast/commit/d1c709d7cfd2dc0cce984badf2794cfadc2beaa3))
+* Map Postgres real to FLOAT instead of DOUBLE ([62db435](https://github.com/feast-dev/feast/commit/62db4354abdfcf82053b83aeb905ac5c243de634))
+* Merge shared ODFV source projections in feature resolution ([d269946](https://github.com/feast-dev/feast/commit/d269946513cdf284c7369aefabd6f8f47ebcd240)), closes [#6621](https://github.com/feast-dev/feast/issues/6621)
+* More exhaustive athena types ([a9aaefc](https://github.com/feast-dev/feast/commit/a9aaefc2c8a23e868fa64f30470f386d294d7a2c))
+* Normalize SQL registry read_path to the psycopg3 driver like path ([#6644](https://github.com/feast-dev/feast/issues/6644)) ([996c6ea](https://github.com/feast-dev/feast/commit/996c6ea7ddf65db7da986fc525d7516312d87a20)), closes [#6643](https://github.com/feast-dev/feast/issues/6643)
+* **operator:** add spec.services.onlineStore.disabled to opt out of the online store ([d81d4e3](https://github.com/feast-dev/feast/commit/d81d4e3cc586baa4791c04cd010e6610bbda32cd)), closes [#6586](https://github.com/feast-dev/feast/issues/6586)
+* Preinstall DuckDB delta extension for tests ([fd4d49d](https://github.com/feast-dev/feast/commit/fd4d49d2d0bceedb188d226fe88c15ba59d71d0d)), closes [#6743](https://github.com/feast-dev/feast/issues/6743)
+* Preserve event-time ordering within Redis online_write_batch ([40fb788](https://github.com/feast-dev/feast/commit/40fb788640db8c9bafa623ebebac89f2e3688325)), closes [#5163](https://github.com/feast-dev/feast/issues/5163)
+* Prevent mutation of cached feature resolution results ([ea17419](https://github.com/feast-dev/feast/commit/ea174192727b4f390652f36194c531486e5bf4ac))
+* Remote feastRef FeatureStore fails first apply for a new feastProject ([9affee5](https://github.com/feast-dev/feast/commit/9affee53559ae2f2c1aae4b29da41576079cf841))
+* Remove inert subjectaccessreviews and reorganize RBAC rules ([f771ea4](https://github.com/feast-dev/feast/commit/f771ea47d9985ebe2e620bfd2048fa790d23d87f))
+* Report single-feature-view spark_application materialization success ([a9219d9](https://github.com/feast-dev/feast/commit/a9219d9672848b6d62c6a44d1001e4487656fe9f)), closes [#6673](https://github.com/feast-dev/feast/issues/6673)
+* Reset the global security manager after the permissions fixture ([7667215](https://github.com/feast-dev/feast/commit/7667215c134e0a066f41a56fcd1c2ead33c81e61))
+* Resolve kserve with pip --dry-run instead of installing it ([01da132](https://github.com/feast-dev/feast/commit/01da132e609ed517983f060a89a5e24bde0f1270)), closes [#6732](https://github.com/feast-dev/feast/issues/6732)
+* Resolve write_to_offline_store feature view with a single registry lookup ([a42dc85](https://github.com/feast-dev/feast/commit/a42dc85b00c4316c53a14cc04477283beb0bdbd0)), closes [#4235](https://github.com/feast-dev/feast/issues/4235)
+* Return False from __eq__ on cross-type comparison ([#6637](https://github.com/feast-dev/feast/issues/6637)) ([0f149a9](https://github.com/feast-dev/feast/commit/0f149a99bc30f4b792b34b46089547feee3a72a0)), closes [#6636](https://github.com/feast-dev/feast/issues/6636)
+* Reuse IdP-issued client tokens until near expiry ([602d752](https://github.com/feast-dev/feast/commit/602d75237bdba333798848b0a91abd446b9c07d2))
+* Reuse the OIDC JWKS client across requests ([#6683](https://github.com/feast-dev/feast/issues/6683)) ([a1e6fc2](https://github.com/feast-dev/feast/commit/a1e6fc2d4f4a14d5a26467c9f88a9d5a90446e35))
+* Separate CronJob and feature-server ServiceAccounts ([398f643](https://github.com/feast-dev/feast/commit/398f6435ab68c89205433ba9fcc27b2b2b8d255b))
+* Serialize UnixTimestamp proto values as raw int64 in remote online store transport ([1e7134f](https://github.com/feast-dev/feast/commit/1e7134f71e0421549de9635e91f375f517c23545))
+* Set FIPS cipher suites before pyarrow.flight import to prevent crash on IBM Power ([979b82a](https://github.com/feast-dev/feast/commit/979b82a18981493f54760bfcfa6303a339af8730))
+* Support Entra ID (Azure AD) token claims in OIDC auth ([#6631](https://github.com/feast-dev/feast/issues/6631)) ([f843c63](https://github.com/feast-dev/feast/commit/f843c632976b018ca9f81c925385e7be5fdbb41d))
+* UDF/ODFV source rehydrate (+ Postgres / online cache) ([#6655](https://github.com/feast-dev/feast/issues/6655)) ([5fd7af7](https://github.com/feast-dev/feast/commit/5fd7af7d2b09abbafd06e7a2fbc616616a1060e3))
+* Updated projects-list.json in order to display newly added projects ([#6657](https://github.com/feast-dev/feast/issues/6657)) ([3a6a103](https://github.com/feast-dev/feast/commit/3a6a1031ac501c715b6d7aaf6d6aa3cee25c5367))
+* Use correct image name in multi-arch imagetools push step ([faf85e0](https://github.com/feast-dev/feast/commit/faf85e06fc84552c4aa9543c4c95f1f31783edae))
+* Use join keys instead of entity names in ODFV materialization ([#6645](https://github.com/feast-dev/feast/issues/6645)) ([abffebc](https://github.com/feast-dev/feast/commit/abffebc37da3449b6dc571fc47dfa1c67ed16f3e)), closes [#5965](https://github.com/feast-dev/feast/issues/5965)
+* use matching proto class per feature view list in SqliteOnlineStore.plan() ([adb8c1c](https://github.com/feast-dev/feast/commit/adb8c1c960ec37fe1b90bb114a13902adf2f9c44)), closes [#6658](https://github.com/feast-dev/feast/issues/6658)
+* Widen Athena integer type mapping for unsigned ints ([3425783](https://github.com/feast-dev/feast/commit/3425783f75da36fdf6b88c30477022db9e5bcc3a))
+
+
+### Features
+
+* Add ConnectionRef to DataSource for pluggable external credential resolution ([28bde01](https://github.com/feast-dev/feast/commit/28bde0128287cf93a8308e4123850f314264a1d9))
+* Add Feature Service Create in UI ([0399380](https://github.com/feast-dev/feast/commit/039938089505ffa62cb282cd1fe70b109e29ae53))
+* Add hybrid to ValidOfflineStoreDBStorePersistenceTypes for HybridOfflineStore support ([#6707](https://github.com/feast-dev/feast/issues/6707)) ([310ab51](https://github.com/feast-dev/feast/commit/310ab51fd8859d63c8c3dea8fa5f9f8230e5f7a1)), closes [#6701](https://github.com/feast-dev/feast/issues/6701)
+* Add MLflow integration support to Feast operator ([#6611](https://github.com/feast-dev/feast/issues/6611)) ([52999f1](https://github.com/feast-dev/feast/commit/52999f1894bc16ba0dfbdc79ba63a49b8ba1e759))
+* Add opt-in filter_by_created_timestamp cutoff to get_historical_features ([#6617](https://github.com/feast-dev/feast/issues/6617)) ([79b33ce](https://github.com/feast-dev/feast/commit/79b33ce4329ef29322dddde18a0877d75e1039c8)), closes [#6615](https://github.com/feast-dev/feast/issues/6615)
+* Add optional OIDC token audience and issuer verification ([#6670](https://github.com/feast-dev/feast/issues/6670)) ([ef307c6](https://github.com/feast-dev/feast/commit/ef307c6fb6f400c1869b839dc04826724a6075b0))
+* Add packaged feature repository support to Feast Operator ([8112b1e](https://github.com/feast-dev/feast/commit/8112b1e2c5517f39adf9dcf716aebb7f4c97a140)), closes [#6598](https://github.com/feast-dev/feast/issues/6598)
+* add plan() support to DynamoDBOnlineStore ([51ce982](https://github.com/feast-dev/feast/commit/51ce982ae6a662e4c492a361fbfc8dc01fffb41b)), closes [#6658](https://github.com/feast-dev/feast/issues/6658) [#6659](https://github.com/feast-dev/feast/issues/6659)
+* Added optional namespace/colleciton to datasets ([165fcf2](https://github.com/feast-dev/feast/commit/165fcf2c72a3c287cf0addd2e4bd42f2063fed0d))
+* Added SQL registry schema_mode and registry create command ([#6704](https://github.com/feast-dev/feast/issues/6704)) ([037c4cd](https://github.com/feast-dev/feast/commit/037c4cd1cea75167d32a2a025f28e65085d97da0))
+* Allow users to have protected project on shared registry ([f9923bc](https://github.com/feast-dev/feast/commit/f9923bc9e5844d68dd99a740e007db7a0280f1ef))
+* Apply Intermediate TLS defaults on API fallback and handle transient errors ([#6587](https://github.com/feast-dev/feast/issues/6587)) ([43ae993](https://github.com/feast-dev/feast/commit/43ae993323c9a1a7bd1a1099272f4f8a1c2d27ba))
+* **cli:** Updated feast init demo by adding rag template ([#5946](https://github.com/feast-dev/feast/issues/5946)) ([c8628eb](https://github.com/feast-dev/feast/commit/c8628eb0339c0c261e777ff036f5dfce1e35c460)), closes [#5264](https://github.com/feast-dev/feast/issues/5264)
+* Expose the OIDC JWKS tunables through the operator ([#6690](https://github.com/feast-dev/feast/issues/6690)) ([fef4e78](https://github.com/feast-dev/feast/commit/fef4e786379ded579b8ac832348c6bfb6491d361)), closes [#6683](https://github.com/feast-dev/feast/issues/6683)
+* Making feast vector store with open ai search api compatible ([#6121](https://github.com/feast-dev/feast/issues/6121)) ([54da19a](https://github.com/feast-dev/feast/commit/54da19a8d55b323b305b9c224ace2e73a7531fdf))
+* Multi-arch publish for feast operator image ([b221036](https://github.com/feast-dev/feast/commit/b2210362129413623afa7ff42450399785075ff3))
+* OpenLineage lineage enhancements - full object coverage, richer UI, and API-level sync ([#6719](https://github.com/feast-dev/feast/issues/6719)) ([120a868](https://github.com/feast-dev/feast/commit/120a868d7ecfdfc77ea78ddb7c7b1f782c1e1c12))
+* **operator:** Add spec.services.initImage for init container image override ([#6598](https://github.com/feast-dev/feast/issues/6598)) ([ca355cb](https://github.com/feast-dev/feast/commit/ca355cb73fdd2e8d955274b9e7e65ada060ddfe3))
+* Pass optional OIDC audience and issuer through the operator ([#6677](https://github.com/feast-dev/feast/issues/6677)) ([a13ed7b](https://github.com/feast-dev/feast/commit/a13ed7b635dd0261dc4909b8ac33925eabbb80f6)), closes [#6670](https://github.com/feast-dev/feast/issues/6670)
+* **server:** Remote Materialization ([#6649](https://github.com/feast-dev/feast/issues/6649)) ([b7ae488](https://github.com/feast-dev/feast/commit/b7ae48808878a912145712288762929b0543df9e)), closes [feast-dev/feast#4526](https://github.com/feast-dev/feast/issues/4526)
+* Support Lineage configs via operator ([bf1e54a](https://github.com/feast-dev/feast/commit/bf1e54a1cb2e8f79fab16f2d4dfea55c0f755dff))
+* Updated datasets UI to support grouping ([7ae64ec](https://github.com/feast-dev/feast/commit/7ae64ec4471d197fb591a244da2e44d7bb19a760))
+
+# [0.65.0](https://github.com/feast-dev/feast/compare/v0.64.0...v0.65.0) (2026-07-20)
+
+
+### Bug Fixes
+
+* add debug logging for FIPS mode detection fallback ([6c1b24e](https://github.com/feast-dev/feast/commit/6c1b24ee6f27c469107269828b623180882de321))
+* Build embedded UI from local source ([#6525](https://github.com/feast-dev/feast/issues/6525)) ([3500349](https://github.com/feast-dev/feast/commit/35003494862f8b4af7f2d7eea321356743df074f))
+* Bump decommissioned Snowflake Python UDF runtime from 3.9 to 3.10 ([#6606](https://github.com/feast-dev/feast/issues/6606)) ([#6608](https://github.com/feast-dev/feast/issues/6608)) ([10341e4](https://github.com/feast-dev/feast/commit/10341e4d9cc05478ef863b33c3eeee3cc8da0162))
+* configure FIPS-compliant gRPC cipher suites for offline server ([6bc80a2](https://github.com/feast-dev/feast/commit/6bc80a2474e013724b1579d6de824c76e5d77f3d))
+* Correct Flink PyArrow dependency constraints ([#6604](https://github.com/feast-dev/feast/issues/6604)) ([70a9751](https://github.com/feast-dev/feast/commit/70a97515b8dc93e992d214e11c2bf9cd9ec65aa7))
+* Fix ValueError in signal handling for Trino worker threads ([#6428](https://github.com/feast-dev/feast/issues/6428)) ([506d919](https://github.com/feast-dev/feast/commit/506d919f3aaaaccdc4ac14cd23d0870302c6b13c))
+* Fixed monitoring page issues ([7946018](https://github.com/feast-dev/feast/commit/7946018c40f482bd82efb9a1c555d47dba5d4e54))
+* Make pytest config compatible with newer pytest ([#5779](https://github.com/feast-dev/feast/issues/5779)) ([a57ea33](https://github.com/feast-dev/feast/commit/a57ea331c53bf48a08e96764ff88fe2104bdb5bc))
+* Replace comma with space in DynamoDB-incompatible label tag value ([51e3a16](https://github.com/feast-dev/feast/commit/51e3a164fabf6e1cb2a1e41ae55328a4778177c4))
+* Resolve UI build warnings ([#6529](https://github.com/feast-dev/feast/issues/6529)) ([abe92af](https://github.com/feast-dev/feast/commit/abe92af5ef31283472a5d220390ed80b35baf3aa))
+* Unblock nightly UI build ([#6570](https://github.com/feast-dev/feast/issues/6570)) ([f296d4b](https://github.com/feast-dev/feast/commit/f296d4ba14c5d512429219b2b7845673e0fe524d))
+* Use LONGBLOB for SQL registry proto columns on MySQL ([#6566](https://github.com/feast-dev/feast/issues/6566)) ([7e4beb2](https://github.com/feast-dev/feast/commit/7e4beb21fdba8ee00afd7d0176989e42c10e31a1))
+
+
+### Features
+
+* Add click-to-zoom lightbox for blog post images ([#6575](https://github.com/feast-dev/feast/issues/6575)) ([1cb23fd](https://github.com/feast-dev/feast/commit/1cb23fde61862c6d53b434cd5b3ccbffea58d2a6))
+* Add dark mode support to website and blog ([#6589](https://github.com/feast-dev/feast/issues/6589)) ([7358fb8](https://github.com/feast-dev/feast/commit/7358fb8c9a9f8543f6add0e13b8b4b06ef11916b))
+* Add OnlineStore for Aerospike ([#6532](https://github.com/feast-dev/feast/issues/6532)) ([9cd35e1](https://github.com/feast-dev/feast/commit/9cd35e140a949dc44a9915300f2724dd2e702f03))
+* Add OpenLineage Consumer to Feast - receive, store, and visualize cross-producer lineage ([#6549](https://github.com/feast-dev/feast/issues/6549)) ([a834126](https://github.com/feast-dev/feast/commit/a834126b674356ea1efeafd7006f579c9148c3a1))
+* Add registry list feature views by updated since ([#6092](https://github.com/feast-dev/feast/issues/6092)) ([#6093](https://github.com/feast-dev/feast/issues/6093)) ([006c606](https://github.com/feast-dev/feast/commit/006c606183457373d8c83b1986a9f35e1d764c9a))
+* Add ScyllaDB online store with vector search ([#6508](https://github.com/feast-dev/feast/issues/6508)) ([1669661](https://github.com/feast-dev/feast/commit/1669661e15d3ba3b5ab9a9fffd19248d9c0da211))
+* Added compute and jobs UI ([ba2c05c](https://github.com/feast-dev/feast/commit/ba2c05c731be64aff8e7af0fdeefcbe8aa397308))
+* Added Iceberg REST Catalog data source support ([e0a8573](https://github.com/feast-dev/feast/commit/e0a8573eb453dd7060343c4e474e7fca7e1378f7))
+* Bring Your Own Spark - SparkApplication ([#6550](https://github.com/feast-dev/feast/issues/6550)) ([dcd496f](https://github.com/feast-dev/feast/commit/dcd496f22e109f0f77338d41e057dd71113b67d0))
+* **cassandra:** Add multi-DC support via per-datacenter execution profiles ([#6434](https://github.com/feast-dev/feast/issues/6434)) ([0de9196](https://github.com/feast-dev/feast/commit/0de9196d75a63e1ba3860de051cab40c6eba8efc))
+* Enhanced data source creation as a visual catalog with type-specific forms ([#6557](https://github.com/feast-dev/feast/issues/6557)) ([d6acbba](https://github.com/feast-dev/feast/commit/d6acbba057cde6e1c088d068e39492448c73fea1))
+* Enhanced datasets UI functionality ([de11152](https://github.com/feast-dev/feast/commit/de111525985b542b8bfa61118e1ee949254d8703))
+* Implement RegistryServer.Proto RPC with RBAC-filtered response ([#6558](https://github.com/feast-dev/feast/issues/6558)) ([#6552](https://github.com/feast-dev/feast/issues/6552)) ([0d02614](https://github.com/feast-dev/feast/commit/0d02614edcc6fb71992cbb0b539c4b0e2a50f810))
+* New zoned timestamp feature type ([#6536](https://github.com/feast-dev/feast/issues/6536)) ([#6537](https://github.com/feast-dev/feast/issues/6537)) ([eb042f0](https://github.com/feast-dev/feast/commit/eb042f04f5d9bdd7dafbaf654d5b5ec2a2572d9f))
+* **operator:** Auto-create RBAC for spark_application batch engine ([#6597](https://github.com/feast-dev/feast/issues/6597)) ([f487b37](https://github.com/feast-dev/feast/commit/f487b37fd317c63d0d0060ccf8be5d8238d484dd))
+* **operator:** integrate cluster TLS profile for OCP 5.0 compliance ([43263a6](https://github.com/feast-dev/feast/commit/43263a658abe5e2080241b5819fdd8affb4e5fef))
+* Permissions CRUD UI and OIDC auth integration in UI ([6511da1](https://github.com/feast-dev/feast/commit/6511da1323f5634595b5b2ae4e8a5055599c7885))
+* Retrieve historical features from BigQuery without entity_df ([#6569](https://github.com/feast-dev/feast/issues/6569)) ([cd5f6bb](https://github.com/feast-dev/feast/commit/cd5f6bbbd36f11f1d2e2faf8e5e773076b7a3026)), closes [#6558](https://github.com/feast-dev/feast/issues/6558) [#6552](https://github.com/feast-dev/feast/issues/6552)
+* **spark:** SparkSource query+path and pre-computed offline read for BatchFeatureView ([#6440](https://github.com/feast-dev/feast/issues/6440)) ([4dc8757](https://github.com/feast-dev/feast/commit/4dc8757626c69c833a8d8174a6bd1513b1671ad7))
+
+
+### BREAKING CHANGES
+
+* total_timeout_ms is renamed to batch_total_timeout_ms. Config files using the old name must be updated. No default value change.
+
+Docs updated (reference + perf-tuning guide) with a short explainer on the per-attempt vs total deadline distinction. Two new unit tests pin the policy wiring: socket_timeout_ms propagates to all three scopes, and is omitted (not injected as None) when unset.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* refactor(aerospike): use MAP_KEY_ORDERED, KEY_DIGEST, and instance-scoped client
+
+Cheap-win cleanups flagged in review, all touching the same small patch of write-path and lifecycle code.
+
+* Map CDTs are now created with MAP_KEY_ORDERED. map_get_by_key / map_remove_by_key on an ordered map are O(log N) in the map size instead of O(N); matters on reads of wide feature views and on the update() background scan (which walks every record in the project's set).
+
+* Writes drop POLICY_KEY_SEND and rely on the client default (POLICY_KEY_DIGEST). The serialized entity key is no longer stored alongside each record, saving per-record storage the read path never consumes (batch_operate preserves request order; results are paired back by zip in online_read).
+
+* _client moves from a class attribute to an instance attribute (set in __init__). Previously two AerospikeOnlineStore instances could share the cached client through class state until one wrote self._client. With the instance attribute the state is always per-instance from construction.
+
+* Drop MongoDB references from class docstrings and comments (they referred to how the storage layout was derived rather than documenting current behavior). Also rewrite the _build_batch_writes docstring to describe the policies applied on the write path.
+
+Unit test assertions for the write-path record are updated: bw.policy is now None (client default applies) and map ops carry map_policy={'map_order': MAP_KEY_ORDERED}. All three docker-backed integration tests still pass end-to-end (cross-FV upsert, update() background scan, full feature-store round-trip), so the read/write shape survives the ordering and policy changes against a real server.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* feat(aerospike): add per-FV namespace/set overrides and prewriting hook
+
+Adds three configuration knobs to AerospikeOnlineStoreConfig:
+
+- namespace_overrides: pin individual feature views to a different
+  Aerospike namespace (e.g. RAM-only vs. SSD-backed) without splitting
+  the project across stores.
+- set_overrides: place a feature view in its own set so admin ops on
+  it (truncate, scan-based deletes during `feast apply`) do not touch
+  records of other views.
+- prewriting_hook: import-string-resolved callable invoked once per
+  online_write_batch with the rows about to be written, returning the
+  rows that actually go on the wire. Resolved and cached on first use;
+  returning [] short-circuits the wire call.
+
+Read, write, update and teardown paths all honour the per-FV ns/set
+resolution. update() groups dropped feature views by their resolved
+(ns, set) pair and issues one background scan per group. teardown()
+truncates every unique (ns, set) pair the project may have written to,
+including the store-level default.
+
+Adds 22 unit tests for the new behaviour and updates 3 existing call
+sites of _build_batch_writes for the new namespace= parameter. Adds a
+sample hook module under examples/online_store/aerospike_overrides_and_hooks/
+and corresponding sections in docs/reference/online-stores/aerospike.md.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* test: update aerospike image tag
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* chore: sync README template and secrets baseline after master merge
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* chore: fix secrets baseline line number for v1 operator types
+
+Adding aerospike to the feast-operator enum shifted the allowlisted
+SecretRef entry in api/v1/featurestore_types.go by one line.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* docs: update aerospike docs
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* fix(aerospike): wire batch max_retries and fix empty projection handling
+
+Copilot review feedback on PR #6532:
+
+- Add max_retries to the batch client policy (batch_operate/batch_write path)
+- Treat empty projected feature maps as present FV slots (is not None)
+- Return {} from _normalize_projected_features([]) instead of None
+- Fix projection unit test mock/assertions
+- Correct prewriting_hook config docstring
+
+Co-authored-by: Copilot Autofix powered by AI <175728472+Copilot@users.noreply.github.com>
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* style(aerospike): format online_read docs assignment for ruff
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* chore: update pixi.lock for aerospike optional extra
+
+Regenerate the v6 lockfile with Pixi v0.63.1 after adding the aerospike extra to pyproject.toml.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+* fix(aerospike): add client init lock and batch chunking
+
+Guard lazy client creation with a lock to avoid connection leaks under concurrent first use, and chunk batch reads/writes by batch_max_records so large materializations stay under Aerospike server batch limits.
+
+Signed-off-by: Valentyn Kahamlyk <valentin.kagamlyk@gmail.com>
+
+# [0.64.0](https://github.com/feast-dev/feast/compare/v0.63.0...v0.64.0) (2026-06-13)
+
+
+### Bug Fixes
+
+* Add async_supported property to RedisOnlineStore ([9b088fe](https://github.com/feast-dev/feast/commit/9b088fe6144ff35926884cbda96099d0d4a0d66c))
+* Add missing feast init templates to operator CRD and enhance persistence documentation ([1941d4d](https://github.com/feast-dev/feast/commit/1941d4d184a3e13eea1d47b1b35d3305c89ecf1c))
+* Allow to publish from reference branch ([5458ec8](https://github.com/feast-dev/feast/commit/5458ec8afa0d692ed5dd908826ebdf1869098036))
+* API calls list ([4203eb7](https://github.com/feast-dev/feast/commit/4203eb749b153f55f6219c7a5d9dc1161fc5ae4e))
+* **bigquery:** Enable list inference for parquet loads in offline_write_batch ([9243497](https://github.com/feast-dev/feast/commit/92434971821b3a9486d04397af33bac94e808e24)), closes [#5845](https://github.com/feast-dev/feast/issues/5845)
+* Bump grpcio dependencies ([07b4782](https://github.com/feast-dev/feast/commit/07b47826928f14751724130ea83e343f59e33049))
+* **compute-engine/local:** Honor field_mapping on join keys in dedup + join nodes ([#6395](https://github.com/feast-dev/feast/issues/6395)) ([bd01824](https://github.com/feast-dev/feast/commit/bd01824e284b44847c834ef75cb3bc6e71940a5d))
+* **dynamodb:** Avoid tag race condition by using diff-based tag updates ([#6479](https://github.com/feast-dev/feast/issues/6479)) ([bad2b7d](https://github.com/feast-dev/feast/commit/bad2b7d53d62b0b736d28beaa5d4b48d97875f15)), closes [#6418](https://github.com/feast-dev/feast/issues/6418)
+* **dynamodb:** Fix mypy type for _build_projection_expression return ([217b4da](https://github.com/feast-dev/feast/commit/217b4daa49a47ae3c88e8a320569e83c1fb51b7e))
+* Fix intermittent async test failures for DynamoDB and Redis ([63c5eb1](https://github.com/feast-dev/feast/commit/63c5eb152a33bb30a75bf2d704e9aac310db2eab))
+* Fix mongodb blog title ([57d28d4](https://github.com/feast-dev/feast/commit/57d28d4c27384f7b5ebdc85f262ba24db82a879e))
+* Fix shared SQL registry crash - avoid unnecessary UDF deserialization in proto cache building ([ac588d7](https://github.com/feast-dev/feast/commit/ac588d70757288bbbcd98ec7c1e42c0993e7981b))
+* Fix SparkRetrievalJob.persist() failing for SparkSource ([209d7cd](https://github.com/feast-dev/feast/commit/209d7cd0f42b22f5a9a695fc7b3d66e85d4daa31))
+* Fixed formatting and image for mongo blog ([#6377](https://github.com/feast-dev/feast/issues/6377)) ([f8389fb](https://github.com/feast-dev/feast/commit/f8389fb4037ad0280c7b0a70fafe9ab710369409))
+* Fixes for ray source ([7f592a4](https://github.com/feast-dev/feast/commit/7f592a4fa6f230ce8a635a1ff235cbb575c254f4))
+* **go:** skip registry refresh when cache_ttl_seconds <= 0 ([97ed40c](https://github.com/feast-dev/feast/commit/97ed40ca175e29cc1df30fb8d866f4cfc3f3d62c))
+* Handle array of strings columns in Athena materialization ([#6324](https://github.com/feast-dev/feast/issues/6324)) ([4ed0278](https://github.com/feast-dev/feast/commit/4ed027807c87aad31b9062bb7ee1ddf4008d61ad))
+* make milvus VARCHAR max_length configurable, remove hardcoded 512 limit ([3b98c22](https://github.com/feast-dev/feast/commit/3b98c22426f108334222b81000acdcf215fc483b))
+* **operator:** Set appProtocol: grpc on registry gRPC Service ([#6367](https://github.com/feast-dev/feast/issues/6367)) ([c9ae2b4](https://github.com/feast-dev/feast/commit/c9ae2b41cf44fd8d17b9d55191a66c4d210b2292))
+* PyJWT 2.10+ added validation that rejects empty HMAC keys ([e756ffe](https://github.com/feast-dev/feast/commit/e756ffe26b0b4fd16e8f621269195f15f14340f4))
+* RemoteOnlineStore sends all features in a single HTTP request ([8f187dd](https://github.com/feast-dev/feast/commit/8f187dd6dd1a4923348d60c2bf53d1ef4e367a9b))
+* Remove registry proto dump to enforce RBAC and add permission checks to Commit/Refresh RPCs ([328431f](https://github.com/feast-dev/feast/commit/328431ffe083f744d5dad1ce1243ed88d921db64))
+* Remove selector migration job - no longer needed ([51c325e](https://github.com/feast-dev/feast/commit/51c325ee6e72c1f18f71a36f9fc7c8120e5d16f1))
+* replace broken .claude skill symlink with correct relative path ([4541690](https://github.com/feast-dev/feast/commit/45416901e488b657f45601edda8804d6fe82a714))
+* Replace selector label strip patch with migration Job for upgrade-safe selector uniqueness ([00dea50](https://github.com/feast-dev/feast/commit/00dea5010ae9b6cb6c88a145e16502818420d2b2))
+* Scope feature view name conflict check to current project in file-based registry ([#6369](https://github.com/feast-dev/feast/issues/6369)) ([a4fde83](https://github.com/feast-dev/feast/commit/a4fde83d125ed1ec18a353871101f07ac51b4be7)), closes [#6209](https://github.com/feast-dev/feast/issues/6209)
+* **snowflake:** Stop double-quoting connection identifiers ([#6462](https://github.com/feast-dev/feast/issues/6462)) ([e914d59](https://github.com/feast-dev/feast/commit/e914d593fedae05bcab050b6d05dd45b1703b658))
+* **spark:** S3/GCS PyArrow filesystem resolution for staging paths ([#6442](https://github.com/feast-dev/feast/issues/6442)) ([ae50414](https://github.com/feast-dev/feast/commit/ae50414d258086f7968cb4ea911b4a9b49924665))
+* **trino:** Clean up temporary entity tables after retrieval ([#6381](https://github.com/feast-dev/feast/issues/6381)) ([d86b13d](https://github.com/feast-dev/feast/commit/d86b13df1d3c74fb1ba1906a7eadbc1cfc1492d8)), closes [#6306](https://github.com/feast-dev/feast/issues/6306)
+* Update go-feature-server base image to Go 1.25 and fix operator Dockerfile COPY permissions ([86ef0bc](https://github.com/feast-dev/feast/commit/86ef0bcf6d66f3eb0690d7017714fd0b29c149c9))
+
+
+### Features
+
+* [Backend] Data Quality Monitoring with native compute, multi-backend support, REST API, CLI ([#6202](https://github.com/feast-dev/feast/issues/6202)) ([5458c37](https://github.com/feast-dev/feast/commit/5458c375745e32f219a15f5f62b49a1c6adaf2b0))
+* Add apache flink compute engine ([#6476](https://github.com/feast-dev/feast/issues/6476)) ([9636d6a](https://github.com/feast-dev/feast/commit/9636d6a2da52e2381b2b929a975b9f6cedaa7e0c))
+* Add demo noteboooks for users ([e362173](https://github.com/feast-dev/feast/commit/e362173c9623fd42f8bd78eb6ce1bfd9d1090345))
+* Add enabled/disabled toggle for feature views ([#6401](https://github.com/feast-dev/feast/issues/6401)) ([5f1fa0d](https://github.com/feast-dev/feast/commit/5f1fa0d98961509a0393bad0d1ef47ce03f8638a)), closes [#6395](https://github.com/feast-dev/feast/issues/6395)
+* Add Label View to init template ([ec272d5](https://github.com/feast-dev/feast/commit/ec272d5206cd9ab95686621e82f50722452fe122))
+* Add mTLS support to remote registry gRPC client ([#6474](https://github.com/feast-dev/feast/issues/6474)) ([c9602d8](https://github.com/feast-dev/feast/commit/c9602d8f5d3f09010b5a15e19f4d55651b6e0737))
+* Add Prometheus gauges for FeatureStore installation telemetry ([#6354](https://github.com/feast-dev/feast/issues/6354)) ([1b681b7](https://github.com/feast-dev/feast/commit/1b681b714c56c75e75bc6f896424ebe4c3feddc2))
+* Adds registry REST API endpoints for managing entities, data sources, and feature views ([#6413](https://github.com/feast-dev/feast/issues/6413)) ([f77bd1d](https://github.com/feast-dev/feast/commit/f77bd1dc1a1d9a0920c900e0e40a37c2a33ce39e))
+* Allow CRUD on entities, data sources, and feature views from UI ([#6412](https://github.com/feast-dev/feast/issues/6412)) ([2321c07](https://github.com/feast-dev/feast/commit/2321c07938ca12c6a54d83e9ba6a0dfdb3a173eb))
+* Allow default openlineage configuration ([#6467](https://github.com/feast-dev/feast/issues/6467)) ([276b6df](https://github.com/feast-dev/feast/commit/276b6df562e16fefba7efb493736ff32046d4a76))
+* **bigquery:** Support DATE-type event timestamp columns ([#6362](https://github.com/feast-dev/feast/issues/6362)) ([753dee5](https://github.com/feast-dev/feast/commit/753dee5ea4fdde07b2ee74a9a74b0a7b855c6716)), closes [#2530](https://github.com/feast-dev/feast/issues/2530)
+* **cli:** Add `feast projects delete` command (closes [#5095](https://github.com/feast-dev/feast/issues/5095)) ([#6318](https://github.com/feast-dev/feast/issues/6318)) ([1a4b96c](https://github.com/feast-dev/feast/commit/1a4b96c73ef383e8fcecf8a97eb3592be5d441e2))
+* Data Quality Monitoring added in feast UI ([#6422](https://github.com/feast-dev/feast/issues/6422)) ([fa271be](https://github.com/feast-dev/feast/commit/fa271be3cbe00fd930b7bc091e7c3010ae2f241e))
+* **dynamodb:** Use ProjectionExpression when requested_features is set ([0adc906](https://github.com/feast-dev/feast/commit/0adc9060d80a675b64422d5a1ddd5c8bec1f4996)), closes [#6058](https://github.com/feast-dev/feast/issues/6058)
+* Enhance DataSource and FeatureView modals with error handling and submission states ([96d7169](https://github.com/feast-dev/feast/commit/96d7169f8f42926a7f149f0715b59b31b081a2e8))
+* Expose registry endpoints on feature server for MCP access ([f77981c](https://github.com/feast-dev/feast/commit/f77981c3a0dc4637bfc6c51178ad53e8789a07d1))
+* Feast First-Class LabelView Implementation ([#6292](https://github.com/feast-dev/feast/issues/6292)) ([c0e7e5d](https://github.com/feast-dev/feast/commit/c0e7e5d558347fd474f9c0316abc723d7d138118))
+* Feast-MLflow Integration ([#6235](https://github.com/feast-dev/feast/issues/6235)) ([7279c75](https://github.com/feast-dev/feast/commit/7279c75fb5681565cfa27914ca5ad17818e11089))
+* Operational metrics for offline store and SOX metrics for both ([#6340](https://github.com/feast-dev/feast/issues/6340)) ([65b1b80](https://github.com/feast-dev/feast/commit/65b1b801fce5b5e0ed89f4dd8ca16ada2461e006))
+* Pre-compute feature service ([8011550](https://github.com/feast-dev/feast/commit/80115507e9c20d15a772df56b9f089ad028b4046))
+* REST API-backed UI for RBAC compatibility and per-page lazy loading ([#6414](https://github.com/feast-dev/feast/issues/6414)) ([6ae80af](https://github.com/feast-dev/feast/commit/6ae80af1ba542ebe12e78c9a05ad2624ffd1a127))
+* Support non-string map key types ([#6382](https://github.com/feast-dev/feast/issues/6382)) ([#6383](https://github.com/feast-dev/feast/issues/6383)) ([728aa2e](https://github.com/feast-dev/feast/commit/728aa2e039dab8d51f2f714f544cf1afeea78acd))
+* Update FeatureStore CRD with DRA Fields ([01241e4](https://github.com/feast-dev/feast/commit/01241e4f587994d7abd5a6f40b503d101656ed3f))
+
+
+### Performance Improvements
+
+* Cache feature view resolution in get_online_features to reduce per-request overhead ([55c2f18](https://github.com/feast-dev/feast/commit/55c2f185f015e4fc4052a828c9785a79b9819104))
+* Optimize feature serving latency with batched async Redis, cached checks fix ([103809a](https://github.com/feast-dev/feast/commit/103809a24839fb40f625de7e111454f582431eee))
+* Replace MessageToDict with optimized custom dict builder ([#6015](https://github.com/feast-dev/feast/issues/6015)) ([9902064](https://github.com/feast-dev/feast/commit/99020646118f2c723ab4afb5842055863605c05a))
+
+# [0.63.0](https://github.com/feast-dev/feast/compare/v0.62.0...v0.63.0) (2026-05-04)
+
+
+### Bug Fixes
+
+* Add project filter to apply_data_source and delete_data_source (closes [#6206](https://github.com/feast-dev/feast/issues/6206)) ([#6322](https://github.com/feast-dev/feast/issues/6322)) ([96562c4](https://github.com/feast-dev/feast/commit/96562c421e40229772c6899b9cf33510d861dc13))
+* Add project_id filter to SnowflakeRegistry UPDATE path ([#6243](https://github.com/feast-dev/feast/issues/6243)) ([6658b71](https://github.com/feast-dev/feast/commit/6658b71b1786289cb3189bf90204d6e1fbef5210)), closes [#6208](https://github.com/feast-dev/feast/issues/6208) [feast-dev/feast#6208](https://github.com/feast-dev/feast/issues/6208)
+* Add subprocess timeouts to prevent test_e2e_local hanging on Dask atexit handler ([3de6556](https://github.com/feast-dev/feast/commit/3de6556dc49561d0998958119f2504f7b9fa6eb2))
+* Ambiguous truth value of array during materialization ([#6259](https://github.com/feast-dev/feast/issues/6259)) ([d0c8984](https://github.com/feast-dev/feast/commit/d0c89846f3340fabaa036a4a8f61795b541e920d))
+* Auto-detect GCS/S3 registry store when registry is passed as string ([#6260](https://github.com/feast-dev/feast/issues/6260)) ([7ebcf03](https://github.com/feast-dev/feast/commit/7ebcf03d6d33a3904bcfd9f4cbc01ce7d606856d))
+* **bigquery:** Prefer query over table in get_table_query_string ([#6360](https://github.com/feast-dev/feast/issues/6360)) ([77ed779](https://github.com/feast-dev/feast/commit/77ed779bc894e6aafac20d4a331367e727e22136)), closes [#6200](https://github.com/feast-dev/feast/issues/6200)
+* correct project_id scoping in get_user_metadata and delete_project ([0c469a7](https://github.com/feast-dev/feast/commit/0c469a7f1d49046c6be7be61bd65ca706b2f207e))
+* disable Redis RDB persistence in test deployments ([44cd682](https://github.com/feast-dev/feast/commit/44cd68272685e011be4450fa25d0c720ff7fccd9))
+* Disable snowflake tests temporarily in CI ([#6356](https://github.com/feast-dev/feast/issues/6356)) ([31d5a98](https://github.com/feast-dev/feast/commit/31d5a9879449ec4c9054842dad07818cb12134de))
+* Filter empty SQL commands at execute_snowflake_statement call sites ([#6249](https://github.com/feast-dev/feast/issues/6249)) ([92ffbb9](https://github.com/feast-dev/feast/commit/92ffbb999c6f11764b8e2c3225268d1cd2c1d5ab))
+* Fix five bugs in milvus online store ([#6275](https://github.com/feast-dev/feast/issues/6275)) ([212504b](https://github.com/feast-dev/feast/commit/212504bb7aa32fb6ff14be82490a2f5f50616937))
+* Fix issue with apply feature view ([835cda8](https://github.com/feast-dev/feast/commit/835cda8e2c1359f1f496ad72701dbd6a73bdb25a))
+* Fix streaming materialization for exotic sources with lazy UDF pipelines ([c07972d](https://github.com/feast-dev/feast/commit/c07972dd09d2366c43ed9b632a669162b5d45f97))
+* Handle missing features gracefully instead of panicking ([7d00b3a](https://github.com/feast-dev/feast/commit/7d00b3ac2f07d7611b20cf3baf1220868825baa6))
+* Harden informer cache with label selectors and memory optimizations ([#6242](https://github.com/feast-dev/feast/issues/6242)) ([3f11356](https://github.com/feast-dev/feast/commit/3f11356d78d6a3e4d1e030228faa4b12908d730f))
+* **helm:** Avoid nil pointer for metrics.enabled inside podAnnotations ([#6251](https://github.com/feast-dev/feast/issues/6251)) ([c833f1a](https://github.com/feast-dev/feast/commit/c833f1a5990376999938406e464649c601b9d339))
+* Include git in feast server image ([fb03c46](https://github.com/feast-dev/feast/commit/fb03c469cb108443bc24ac5c8dfbe17769746deb))
+* Include StreamFeatureView in freshness metric ([#6269](https://github.com/feast-dev/feast/issues/6269)) ([463f16c](https://github.com/feast-dev/feast/commit/463f16ccec6837f35c7e365d8b21815db487b2df))
+* Pre-create S3A event log dir before SparkContext init ([#6317](https://github.com/feast-dev/feast/issues/6317)) ([9feca77](https://github.com/feast-dev/feast/commit/9feca77f855db527b2d494e28bd8c872a372b97e))
+* Remote Online Store Type Inference Error with All-NULL Columns ([#6063](https://github.com/feast-dev/feast/issues/6063)) ([de67bdd](https://github.com/feast-dev/feast/commit/de67bdd849f819b10306bc80732bd55779248ed1))
+* Remove selector with kustomize overlay using a JSON 6902 patch ([9107a43](https://github.com/feast-dev/feast/commit/9107a43d9cccd3a8545e7e1977ad87821c665c94))
+* Resolve multiple bugs in SnowflakeRegistry and Snowflake connection handling ([#6315](https://github.com/feast-dev/feast/issues/6315)) ([7e66a2e](https://github.com/feast-dev/feast/commit/7e66a2ef9a5af01467f2f1eb83f9b9a3e102843a))
+* **spark:** BatchFeatureView with TransformationMode.PYTHON now reads all source columns ([a310eaf](https://github.com/feast-dev/feast/commit/a310eaf304a2aa816fed389cc6a39ed126f21c6b))
+* **spark:** Use SELECT * when feature_name_columns is empty in pull_all_from_table_or_query ([e1b1d2d](https://github.com/feast-dev/feast/commit/e1b1d2d6e832b286b5f3011a19ca3bedabc05e80))
+* Support pandas mode in feature builder and fix dask column extraction ([863315e](https://github.com/feast-dev/feast/commit/863315e212a1aa3179b17cd1761f159100ffda15))
+* support SQL string as entity_df in RemoteOfflineStore.get_historical_features ([c559889](https://github.com/feast-dev/feast/commit/c559889c244ef2abe151d472c383287f6e16f01a))
+* Wrap LocalOutputNode return value in ArrowTableValue for consist… ([#6286](https://github.com/feast-dev/feast/issues/6286)) ([a16cd55](https://github.com/feast-dev/feast/commit/a16cd550983531e74f2f4da857f8eb8a53c7fcdb))
+
+
+### Features
+
+* Add agent skills and Cursor/Claude rules for Feast development ([312eea3](https://github.com/feast-dev/feast/commit/312eea3e363910ef99901c6c4048698cd24166a8))
+* Add feature view versioning support to FAISS online store ([b36acb7](https://github.com/feast-dev/feast/commit/b36acb71673894db78283664dde10da9fec20c21))
+* Add feature view versioning support to Redis and DynamoDB online stores ([#6257](https://github.com/feast-dev/feast/issues/6257)) ([edf25af](https://github.com/feast-dev/feast/commit/edf25af12686ace485a93d1a742e04f4d7681bf8)), closes [#6164](https://github.com/feast-dev/feast/issues/6164) [#6163](https://github.com/feast-dev/feast/issues/6163)
+* Add optional 'org' in feature view ([#6288](https://github.com/feast-dev/feast/issues/6288)) ([#6301](https://github.com/feast-dev/feast/issues/6301)) ([608b105](https://github.com/feast-dev/feast/commit/608b1058b4885fa29dcf2a1e5979ac7f525d9c95))
+* Add RaySource, to_ray_dataset first-class method, docs, and tests ([1c98157](https://github.com/feast-dev/feast/commit/1c9815718670827a25f4ddf90337d115ff9b99d0))
+* Add TLS support for Go Feature Server ([#6229](https://github.com/feast-dev/feast/issues/6229)) ([28a58d0](https://github.com/feast-dev/feast/commit/28a58d0735ce4bf22554e1e562aef6b97e7bafe4))
+* Add Vector Search support to MongoDBOnlineStore ([#6344](https://github.com/feast-dev/feast/issues/6344)) ([c102738](https://github.com/feast-dev/feast/commit/c1027384f54518300acc68f68377f67433fba844))
+* Add versioning support to Milvus online store ([#6330](https://github.com/feast-dev/feast/issues/6330)) ([3268ced](https://github.com/feast-dev/feast/commit/3268ced977592609ea69316eb62e7b1040a03f58))
+* Addresses performance issues in the Redis online store ([2e50da0](https://github.com/feast-dev/feast/commit/2e50da040735960084f48af8de3ec2510d93f9bd))
+* Allow to set gpu for ray ([5580ab4](https://github.com/feast-dev/feast/commit/5580ab476470fa0f00a2c6788420d44829d81540))
+* Bump redis-py version cap from <5 to <8 ([#6339](https://github.com/feast-dev/feast/issues/6339)) ([9538180](https://github.com/feast-dev/feast/commit/95381805dc91789a264935ede6f4c385d8c8b4a8))
+* Expose feature_server, materialization, and openlineage configuration via FeatureStore CRD ([ec6ecfd](https://github.com/feast-dev/feast/commit/ec6ecfdf762dedff23cde813be5cc39a5ef296c1))
+* Make online_write_batch_size configurable in MaterializationConfig ([#6268](https://github.com/feast-dev/feast/issues/6268)) ([d41becf](https://github.com/feast-dev/feast/commit/d41becff2ecade63788903e44aeb3ec05878105b))
+* Make udf optional if agg defined ([#5689](https://github.com/feast-dev/feast/issues/5689)) ([#6328](https://github.com/feast-dev/feast/issues/6328)) ([f630056](https://github.com/feast-dev/feast/commit/f630056dfdf6676ae1033175dff5ea7226033c7a))
+* MongoDB offline store ([#6138](https://github.com/feast-dev/feast/issues/6138)) ([8eebad7](https://github.com/feast-dev/feast/commit/8eebad76e3cf0acc08e89260fc1fbf2edb294417))
+* Optional input_schema for ODFV ([#6308](https://github.com/feast-dev/feast/issues/6308)) ([#6312](https://github.com/feast-dev/feast/issues/6312)) ([f08b4e8](https://github.com/feast-dev/feast/commit/f08b4e823abe2b64de5f91cec205c8367d61a44a))
+* Provision minimal TokenReview RBAC for OIDC auth and add SSL error logging in token parser ([#6240](https://github.com/feast-dev/feast/issues/6240)) ([dca57e8](https://github.com/feast-dev/feast/commit/dca57e8336f657058bd0abeda898fcb833af03de))
+* **spark:** Add compute-on-read support for BatchFeatureView in get_… ([#6357](https://github.com/feast-dev/feast/issues/6357)) ([630d9f8](https://github.com/feast-dev/feast/commit/630d9f86e9e6a5ac466039091d95c031d4587ca3))
+
+# [0.62.0](https://github.com/feast-dev/feast/compare/v0.61.0...v0.62.0) (2026-04-08)
+
+
+### Bug Fixes
+
+* Added missing jackc/pgx/v5 entries ([94ad0e7](https://github.com/feast-dev/feast/commit/94ad0e7a545fcc2f87cbee5fa71588e3ff65be97))
+* Fix missing error handling for resource_counts endpoint ([d9706ce](https://github.com/feast-dev/feast/commit/d9706ce5e892625a868be1d4fd01e94acb9dfc48))
+* fix path feature_definitions.py ([7d7df68](https://github.com/feast-dev/feast/commit/7d7df68d0029b1dd5760b2a448c134041cfae962))
+* Fix regstry Rest API tests intermittent failure ([d53a339](https://github.com/feast-dev/feast/commit/d53a33986dab6bae8b6e5bee3383ce682d558a1b))
+* Fixed intermittent failures in get_historical_features ([c335ec7](https://github.com/feast-dev/feast/commit/c335ec7444110eeaae845c44581b1ba2ba083e30))
+* Fixed the intermittent FeatureViewNotFoundException ([661ecc7](https://github.com/feast-dev/feast/commit/661ecc79562f730b5dd9abfe14eb35fb135a7c97))
+* Handle existing RBAC role gracefully in namespace registry ([b46a62b](https://github.com/feast-dev/feast/commit/b46a62bc7cacce0240eadcdac4ee3b3df6639236))
+* Ignore ipynb files during apply ([#6151](https://github.com/feast-dev/feast/issues/6151)) ([4ea123d](https://github.com/feast-dev/feast/commit/4ea123d61b0d3fa895d144ed4ddaf277df5fb0be))
+* Mount TLS volumes for init container ([080a9b5](https://github.com/feast-dev/feast/commit/080a9b568cfaf8c3f3ee1937a8ee0923fa07b2ab))
+* **postgres:** Use end_date in synthetic entity_df for non-entity retrieval ([#6110](https://github.com/feast-dev/feast/issues/6110)) ([088a802](https://github.com/feast-dev/feast/commit/088a8023992ff84a86555e6132d85a1dc6c0a1ee)), closes [#6066](https://github.com/feast-dev/feast/issues/6066)
+* SSL/TLS mode by default for postgres connection ([4844488](https://github.com/feast-dev/feast/commit/4844488533db0e9e500d209a7b48872bbf61d791))
+* Sync v0.61-branch so v0.61.0 tag is reachable from master ([af66878](https://github.com/feast-dev/feast/commit/af66878b526f7741ea61d44fa23b9822edc5b158))
+
+
+### Features
+
+* Add Claude Code agent skills for Feast ([#6081](https://github.com/feast-dev/feast/issues/6081)) ([1e5b60f](https://github.com/feast-dev/feast/commit/1e5b60f84ee32e3a39c9d10c8534da47cd4712f2)), closes [#5976](https://github.com/feast-dev/feast/issues/5976) [#6007](https://github.com/feast-dev/feast/issues/6007)
+* Add decimal to supported feature types ([#6029](https://github.com/feast-dev/feast/issues/6029)) ([#6226](https://github.com/feast-dev/feast/issues/6226)) ([cff6fbf](https://github.com/feast-dev/feast/commit/cff6fbf8ee0b9db7e4412f93dfae476079b02199))
+* Add feast apply init container to automate registry population on pod start ([#6106](https://github.com/feast-dev/feast/issues/6106)) ([6b31a43](https://github.com/feast-dev/feast/commit/6b31a434f2671501e8a054b201965480cd27a545))
+* Add feature view versioning support to PostgreSQL and MySQL online stores ([#6193](https://github.com/feast-dev/feast/issues/6193)) ([940e0f0](https://github.com/feast-dev/feast/commit/940e0f0b1b4194e79f9d0fcd28eea153ae7a37fe)), closes [#6168](https://github.com/feast-dev/feast/issues/6168) [#6169](https://github.com/feast-dev/feast/issues/6169) [#2728](https://github.com/feast-dev/feast/issues/2728)
+* Add metadata statistics to registry api ([ef1d4fc](https://github.com/feast-dev/feast/commit/ef1d4fca99724f0ac02a07d1dddba167017d73ba))
+* Add Oracle DB as Offline store in python sdk & operator ([#6017](https://github.com/feast-dev/feast/issues/6017)) ([9d35368](https://github.com/feast-dev/feast/commit/9d353682f684907441756473cbf17234ee97ba55))
+* Add RBAC aggregation labels to FeatureStore ClusterRoles ([daf77c6](https://github.com/feast-dev/feast/commit/daf77c66388ab06ded2d79eac2ec8e4fcc7346bb))
+* Add ServiceMonitor auto-generation for Prometheus discovery ([#6126](https://github.com/feast-dev/feast/issues/6126)) ([56e6d21](https://github.com/feast-dev/feast/commit/56e6d213d11de4c31e1c9f4a3375ee66d9812b92))
+* Add typed_features field to grpc write request (([#6117](https://github.com/feast-dev/feast/issues/6117)) ([#6118](https://github.com/feast-dev/feast/issues/6118)) ([eeaa6db](https://github.com/feast-dev/feast/commit/eeaa6db71a26ef339ac0e8eff59f9ee9ebbf2c51)), closes [#6116](https://github.com/feast-dev/feast/issues/6116)
+* Add UUID and TIME_UUID as feature types ([#5885](https://github.com/feast-dev/feast/issues/5885)) ([#5951](https://github.com/feast-dev/feast/issues/5951)) ([5d6e311](https://github.com/feast-dev/feast/commit/5d6e311bda3f179fcfefdc063b0ea819ef6bc3f1))
+* Add version indicators to lineage graph nodes ([#6187](https://github.com/feast-dev/feast/issues/6187)) ([73805d3](https://github.com/feast-dev/feast/commit/73805d3a5c864c8612bd4f2c757b5562a7078e38))
+* Add version tracking to FeatureView ([#6101](https://github.com/feast-dev/feast/issues/6101)) ([ed4a4f2](https://github.com/feast-dev/feast/commit/ed4a4f293c55e2486f6e991469d3e76bc63b7490))
+* Added Agent skills for AI Agents ([#6007](https://github.com/feast-dev/feast/issues/6007)) ([99008c8](https://github.com/feast-dev/feast/commit/99008c80a73265d9fc06503f8363878f6dfb157f))
+* Added odfv transformations metrics ([8b5a526](https://github.com/feast-dev/feast/commit/8b5a526236707d016dcfeccc939e49c559a1fd02))
+* Created DocEmbedder class ([#5973](https://github.com/feast-dev/feast/issues/5973)) ([0719c06](https://github.com/feast-dev/feast/commit/0719c068b463283da80653c129e85dc97d74220c))
+* Extended OIDC support to extract groups & namespaces and token injection with multiple methods ([#6089](https://github.com/feast-dev/feast/issues/6089)) ([7c04026](https://github.com/feast-dev/feast/commit/7c04026abcff0212ae819c1654d4ef81d1db9058))
+* Replace ORJSONResponse with Pydantic response models for faster JSON serialization ([65cf03c](https://github.com/feast-dev/feast/commit/65cf03c879a1f84a716f2ca32ab2fcce5d1360d9))
+* Support distinct count aggregation [[#6116](https://github.com/feast-dev/feast/issues/6116)] ([3639570](https://github.com/feast-dev/feast/commit/3639570c92137d51fdb16eb858749e09168035a4))
+* Support HTTP in MCP ([#6109](https://github.com/feast-dev/feast/issues/6109)) ([e72b983](https://github.com/feast-dev/feast/commit/e72b9839998fd3e9f75695e755c083f4170ead15))
+* Support nested collection types (Array/Set of Array/Set) ([#5947](https://github.com/feast-dev/feast/issues/5947)) ([#6132](https://github.com/feast-dev/feast/issues/6132)) ([ab61642](https://github.com/feast-dev/feast/commit/ab61642a5f4344835a335695206f4d65e252fe25))
+* Support podAnnotations on Deployment pod template ([1b3cdc1](https://github.com/feast-dev/feast/commit/1b3cdc12a89a5dc99b881f14ac0e4b5266fa6075))
+* Utilize date partition column in BigQuery ([#6076](https://github.com/feast-dev/feast/issues/6076)) ([4ea9b32](https://github.com/feast-dev/feast/commit/4ea9b32d0dbf0a12c45e21d7190262ab61aa6bdc))
+
+
+### Performance Improvements
+
+* Online feature response construction in a single pass over read rows ([113fb04](https://github.com/feast-dev/feast/commit/113fb040cfab127a5b3b8d231385f5e78521dfc5))
+
 # [0.61.0](https://github.com/feast-dev/feast/compare/v0.60.0...v0.61.0) (2026-03-10)
 
 
