@@ -464,7 +464,8 @@ attributes; bare `Permission(...)` calls are discarded and never applied:
 
 ```python
 from feast import FeatureView, Entity, FeatureService
-from feast.permissions import Permission, RoleBasedPolicy
+from feast.permissions.permission import Permission
+from feast.permissions.policy import RoleBasedPolicy
 from feast.permissions.action import AuthzedAction
 
 serving_read = Permission(
