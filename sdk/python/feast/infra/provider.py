@@ -259,6 +259,7 @@ class Provider(ABC):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool,
+        on_demand_feature_views: Optional[List[OnDemandFeatureView]] = None,
         **kwargs,
     ) -> RetrievalJob:
         """
@@ -276,6 +277,8 @@ class Provider(ABC):
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            on_demand_feature_views: The on demand feature views requested as part of the retrieval.
+                Only passed when at least one is requested; providers may ignore it.
             start_date: Start date for the timestamp range when retrieving features without entity_df.
             end_date: End date for the timestamp range when retrieving features without entity_df.
 
