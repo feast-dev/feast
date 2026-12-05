@@ -2001,11 +2001,43 @@ class SqlRegistry(CachingRegistry):
                     stmt = delete(t).where(t.c.project_id == name)
                     conn.execute(stmt)
 
+            # Evict the project from the cache instead of refreshing it: a
+            # refresh goes through read_path, which may not have the delete
+            # yet, and would mark that stale snapshot fresh for another TTL.
             if self.cache_mode == "sync":
-                self.refresh()
+                self._evict_project_from_cache(name)
             return
 
         raise ProjectNotFoundException(name)
+
+    def _evict_project_from_cache(self, project: str):
+        cached = self.cached_registry_proto
+        # Build a new proto rather than editing the cached one in place, so the
+        # memoized proto_registry_utils lookups don't keep serving old results.
+        evicted = RegistryProto()
+        evicted.CopyFrom(cached)
+        for field in (
+            "entities",
+            "feature_views",
+            "on_demand_feature_views",
+            "stream_feature_views",
+            "label_views",
+            "feature_services",
+            "saved_datasets",
+            "permissions",
+        ):
+            del getattr(evicted, field)[:]
+            getattr(evicted, field).extend(
+                obj for obj in getattr(cached, field) if obj.spec.project != project
+            )
+        for field in ("data_sources", "validation_references", "project_metadata"):
+            del getattr(evicted, field)[:]
+            getattr(evicted, field).extend(
+                obj for obj in getattr(cached, field) if obj.project != project
+            )
+        del evicted.projects[:]
+        evicted.projects.extend(p for p in cached.projects if p.spec.name != project)
+        self.cached_registry_proto = evicted
 
     def set_project_metadata(self, project: str, key: str, value: str, conn=None):
         """Set a custom project metadata key-value pair in the feast_metadata table."""

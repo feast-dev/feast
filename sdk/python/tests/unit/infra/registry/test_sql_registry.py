@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+import shutil
 import sys
 import tempfile
 import types
@@ -421,6 +422,47 @@ def test_delete_project_refreshes_cache(sqlite_registry):
     assert sqlite_registry.list_entities("other_project", allow_cache=True) == []
     with pytest.raises(ProjectObjectNotFoundException):
         sqlite_registry.get_project("other_project", allow_cache=True)
+
+
+def test_delete_project_with_lagging_read_path(tmp_path):
+    primary_url = f"sqlite:///{tmp_path / 'primary.db'}"
+    replica_url = f"sqlite:///{tmp_path / 'replica.db'}"
+
+    writer = SqlRegistry(
+        SqlRegistryConfig(
+            registry_type="sql", path=primary_url, purge_feast_metadata=False
+        ),
+        "test_project",
+        None,
+    )
+    writer.apply_project(Project(name="test_project"))
+    writer.apply_project(Project(name="other_project"))
+    writer.apply_entity(Entity(name="driver"), "other_project")
+    writer.write_engine.dispose()
+    # The replica is a snapshot taken before the delete that never catches up.
+    shutil.copyfile(tmp_path / "primary.db", tmp_path / "replica.db")
+
+    registry = SqlRegistry(
+        SqlRegistryConfig(
+            registry_type="sql",
+            path=primary_url,
+            read_path=replica_url,
+            purge_feast_metadata=False,
+        ),
+        "test_project",
+        None,
+    )
+    assert "other_project" in [p.name for p in registry.list_projects(allow_cache=True)]
+    cache_created = registry.cached_registry_proto_created
+
+    registry.delete_project("other_project")
+
+    project_names = [p.name for p in registry.list_projects(allow_cache=True)]
+    assert "other_project" not in project_names
+    assert "test_project" in project_names
+    assert registry.list_entities("other_project", allow_cache=True) == []
+    # The stale replica snapshot must not be marked fresh for another TTL.
+    assert registry.cached_registry_proto_created == cache_created
 
 
 def test_delete_project_removes_feature_view_version_history(sqlite_registry):
