@@ -14,22 +14,39 @@
 import asyncio
 import contextlib
 import itertools
+import json
 import logging
 from collections import OrderedDict, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from aiobotocore.config import AioConfig
-from pydantic import StrictBool, StrictStr
+from pydantic import NonNegativeInt, StrictBool, StrictStr
 
 from feast import Entity, FeatureView, utils
-from feast.infra.online_stores.helpers import compute_entity_id
+from feast.infra.infra_object import InfraObject
+from feast.infra.online_stores.helpers import compute_entity_id, compute_versioned_name
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.supported_async_methods import SupportedAsyncMethods
 from feast.infra.utils.aws_utils import dynamo_write_items_async
+from feast.protos.feast.core.InfraObject_pb2 import InfraObject as InfraObjectProto
+from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import FeastConfigBaseModel, RepoConfig
+from feast.stream_feature_view import StreamFeatureView
 from feast.utils import get_user_agent
 
 try:
@@ -45,6 +62,27 @@ except ImportError as e:
 
 
 logger = logging.getLogger(__name__)
+
+# Default for ``max_batched_result_rows``: the largest request, measured as entity
+# rows x feature views, whose feature views are read through shared BatchGetItem
+# requests. Below it, packing the keys of every feature view into the same requests
+# replaces one or more requests per view with as few as one in total. Past it, each
+# view already fills several requests of its own, so packing saves at most one
+# partially filled request per view, while holding every view's items at once makes
+# peak memory grow with the number of views. Past the limit the generic path is used
+# instead, which reads and releases a single view at a time.
+MAX_BATCHED_RESULT_ROWS = 2048
+
+
+class _BatchedRead(NamedTuple):
+    """One feature view's share of a batched online read."""
+
+    table: FeatureView
+    requested_features: List[str]
+    table_name: str
+    entity_ids: List[str]
+    idxs: Tuple[List[int], ...]
+    output_len: int
 
 
 class DynamoDBOnlineStoreConfig(FeastConfigBaseModel):
@@ -70,11 +108,24 @@ class DynamoDBOnlineStoreConfig(FeastConfigBaseModel):
     consistent_reads: StrictBool = False
     """Whether to read from Dynamodb by forcing consistent reads"""
 
+    warmup_connections: StrictBool = False
+    """Whether to warm up the connection pool on initialization, with
+    max_pool_connections concurrent lightweight calls"""
+
     tags: Union[Dict[str, str], None] = None
     """AWS resource tags added to each table"""
 
     session_based_auth: bool = False
     """AWS session based client authentication"""
+
+    max_read_workers: int = 10
+    """Maximum number of parallel threads for batch read operations.
+    Higher values improve throughput for large batch reads but increase resource usage."""
+
+    max_batched_result_rows: NonNegativeInt = MAX_BATCHED_RESULT_ROWS
+    """Largest request, as entity rows x feature views, whose feature views are read
+    through shared BatchGetItem requests. Set to 0 to always read one feature view
+    at a time."""
 
     max_pool_connections: int = 50
     """Max number of connections for async Dynamodb operations.
@@ -136,7 +187,7 @@ class DynamoDBOnlineStore(OnlineStore):
     async def initialize(self, config: RepoConfig):
         online_config = config.online_store
 
-        await self._get_aiodynamodb_client(
+        client = await self._get_aiodynamodb_client(
             online_config.region,
             online_config.max_pool_connections,
             online_config.keepalive_timeout,
@@ -146,6 +197,27 @@ class DynamoDBOnlineStore(OnlineStore):
             online_config.retry_mode,
             online_config.endpoint_url,
         )
+
+        if online_config.warmup_connections:
+            # Concurrent calls, so that each one needs its own connection; a
+            # sequential call would reuse the connection of the previous one.
+            # describe_endpoints is not tied to a table and, unlike
+            # describe_limits, has no documented once-a-minute call limit.
+            results = await asyncio.gather(
+                *(
+                    client.describe_endpoints()
+                    for _ in range(online_config.max_pool_connections)
+                ),
+                return_exceptions=True,
+            )
+            errors = [r for r in results if isinstance(r, BaseException)]
+            if errors:
+                logger.warning(
+                    "Failed to warmup %d of %d DynamoDB connections",
+                    len(errors),
+                    len(results),
+                    exc_info=errors[0],
+                )
 
     async def close(self):
         await self._aiodynamodb_close()
@@ -201,12 +273,10 @@ class DynamoDBOnlineStore(OnlineStore):
         return self._aioboto_client
 
     async def _aiodynamodb_close(self):
-        if self._aioboto_client:
-            await self._aioboto_client.close()
-            self._aioboto_client = None
         if self._aioboto_context_stack:
             await self._aioboto_context_stack.aclose()
             self._aioboto_context_stack = None
+        self._aioboto_client = None
         if self._aioboto_session:
             self._aioboto_session = None
 
@@ -233,18 +303,45 @@ class DynamoDBOnlineStore(OnlineStore):
 
     @staticmethod
     def _update_tags(dynamodb_client, table_name: str, new_tags: list[dict[str, str]]):
+        """Update DynamoDB table tags using a diff-based approach.
+
+        Instead of removing all tags and re-adding them (which is vulnerable to
+        the eventual-consistency window between UntagResource and TagResource),
+        this method computes the minimal set of changes needed:
+
+        - Only removes tags that are no longer present in new_tags.
+        - Only adds/updates tags whose value has changed or that are new.
+
+        This avoids the race condition described in
+        https://github.com/feast-dev/feast/issues/6418 where calling
+        TagResource immediately after UntagResource can leave a table with no
+        tags due to DynamoDB's asynchronous tag operations.
+        """
         table_arn = dynamodb_client.describe_table(TableName=table_name)["Table"][
             "TableArn"
         ]
         current_tags = dynamodb_client.list_tags_of_resource(ResourceArn=table_arn)[
             "Tags"
         ]
-        if current_tags:
-            remove_keys = [tag["Key"] for tag in current_tags]
-            dynamodb_client.untag_resource(ResourceArn=table_arn, TagKeys=remove_keys)
 
-        if new_tags:
-            dynamodb_client.tag_resource(ResourceArn=table_arn, Tags=new_tags)
+        current_tag_map = {tag["Key"]: tag["Value"] for tag in current_tags}
+        new_tag_map = {tag["Key"]: tag["Value"] for tag in new_tags}
+
+        # Remove only tags that are no longer in new_tags
+        keys_to_remove = [k for k in current_tag_map if k not in new_tag_map]
+        # Add / update only tags whose value is new or has changed
+        tags_to_add = [
+            {"Key": k, "Value": v}
+            for k, v in new_tag_map.items()
+            if current_tag_map.get(k) != v
+        ]
+
+        if keys_to_remove:
+            dynamodb_client.untag_resource(
+                ResourceArn=table_arn, TagKeys=keys_to_remove
+            )
+        if tags_to_add:
+            dynamodb_client.tag_resource(ResourceArn=table_arn, Tags=tags_to_add)
 
     def update(
         self,
@@ -348,6 +445,31 @@ class DynamoDBOnlineStore(OnlineStore):
                 dynamodb_resource,
                 _get_table_name(online_config, config, table_to_delete),
             )
+
+    def plan(
+        self, config: RepoConfig, desired_registry_proto: RegistryProto
+    ) -> List[InfraObject]:
+        online_config = config.online_store
+        assert isinstance(online_config, DynamoDBOnlineStoreConfig)
+
+        # feature_views and stream_feature_views are distinct proto types
+        # (FeatureViewProto vs StreamFeatureViewProto); each needs its
+        # matching from_proto(), not one applied to both indiscriminately.
+        views = [
+            FeatureView.from_proto(view)
+            for view in desired_registry_proto.feature_views
+        ] + [
+            StreamFeatureView.from_proto(view)
+            for view in desired_registry_proto.stream_feature_views
+        ]
+        return [
+            DynamoDBTable(
+                name=_get_table_name(online_config, config, view),
+                region=online_config.region,
+                endpoint_url=online_config.endpoint_url,
+            )
+            for view in views
+        ]
 
     def teardown(
         self,
@@ -479,33 +601,71 @@ class DynamoDBOnlineStore(OnlineStore):
             online_config.endpoint_url,
             online_config.session_based_auth,
         )
-        table_instance = dynamodb_resource.Table(
-            _get_table_name(online_config, config, table)
-        )
+        table_name = _get_table_name(online_config, config, table)
 
         batch_size = online_config.batch_size
         entity_ids = self._to_entity_ids(config, entity_keys)
-        entity_ids_iter = iter(entity_ids)
-        result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
 
+        # Split entity_ids into batches upfront
+        batches: List[List[str]] = []
+        entity_ids_iter = iter(entity_ids)
         while True:
             batch = list(itertools.islice(entity_ids_iter, batch_size))
-
-            # No more items to insert
-            if len(batch) == 0:
+            if not batch:
                 break
+            batches.append(batch)
+
+        if not batches:
+            return []
+
+        # For single batch, no parallelization overhead needed
+        if len(batches) == 1:
             batch_entity_ids = self._to_resource_batch_get_payload(
-                online_config, table_instance.name, batch
+                online_config, table_name, batches[0], requested_features
             )
-            response = dynamodb_resource.batch_get_item(
-                RequestItems=batch_entity_ids,
+            response = dynamodb_resource.batch_get_item(RequestItems=batch_entity_ids)
+            return self._process_batch_get_response(table_name, response, batches[0])
+
+        # Execute batch requests in parallel for multiple batches
+        # Note: boto3 clients ARE thread-safe, so we can share a single client
+        # https://docs.aws.amazon.com/boto3/latest/guide/clients.html#multithreading-or-multiprocessing-with-clients
+        dynamodb_client = self._get_dynamodb_client(
+            online_config.region,
+            online_config.endpoint_url,
+            online_config.session_based_auth,
+        )
+
+        def fetch_batch(batch: List[str]) -> Dict[str, Any]:
+            batch_entity_ids = self._to_client_batch_get_payload(
+                online_config, table_name, batch, requested_features
             )
+            return dynamodb_client.batch_get_item(RequestItems=batch_entity_ids)
+
+        # Use ThreadPoolExecutor for parallel I/O
+        max_workers = min(len(batches), online_config.max_read_workers)
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            responses = list(executor.map(fetch_batch, batches))
+
+        # Process responses and merge results in order
+        # Client responses need deserialization (unlike resource responses)
+        if self._type_deserializer is None:
+            self._type_deserializer = TypeDeserializer()
+        deserialize = self._type_deserializer.deserialize
+
+        def to_tbl_resp(raw_client_response):
+            return {
+                "entity_id": deserialize(raw_client_response["entity_id"]),
+                "event_ts": deserialize(raw_client_response["event_ts"]),
+                "values": deserialize(raw_client_response["values"]),
+            }
+
+        result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
+        for batch, response in zip(batches, responses):
             batch_result = self._process_batch_get_response(
-                table_instance.name,
-                response,
-                batch,
+                table_name, response, batch, to_tbl_response=to_tbl_resp
             )
             result.extend(batch_result)
+
         return result
 
     async def online_read_async(
@@ -556,7 +716,7 @@ class DynamoDBOnlineStore(OnlineStore):
             if not batch:
                 break
             entity_id_batch = self._to_client_batch_get_payload(
-                online_config, table_name, batch
+                online_config, table_name, batch, requested_features
             )
             batches.append(batch)
             entity_id_batches.append(entity_id_batch)
@@ -591,6 +751,271 @@ class DynamoDBOnlineStore(OnlineStore):
             result_batches.append(result_batch)
 
         return list(itertools.chain(*result_batches))
+
+    def _read_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Read every requested feature view through shared BatchGetItem requests.
+
+        The generic path reads one feature view after another, with at least one
+        BatchGetItem request each. Each feature view lives in its own table here, and
+        a BatchGetItem request can read from several tables at once, so the keys of
+        every view are packed into the same requests, which are sent in parallel.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return super()._read_features_per_fv(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+
+        online_config = config.online_store
+        assert isinstance(online_config, DynamoDBOnlineStoreConfig)
+
+        reads = self._prepare_batched_reads(
+            config, grouped_refs, join_key_values, entity_name_to_join_key_map
+        )
+        request_items = self._to_batched_request_items(online_config, reads)
+
+        # boto3 clients are thread-safe, so the requests can share one client.
+        dynamodb_client = self._get_dynamodb_client(
+            online_config.region,
+            online_config.endpoint_url,
+            online_config.session_based_auth,
+        )
+
+        def fetch_batch(batch_request_items: Dict[str, Any]) -> Dict[str, Any]:
+            return dynamodb_client.batch_get_item(RequestItems=batch_request_items)
+
+        if len(request_items) <= 1:
+            responses = [fetch_batch(items) for items in request_items]
+        else:
+            max_workers = min(len(request_items), online_config.max_read_workers)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                responses = list(executor.map(fetch_batch, request_items))
+
+        self._populate_from_batched_responses(
+            reads,
+            responses,
+            online_features_response,
+            full_feature_names,
+            include_feature_view_version_metadata,
+        )
+
+    async def _read_features_per_fv_async(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Async version of :meth:`_read_features_per_fv`.
+
+        The generic async path already sends the per-view requests concurrently.
+        Packing them still replaces at least one request per view with as few as one
+        in total.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return await super()._read_features_per_fv_async(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+
+        online_config = config.online_store
+        assert isinstance(online_config, DynamoDBOnlineStoreConfig)
+
+        reads = self._prepare_batched_reads(
+            config, grouped_refs, join_key_values, entity_name_to_join_key_map
+        )
+        request_items = self._to_batched_request_items(online_config, reads)
+
+        client = await self._get_aiodynamodb_client(
+            online_config.region,
+            online_config.max_pool_connections,
+            online_config.keepalive_timeout,
+            online_config.connect_timeout,
+            online_config.read_timeout,
+            online_config.total_max_retry_attempts,
+            online_config.retry_mode,
+            online_config.endpoint_url,
+        )
+        responses = await asyncio.gather(
+            *[
+                client.batch_get_item(RequestItems=batch_request_items)
+                for batch_request_items in request_items
+            ]
+        )
+
+        self._populate_from_batched_responses(
+            reads,
+            responses,
+            online_features_response,
+            full_feature_names,
+            include_feature_view_version_metadata,
+        )
+
+    @staticmethod
+    def _should_batch(
+        config: RepoConfig, grouped_refs: List, join_key_values: Dict
+    ) -> bool:
+        """Whether to read this request's feature views through shared requests.
+
+        A single view has nothing to share requests with, so it keeps the generic
+        path. The size check is estimated from the request shape rather than from the
+        resolved keys, so that deciding against batching costs nothing. The number of
+        entity rows in the request is an upper bound on the unique keys any one view
+        will read. See :data:`MAX_BATCHED_RESULT_ROWS`.
+        """
+        if len(grouped_refs) < 2:
+            return False
+        entity_rows = max(
+            (len(values) for values in join_key_values.values()), default=0
+        )
+        return (
+            entity_rows * len(grouped_refs)
+            <= config.online_store.max_batched_result_rows
+        )
+
+    def _prepare_batched_reads(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+    ) -> List[_BatchedRead]:
+        """Resolve the table and entity ids each feature view needs before reading.
+
+        Feature views can be keyed on different entities, so the entity ids are
+        computed per view rather than shared.
+        """
+        online_config = config.online_store
+        reads = []
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+            reads.append(
+                _BatchedRead(
+                    table=table,
+                    requested_features=requested_features,
+                    table_name=_get_table_name(online_config, config, table),
+                    entity_ids=self._to_entity_ids(config, entity_key_protos),
+                    idxs=idxs,
+                    output_len=output_len,
+                )
+            )
+        return reads
+
+    @staticmethod
+    def _to_batched_request_items(
+        online_config: DynamoDBOnlineStoreConfig, reads: List[_BatchedRead]
+    ) -> List[Dict[str, Any]]:
+        """Pack the keys of every feature view into as few requests as possible.
+
+        ``batch_size`` caps the keys of one BatchGetItem request across all of its
+        tables. A request must not repeat a key within a table, so views that share a
+        table, such as one feature view requested under two aliases, are read once,
+        projecting the union of their requested features.
+        """
+        features_by_table: Dict[str, Optional[List[str]]] = {}
+        entity_ids_by_table: Dict[str, Dict[str, None]] = {}
+        for read in reads:
+            if read.table_name not in features_by_table:
+                features_by_table[read.table_name] = read.requested_features or None
+                entity_ids_by_table[read.table_name] = {}
+            else:
+                features = features_by_table[read.table_name]
+                features_by_table[read.table_name] = (
+                    list(dict.fromkeys(features + read.requested_features))
+                    if features and read.requested_features
+                    else None
+                )
+            entity_ids_by_table[read.table_name].update(dict.fromkeys(read.entity_ids))
+
+        keys = [
+            (table_name, entity_id)
+            for table_name, entity_ids in entity_ids_by_table.items()
+            for entity_id in entity_ids
+        ]
+        batch_size = online_config.batch_size
+        request_items: List[Dict[str, Any]] = []
+        for start in range(0, len(keys), batch_size):
+            batch_by_table: Dict[str, List[str]] = defaultdict(list)
+            for table_name, entity_id in keys[start : start + batch_size]:
+                batch_by_table[table_name].append(entity_id)
+            batch_request_items: Dict[str, Any] = {}
+            for table_name, batch in batch_by_table.items():
+                batch_request_items.update(
+                    DynamoDBOnlineStore._to_client_batch_get_payload(
+                        online_config, table_name, batch, features_by_table[table_name]
+                    )
+                )
+            request_items.append(batch_request_items)
+        return request_items
+
+    def _populate_from_batched_responses(
+        self,
+        reads: List[_BatchedRead],
+        responses: Sequence[Dict[str, Any]],
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Split the responses by table and hand each view its rows in key order.
+
+        BatchGetItem returns items in no particular order, and a request can mix
+        tables, so the items are indexed by table and entity id first.
+        """
+        if self._type_deserializer is None:
+            self._type_deserializer = TypeDeserializer()
+        deserialize = self._type_deserializer.deserialize
+
+        rows_by_table: Dict[
+            str, Dict[str, Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]
+        ] = defaultdict(dict)
+        for response in responses:
+            for table_name, items in response.get("Responses", {}).items():
+                table_rows = rows_by_table[table_name]
+                for item in items:
+                    table_rows[deserialize(item["entity_id"])] = self._to_read_row(
+                        deserialize(item["event_ts"]), deserialize(item["values"])
+                    )
+
+        for read in reads:
+            table_rows = rows_by_table.get(read.table_name, {})
+            utils._populate_response_from_feature_data(
+                read.requested_features,
+                [
+                    table_rows.get(entity_id, (None, None))
+                    for entity_id in read.entity_ids
+                ],
+                read.idxs,
+                online_features_response,
+                full_feature_names,
+                read.table,
+                read.output_len,
+                include_feature_view_version_metadata,
+            )
 
     def _get_dynamodb_client(
         self,
@@ -689,21 +1114,21 @@ class DynamoDBOnlineStore(OnlineStore):
         for idx, entity_id in enumerate(batch):
             tbl_res = response_dict.get(entity_id)
             if tbl_res is not None:
-                # Parse feature values
-                features: Dict[str, ValueProto] = {}
-                values_data = tbl_res["values"]
-                for feature_name, value_bin in values_data.items():
-                    val = ValueProto()
-                    val.ParseFromString(value_bin.value)
-                    features[feature_name] = val
-
-                # Parse timestamp and set result
-                result[idx] = (
-                    datetime.fromisoformat(tbl_res["event_ts"]),
-                    features,
-                )
+                result[idx] = self._to_read_row(tbl_res["event_ts"], tbl_res["values"])
 
         return result
+
+    @staticmethod
+    def _to_read_row(
+        event_ts: str, values: Dict[str, Any]
+    ) -> Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]:
+        """Parse one stored item's timestamp and serialized feature values."""
+        features: Dict[str, ValueProto] = {}
+        for feature_name, value_bin in values.items():
+            val = ValueProto()
+            val.ParseFromString(value_bin.value)
+            features[feature_name] = val
+        return datetime.fromisoformat(event_ts), features
 
     @staticmethod
     def _to_entity_ids(config: RepoConfig, entity_keys: List[EntityKeyProto]):
@@ -717,22 +1142,393 @@ class DynamoDBOnlineStore(OnlineStore):
         ]
 
     @staticmethod
-    def _to_resource_batch_get_payload(online_config, table_name, batch):
-        return {
-            table_name: {
-                "Keys": [{"entity_id": entity_id} for entity_id in batch],
-                "ConsistentRead": online_config.consistent_reads,
-            }
+    def _to_resource_batch_get_payload(
+        online_config, table_name, batch, requested_features=None
+    ):
+        payload: Dict[str, Any] = {
+            "Keys": [{"entity_id": entity_id} for entity_id in batch],
+            "ConsistentRead": online_config.consistent_reads,
         }
+        projection = DynamoDBOnlineStore._build_projection_expression(
+            requested_features
+        )
+        if projection:
+            payload["ProjectionExpression"] = projection["ProjectionExpression"]
+            payload["ExpressionAttributeNames"] = projection["ExpressionAttributeNames"]
+        return {table_name: payload}
 
     @staticmethod
-    def _to_client_batch_get_payload(online_config, table_name, batch):
-        return {
-            table_name: {
-                "Keys": [{"entity_id": {"S": entity_id}} for entity_id in batch],
-                "ConsistentRead": online_config.consistent_reads,
-            }
+    def _to_client_batch_get_payload(
+        online_config, table_name, batch, requested_features=None
+    ):
+        payload: Dict[str, Any] = {
+            "Keys": [{"entity_id": {"S": entity_id}} for entity_id in batch],
+            "ConsistentRead": online_config.consistent_reads,
         }
+        projection = DynamoDBOnlineStore._build_projection_expression(
+            requested_features
+        )
+        if projection:
+            payload["ProjectionExpression"] = projection["ProjectionExpression"]
+            payload["ExpressionAttributeNames"] = projection["ExpressionAttributeNames"]
+        return {table_name: payload}
+
+    @staticmethod
+    def _build_projection_expression(
+        requested_features: Optional[List[str]],
+    ) -> Optional[Dict[str, Any]]:
+        if not requested_features:
+            return None
+        attr_names: Dict[str, str] = {
+            "#entity_id": "entity_id",
+            "#event_ts": "event_ts",
+            "#vals": "values",
+        }
+        projections = ["#entity_id", "#event_ts"]
+        for i, feat in enumerate(requested_features):
+            alias = f"#feat{i}"
+            attr_names[alias] = feat
+            projections.append(f"#vals.{alias}")
+        return {
+            "ProjectionExpression": ", ".join(projections),
+            "ExpressionAttributeNames": attr_names,
+        }
+
+    def update_online_store(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        update_expressions: Dict[str, str],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """
+        Update features in DynamoDB using UpdateItem with custom UpdateExpression.
+
+        This method provides DynamoDB-specific list update functionality using
+        native UpdateItem operations with list_append and other expressions.
+
+        Args:
+            config: The RepoConfig for the current FeatureStore.
+            table: Feast FeatureView.
+            data: Feature data to update. Each tuple contains an entity key,
+                  feature values, event timestamp, and optional created timestamp.
+            update_expressions: Dict mapping feature names to DynamoDB update expressions.
+                Examples:
+                - "transactions": "list_append(transactions, :new_val)"
+                - "recent_items": "list_append(:new_val, recent_items)"  # prepend
+            progress: Optional progress callback function.
+        """
+        online_config = config.online_store
+        assert isinstance(online_config, DynamoDBOnlineStoreConfig)
+
+        dynamodb_resource = self._get_dynamodb_resource(
+            online_config.region,
+            online_config.endpoint_url,
+            online_config.session_based_auth,
+        )
+
+        table_instance = dynamodb_resource.Table(
+            _get_table_name(online_config, config, table)
+        )
+
+        # Process each entity update
+        for entity_key, features, timestamp, _ in _latest_data_to_write(data):
+            entity_id = compute_entity_id(
+                entity_key,
+                entity_key_serialization_version=config.entity_key_serialization_version,
+            )
+
+            self._update_item_with_expression(
+                table_instance,
+                entity_id,
+                features,
+                timestamp,
+                update_expressions,
+                config,
+            )
+
+            if progress:
+                progress(1)
+
+    async def update_online_store_async(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        update_expressions: Dict[str, str],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """
+        Async version of update_online_store.
+        """
+        online_config = config.online_store
+        assert isinstance(online_config, DynamoDBOnlineStoreConfig)
+
+        table_name = _get_table_name(online_config, config, table)
+        client = await self._get_aiodynamodb_client(
+            online_config.region,
+            online_config.max_pool_connections,
+            online_config.keepalive_timeout,
+            online_config.connect_timeout,
+            online_config.read_timeout,
+            online_config.total_max_retry_attempts,
+            online_config.retry_mode,
+            online_config.endpoint_url,
+        )
+
+        # Process each entity update
+        for entity_key, features, timestamp, _ in _latest_data_to_write(data):
+            entity_id = compute_entity_id(
+                entity_key,
+                entity_key_serialization_version=config.entity_key_serialization_version,
+            )
+
+            await self._update_item_with_expression_async(
+                client,
+                table_name,
+                entity_id,
+                features,
+                timestamp,
+                update_expressions,
+                config,
+            )
+
+            if progress:
+                progress(1)
+
+    def _update_item_with_expression(
+        self,
+        table_instance,
+        entity_id: str,
+        features: Dict[str, ValueProto],
+        timestamp: datetime,
+        update_expressions: Dict[str, str],
+        config: RepoConfig,
+    ):
+        """Execute DynamoDB UpdateItem with list operations via read-modify-write."""
+        # Read existing item to get current values for list operations
+        existing_values: Dict[str, ValueProto] = {}
+        item_exists = False
+        try:
+            response = table_instance.get_item(Key={"entity_id": entity_id})
+            if "Item" in response:
+                item_exists = True
+                if "values" in response["Item"]:
+                    for feat_name, val_bin in response["Item"]["values"].items():
+                        val = ValueProto()
+                        val.ParseFromString(val_bin.value)
+                        existing_values[feat_name] = val
+        except ClientError as e:
+            logger.error(f"Failed to read item {entity_id}: {e}")
+            raise
+
+        # Build final feature values by applying list operations
+        final_features: Dict[str, ValueProto] = {}
+        for feature_name, value_proto in features.items():
+            if feature_name in update_expressions:
+                final_features[feature_name] = self._apply_list_operation(
+                    existing_values.get(feature_name),
+                    value_proto,
+                    update_expressions[feature_name],
+                )
+            else:
+                final_features[feature_name] = value_proto
+
+        # For new items, use put_item
+        if not item_exists:
+            item = {
+                "entity_id": entity_id,
+                "event_ts": str(utils.make_tzaware(timestamp)),
+                "values": {k: v.SerializeToString() for k, v in final_features.items()},
+            }
+            table_instance.put_item(Item=item)
+            return
+
+        # Build UpdateExpression for existing items
+        update_expr_parts: list[str] = []
+        expression_attribute_values: Dict[str, Any] = {}
+        expression_attribute_names: Dict[str, str] = {
+            "#values": "values",
+            "#event_ts": "event_ts",
+        }
+
+        update_expr_parts.append("#event_ts = :event_ts")
+        expression_attribute_values[":event_ts"] = str(utils.make_tzaware(timestamp))
+
+        for feature_name, value_proto in final_features.items():
+            feat_attr = f"#feat_{feature_name}"
+            val_name = f":val_{feature_name}"
+            expression_attribute_names[feat_attr] = feature_name
+            expression_attribute_values[val_name] = value_proto.SerializeToString()  # type: ignore[assignment]
+            update_expr_parts.append(f"#values.{feat_attr} = {val_name}")
+
+        try:
+            table_instance.update_item(
+                Key={"entity_id": entity_id},
+                UpdateExpression="SET " + ", ".join(update_expr_parts),
+                ExpressionAttributeNames=expression_attribute_names,
+                ExpressionAttributeValues=expression_attribute_values,
+            )
+        except ClientError as e:
+            logger.error(f"Failed to update item {entity_id}: {e}")
+            raise
+
+    def _apply_list_operation(
+        self, existing: Optional[ValueProto], new_value: ValueProto, update_expr: str
+    ) -> ValueProto:
+        """Apply list operation (append/prepend) and return merged ValueProto."""
+        result = ValueProto()
+        is_prepend = update_expr.strip().startswith("list_append(:new_val")
+        existing_list = self._extract_list_values(existing) if existing else []
+        new_list = self._extract_list_values(new_value)
+        merged = new_list + existing_list if is_prepend else existing_list + new_list
+        self._set_list_values(result, new_value, merged)
+        return result
+
+    def _extract_list_values(self, value_proto: ValueProto) -> list:
+        """Extract list values from ValueProto."""
+        if value_proto.HasField("string_list_val"):
+            return list(value_proto.string_list_val.val)
+        elif value_proto.HasField("int32_list_val"):
+            return list(value_proto.int32_list_val.val)
+        elif value_proto.HasField("int64_list_val"):
+            return list(value_proto.int64_list_val.val)
+        elif value_proto.HasField("float_list_val"):
+            return list(value_proto.float_list_val.val)
+        elif value_proto.HasField("double_list_val"):
+            return list(value_proto.double_list_val.val)
+        elif value_proto.HasField("bool_list_val"):
+            return list(value_proto.bool_list_val.val)
+        elif value_proto.HasField("bytes_list_val"):
+            return list(value_proto.bytes_list_val.val)
+        elif value_proto.HasField("map_list_val"):
+            return list(value_proto.map_list_val.val)
+        elif value_proto.HasField("json_list_val"):
+            return list(value_proto.json_list_val.val)
+        elif value_proto.HasField("struct_list_val"):
+            return list(value_proto.struct_list_val.val)
+        return []
+
+    def _set_list_values(
+        self, result: ValueProto, template: ValueProto, values: list
+    ) -> None:
+        """Set list values on result ValueProto based on template type."""
+        if template.HasField("string_list_val"):
+            result.string_list_val.val.extend(values)
+        elif template.HasField("int32_list_val"):
+            result.int32_list_val.val.extend(values)
+        elif template.HasField("int64_list_val"):
+            result.int64_list_val.val.extend(values)
+        elif template.HasField("float_list_val"):
+            result.float_list_val.val.extend(values)
+        elif template.HasField("double_list_val"):
+            result.double_list_val.val.extend(values)
+        elif template.HasField("bool_list_val"):
+            result.bool_list_val.val.extend(values)
+        elif template.HasField("bytes_list_val"):
+            result.bytes_list_val.val.extend(values)
+        elif template.HasField("map_list_val"):
+            result.map_list_val.val.extend(values)
+        elif template.HasField("json_list_val"):
+            result.json_list_val.val.extend(values)
+        elif template.HasField("struct_list_val"):
+            result.struct_list_val.val.extend(values)
+
+    async def _update_item_with_expression_async(
+        self,
+        client,
+        table_name: str,
+        entity_id: str,
+        features: Dict[str, ValueProto],
+        timestamp: datetime,
+        update_expressions: Dict[str, str],
+        config: RepoConfig,
+    ):
+        """Async version of _update_item_with_expression."""
+        # Read existing item
+        existing_values: Dict[str, ValueProto] = {}
+        item_exists = False
+        try:
+            response = await client.get_item(
+                TableName=table_name, Key={"entity_id": {"S": entity_id}}
+            )
+            if "Item" in response:
+                item_exists = True
+                if "values" in response["Item"] and "M" in response["Item"]["values"]:
+                    for feat_name, val_data in response["Item"]["values"]["M"].items():
+                        if "B" in val_data:
+                            val = ValueProto()
+                            val.ParseFromString(val_data["B"])
+                            existing_values[feat_name] = val
+        except ClientError as e:
+            logger.error(f"Failed to read item {entity_id}: {e}")
+            raise
+
+        # Build final feature values
+        final_features: Dict[str, ValueProto] = {}
+        for feature_name, value_proto in features.items():
+            if feature_name in update_expressions:
+                final_features[feature_name] = self._apply_list_operation(
+                    existing_values.get(feature_name),
+                    value_proto,
+                    update_expressions[feature_name],
+                )
+            else:
+                final_features[feature_name] = value_proto
+
+        # For new items, use put_item
+        if not item_exists:
+            item = {
+                "entity_id": {"S": entity_id},
+                "event_ts": {"S": str(utils.make_tzaware(timestamp))},
+                "values": {
+                    "M": {
+                        k: {"B": v.SerializeToString()}
+                        for k, v in final_features.items()
+                    }
+                },
+            }
+            await client.put_item(TableName=table_name, Item=item)
+            return
+
+        # Build UpdateExpression for existing items
+        update_expr_parts: list[str] = []
+        expression_attribute_values: Dict[str, Any] = {}
+        expression_attribute_names: Dict[str, str] = {
+            "#values": "values",
+            "#event_ts": "event_ts",
+        }
+
+        update_expr_parts.append("#event_ts = :event_ts")
+        expression_attribute_values[":event_ts"] = {
+            "S": str(utils.make_tzaware(timestamp))
+        }
+
+        for feature_name, value_proto in final_features.items():
+            feat_attr = f"#feat_{feature_name}"
+            val_name = f":val_{feature_name}"
+            expression_attribute_names[feat_attr] = feature_name
+            expression_attribute_values[val_name] = {
+                "B": value_proto.SerializeToString()
+            }
+            update_expr_parts.append(f"#values.{feat_attr} = {val_name}")
+
+        try:
+            await client.update_item(
+                TableName=table_name,
+                Key={"entity_id": {"S": entity_id}},
+                UpdateExpression="SET " + ", ".join(update_expr_parts),
+                ExpressionAttributeNames=expression_attribute_names,
+                ExpressionAttributeValues=expression_attribute_values,
+            )
+        except ClientError as e:
+            logger.error(f"Failed to update item {entity_id}: {e}")
+            raise
 
 
 # Global async client functions removed - now using instance methods
@@ -777,9 +1573,74 @@ def _initialize_dynamodb_resource(
 def _get_table_name(
     online_config: DynamoDBOnlineStoreConfig, config: RepoConfig, table: FeatureView
 ) -> str:
-    return online_config.table_name_template.format(
-        project=config.project, table_name=table.name
+    table_name = compute_versioned_name(
+        table, config.registry.enable_online_feature_view_versioning
     )
+    return online_config.table_name_template.format(
+        project=config.project, table_name=table_name
+    )
+
+
+DYNAMODB_INFRA_OBJECT_CLASS_TYPE = "feast.infra.online_stores.dynamodb.DynamoDBTable"
+
+
+class DynamoDBTable(InfraObject):
+    """
+    A DynamoDB table managed by Feast, reported by DynamoDBOnlineStore.plan()
+    so `feast plan` can show DynamoDB table changes.
+
+    Uses the InfraObject proto's CustomInfra field rather than a dedicated
+    proto message, since that field exists precisely to let online stores
+    add InfraObject support without changing the core InfraObject proto.
+
+    Note: `feast apply` does not call update()/teardown() on this object --
+    DynamoDBOnlineStore.update()/teardown() perform the actual table
+    creation and deletion directly (see FeatureStore._should_use_plan(),
+    which gates the new diff-based apply path to the local/sqlite provider
+    only). update()/teardown() here are no-ops that satisfy InfraObject's
+    abstract interface.
+    """
+
+    def __init__(self, name: str, region: str, endpoint_url: Optional[str] = None):
+        super().__init__(name)
+        self.region = region
+        self.endpoint_url = endpoint_url
+
+    def to_infra_object_proto(self) -> InfraObjectProto:
+        return InfraObjectProto(
+            infra_object_class_type=DYNAMODB_INFRA_OBJECT_CLASS_TYPE,
+            custom_infra=InfraObjectProto.CustomInfra(field=self.to_proto()),
+        )
+
+    def to_proto(self) -> bytes:
+        return json.dumps(
+            {
+                "name": self.name,
+                "region": self.region,
+                "endpoint_url": self.endpoint_url,
+            }
+        ).encode("utf-8")
+
+    @staticmethod
+    def from_infra_object_proto(
+        infra_object_proto: InfraObjectProto,
+    ) -> "DynamoDBTable":
+        return DynamoDBTable.from_proto(infra_object_proto.custom_infra.field)
+
+    @staticmethod
+    def from_proto(serialized: bytes) -> "DynamoDBTable":
+        payload = json.loads(serialized.decode("utf-8"))
+        return DynamoDBTable(
+            name=payload["name"],
+            region=payload["region"],
+            endpoint_url=payload.get("endpoint_url"),
+        )
+
+    def update(self) -> None:
+        pass
+
+    def teardown(self) -> None:
+        pass
 
 
 def _delete_table_idempotent(

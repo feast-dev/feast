@@ -3,9 +3,9 @@ import logging
 import threading
 import warnings
 from abc import abstractmethod
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import Lock
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from feast.base_feature_view import BaseFeatureView
 from feast.data_source import DataSource
@@ -15,6 +15,7 @@ from feast.feature_view import FeatureView
 from feast.infra.infra_object import Infra
 from feast.infra.registry import proto_registry_utils
 from feast.infra.registry.base_registry import BaseRegistry
+from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.permission import Permission
 from feast.project import Project
@@ -22,7 +23,7 @@ from feast.project_metadata import ProjectMetadata
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.saved_dataset import SavedDataset, ValidationReference
 from feast.stream_feature_view import StreamFeatureView
-from feast.utils import _utc_now
+from feast.utils import _utc_now, to_naive_utc
 
 logger = logging.getLogger(__name__)
 
@@ -35,11 +36,23 @@ class CachingRegistry(BaseRegistry):
         self.cached_registry_proto_ttl = timedelta(
             seconds=cache_ttl_seconds if cache_ttl_seconds is not None else 0
         )
+        self.cached_registry_proto_created: Optional[datetime] = None
+        if cache_mode == "none":
+            # Every read goes to the backend, so skip the initial full load.
+            return
         self.cached_registry_proto = self.proto()
         self.cached_registry_proto_created = _utc_now()
         if cache_mode == "thread":
             self._start_thread_async_refresh(cache_ttl_seconds)
             atexit.register(self._exit_handler)
+
+    def _use_cache(self, allow_cache: bool) -> bool:
+        """Whether a read should be served from the in-memory registry cache.
+
+        With ``cache_mode="none"`` the cache is never populated, so reads
+        always query the backend, even when ``allow_cache=True``.
+        """
+        return allow_cache and self.cache_mode != "none"
 
     @abstractmethod
     def _get_data_source(self, name: str, project: str) -> DataSource:
@@ -48,7 +61,7 @@ class CachingRegistry(BaseRegistry):
     def get_data_source(
         self, name: str, project: str, allow_cache: bool = False
     ) -> DataSource:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_data_source(
                 self.cached_registry_proto, name, project
@@ -67,7 +80,7 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[DataSource]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_data_sources(
                 self.cached_registry_proto, project, tags
@@ -79,7 +92,7 @@ class CachingRegistry(BaseRegistry):
         pass
 
     def get_entity(self, name: str, project: str, allow_cache: bool = False) -> Entity:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_entity(
                 self.cached_registry_proto, name, project
@@ -98,7 +111,7 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[Entity]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_entities(
                 self.cached_registry_proto, project, tags
@@ -112,7 +125,7 @@ class CachingRegistry(BaseRegistry):
     def get_any_feature_view(
         self, name: str, project: str, allow_cache: bool = False
     ) -> BaseFeatureView:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_any_feature_view(
                 self.cached_registry_proto, name, project
@@ -121,7 +134,11 @@ class CachingRegistry(BaseRegistry):
 
     @abstractmethod
     def _list_all_feature_views(
-        self, project: str, tags: Optional[dict[str, str]]
+        self,
+        project: str,
+        tags: Optional[dict[str, str]],
+        updated_since: Optional[datetime] = None,
+        **kwargs: Any,
     ) -> List[BaseFeatureView]:
         pass
 
@@ -130,13 +147,28 @@ class CachingRegistry(BaseRegistry):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        skip_udf: bool = False,
+        updated_since: Optional[datetime] = None,
     ) -> List[BaseFeatureView]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
-            return proto_registry_utils.list_all_feature_views(
-                self.cached_registry_proto, project, tags
+            feature_views = proto_registry_utils.list_all_feature_views(
+                self.cached_registry_proto, project, tags, skip_udf=skip_udf
             )
-        return self._list_all_feature_views(project, tags)
+            if updated_since is not None:
+                # last_updated_timestamp from proto is offset-naive UTC; normalise for comparison
+                cutoff = to_naive_utc(updated_since)
+                feature_views = [
+                    fv
+                    for fv in feature_views
+                    if fv.last_updated_timestamp is not None
+                    and fv.last_updated_timestamp >= cutoff
+                ]
+        else:
+            feature_views = self._list_all_feature_views(
+                project, tags, updated_since=updated_since, skip_udf=skip_udf
+            )
+        return feature_views
 
     @abstractmethod
     def _get_feature_view(self, name: str, project: str) -> FeatureView:
@@ -145,7 +177,7 @@ class CachingRegistry(BaseRegistry):
     def get_feature_view(
         self, name: str, project: str, allow_cache: bool = False
     ) -> FeatureView:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_feature_view(
                 self.cached_registry_proto, name, project
@@ -154,7 +186,7 @@ class CachingRegistry(BaseRegistry):
 
     @abstractmethod
     def _list_feature_views(
-        self, project: str, tags: Optional[dict[str, str]]
+        self, project: str, tags: Optional[dict[str, str]], **kwargs: Any
     ) -> List[FeatureView]:
         pass
 
@@ -163,13 +195,14 @@ class CachingRegistry(BaseRegistry):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        skip_udf: bool = False,
     ) -> List[FeatureView]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_feature_views(
-                self.cached_registry_proto, project, tags
+                self.cached_registry_proto, project, tags, skip_udf=skip_udf
             )
-        return self._list_feature_views(project, tags)
+        return self._list_feature_views(project, tags, skip_udf=skip_udf)
 
     @abstractmethod
     def _get_on_demand_feature_view(
@@ -180,7 +213,7 @@ class CachingRegistry(BaseRegistry):
     def get_on_demand_feature_view(
         self, name: str, project: str, allow_cache: bool = False
     ) -> OnDemandFeatureView:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_on_demand_feature_view(
                 self.cached_registry_proto, name, project
@@ -189,7 +222,7 @@ class CachingRegistry(BaseRegistry):
 
     @abstractmethod
     def _list_on_demand_feature_views(
-        self, project: str, tags: Optional[dict[str, str]]
+        self, project: str, tags: Optional[dict[str, str]], **kwargs: Any
     ) -> List[OnDemandFeatureView]:
         pass
 
@@ -198,13 +231,14 @@ class CachingRegistry(BaseRegistry):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        skip_udf: bool = False,
     ) -> List[OnDemandFeatureView]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_on_demand_feature_views(
-                self.cached_registry_proto, project, tags
+                self.cached_registry_proto, project, tags, skip_udf=skip_udf
             )
-        return self._list_on_demand_feature_views(project, tags)
+        return self._list_on_demand_feature_views(project, tags, skip_udf=skip_udf)
 
     @abstractmethod
     def _get_stream_feature_view(self, name: str, project: str) -> StreamFeatureView:
@@ -213,7 +247,7 @@ class CachingRegistry(BaseRegistry):
     def get_stream_feature_view(
         self, name: str, project: str, allow_cache: bool = False
     ) -> StreamFeatureView:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_stream_feature_view(
                 self.cached_registry_proto, name, project
@@ -222,7 +256,7 @@ class CachingRegistry(BaseRegistry):
 
     @abstractmethod
     def _list_stream_feature_views(
-        self, project: str, tags: Optional[dict[str, str]]
+        self, project: str, tags: Optional[dict[str, str]], **kwargs: Any
     ) -> List[StreamFeatureView]:
         pass
 
@@ -231,13 +265,47 @@ class CachingRegistry(BaseRegistry):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        skip_udf: bool = False,
     ) -> List[StreamFeatureView]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_stream_feature_views(
+                self.cached_registry_proto, project, tags, skip_udf=skip_udf
+            )
+        return self._list_stream_feature_views(project, tags, skip_udf=skip_udf)
+
+    @abstractmethod
+    def _get_label_view(self, name: str, project: str) -> LabelView:
+        pass
+
+    def get_label_view(
+        self, name: str, project: str, allow_cache: bool = False
+    ) -> LabelView:
+        if self._use_cache(allow_cache):
+            self._refresh_cached_registry_if_necessary()
+            return proto_registry_utils.get_label_view(
+                self.cached_registry_proto, name, project
+            )
+        return self._get_label_view(name, project)
+
+    @abstractmethod
+    def _list_label_views(
+        self, project: str, tags: Optional[dict[str, str]], **kwargs: Any
+    ) -> List[LabelView]:
+        pass
+
+    def list_label_views(
+        self,
+        project: str,
+        allow_cache: bool = False,
+        tags: Optional[dict[str, str]] = None,
+    ) -> List[LabelView]:
+        if self._use_cache(allow_cache):
+            self._refresh_cached_registry_if_necessary()
+            return proto_registry_utils.list_label_views(
                 self.cached_registry_proto, project, tags
             )
-        return self._list_stream_feature_views(project, tags)
+        return self._list_label_views(project, tags)
 
     @abstractmethod
     def _get_feature_service(self, name: str, project: str) -> FeatureService:
@@ -246,7 +314,7 @@ class CachingRegistry(BaseRegistry):
     def get_feature_service(
         self, name: str, project: str, allow_cache: bool = False
     ) -> FeatureService:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_feature_service(
                 self.cached_registry_proto, name, project
@@ -265,7 +333,7 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[FeatureService]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_feature_services(
                 self.cached_registry_proto, project, tags
@@ -279,7 +347,7 @@ class CachingRegistry(BaseRegistry):
     def get_saved_dataset(
         self, name: str, project: str, allow_cache: bool = False
     ) -> SavedDataset:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_saved_dataset(
                 self.cached_registry_proto, name, project
@@ -288,7 +356,11 @@ class CachingRegistry(BaseRegistry):
 
     @abstractmethod
     def _list_saved_datasets(
-        self, project: str, tags: Optional[dict[str, str]] = None
+        self,
+        project: str,
+        tags: Optional[dict[str, str]] = None,
+        namespace: Optional[str] = None,
+        collection: Optional[str] = None,
     ) -> List[SavedDataset]:
         pass
 
@@ -297,13 +369,21 @@ class CachingRegistry(BaseRegistry):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        namespace: Optional[str] = None,
+        collection: Optional[str] = None,
     ) -> List[SavedDataset]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_saved_datasets(
-                self.cached_registry_proto, project, tags
+                self.cached_registry_proto,
+                project,
+                tags,
+                namespace=namespace,
+                collection=collection,
             )
-        return self._list_saved_datasets(project, tags)
+        return self._list_saved_datasets(
+            project, tags, namespace=namespace, collection=collection
+        )
 
     @abstractmethod
     def _get_validation_reference(self, name: str, project: str) -> ValidationReference:
@@ -312,7 +392,7 @@ class CachingRegistry(BaseRegistry):
     def get_validation_reference(
         self, name: str, project: str, allow_cache: bool = False
     ) -> ValidationReference:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_validation_reference(
                 self.cached_registry_proto, name, project
@@ -331,7 +411,7 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[ValidationReference]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_validation_references(
                 self.cached_registry_proto, project, tags
@@ -349,7 +429,7 @@ class CachingRegistry(BaseRegistry):
             "list_project_metadata is deprecated and will be removed in a future version. Use list_projects() and get_project() methods instead.",
             DeprecationWarning,
         )
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_project_metadata(
                 self.cached_registry_proto, project
@@ -370,7 +450,7 @@ class CachingRegistry(BaseRegistry):
     def get_permission(
         self, name: str, project: str, allow_cache: bool = False
     ) -> Permission:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_permission(
                 self.cached_registry_proto, name, project
@@ -389,7 +469,7 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[Permission]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_permissions(
                 self.cached_registry_proto, project, tags
@@ -405,7 +485,7 @@ class CachingRegistry(BaseRegistry):
         name: str,
         allow_cache: bool = False,
     ) -> Project:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.get_project(self.cached_registry_proto, name)
         return self._get_project(name)
@@ -419,44 +499,47 @@ class CachingRegistry(BaseRegistry):
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
     ) -> List[Project]:
-        if allow_cache:
+        if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
             return proto_registry_utils.list_projects(self.cached_registry_proto, tags)
         return self._list_projects(tags)
 
+    def list_feature_view_versions(
+        self, name: str, project: str
+    ) -> List[Dict[str, Any]]:
+        raise NotImplementedError(
+            "list_feature_view_versions is not implemented for this registry"
+        )
+
     def refresh(self, project: Optional[str] = None):
+        if self.cache_mode == "none":
+            return
         try:
             self.cached_registry_proto = self.proto()
             self.cached_registry_proto_created = _utc_now()
         except Exception as e:
             logger.debug(f"Error while refreshing registry: {e}", exc_info=True)
 
+    def is_cache_valid(self) -> bool:
+        if (
+            self.cached_registry_proto is None
+            or self.cached_registry_proto == RegistryProto()
+        ):
+            return False
+        if (
+            not hasattr(self, "cached_registry_proto_created")
+            or self.cached_registry_proto_created is None
+        ):
+            return False
+        if self.cached_registry_proto_ttl.total_seconds() > 0 and _utc_now() > (
+            self.cached_registry_proto_created + self.cached_registry_proto_ttl
+        ):
+            return False
+        return True
+
     def _refresh_cached_registry_if_necessary(self):
         if self.cache_mode == "sync":
-
-            def is_cache_expired():
-                if (
-                    self.cached_registry_proto is None
-                    or self.cached_registry_proto == RegistryProto()
-                ):
-                    return True
-
-                # Cache is expired if creation time is None
-                if (
-                    not hasattr(self, "cached_registry_proto_created")
-                    or self.cached_registry_proto_created is None
-                ):
-                    return True
-
-                # Cache is expired if TTL > 0 and current time exceeds creation + TTL
-                if self.cached_registry_proto_ttl.total_seconds() > 0 and _utc_now() > (
-                    self.cached_registry_proto_created + self.cached_registry_proto_ttl
-                ):
-                    return True
-
-                return False
-
-            if is_cache_expired():
+            if not self.is_cache_valid():
                 if not self._refresh_lock.acquire(blocking=False):
                     logger.debug(
                         "Skipping refresh if lock is already held by another thread"

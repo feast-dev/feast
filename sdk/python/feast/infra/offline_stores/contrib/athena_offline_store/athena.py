@@ -66,6 +66,8 @@ class AthenaOfflineStoreConfig(FeastConfigBaseModel):
 
 
 class AthenaOfflineStore(OfflineStore):
+    supports_filter_by_created_timestamp = True
+
     @staticmethod
     def pull_latest_from_table_or_query(
         config: RepoConfig,
@@ -168,7 +170,7 @@ class AthenaOfflineStore(OfflineStore):
             end_date_str,
             timestamp_field,
             date_partition_column,
-            cast_style="raw",
+            cast_style="timestamp",
             quote_fields=False,
         )
 
@@ -195,6 +197,7 @@ class AthenaOfflineStore(OfflineStore):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool = False,
+        filter_by_created_timestamp: bool = False,
     ) -> RetrievalJob:
         assert isinstance(config.offline_store, AthenaOfflineStoreConfig)
         for fv in feature_views:
@@ -252,6 +255,7 @@ class AthenaOfflineStore(OfflineStore):
                 entity_df_columns=entity_schema.keys(),
                 query_template=MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN,
                 full_feature_names=full_feature_names,
+                filter_by_created_timestamp=filter_by_created_timestamp,
             )
 
             try:
@@ -572,7 +576,7 @@ WITH entity_dataframe AS (
             {% if featureview.entities %}
             ,(
                 {% for entity in featureview.entities %}
-                    CAST({{entity}} as VARCHAR) ||
+                    CAST(LENGTH(CAST({{entity}} AS VARCHAR)) AS VARCHAR) || ':' || CAST({{entity}} AS VARCHAR) ||
                 {% endfor %}
                 CAST({{entity_df_event_timestamp_col}} AS VARCHAR)
             ) AS {{featureview.name}}__entity_row_unique_id
@@ -651,6 +655,10 @@ WITH entity_dataframe AS (
         AND subquery.event_timestamp >= entity_dataframe.entity_timestamp - {{ featureview.ttl }} * interval '1' second
         {% endif %}
 
+        {% if filter_by_created_timestamp and featureview.created_timestamp_column %}
+        AND subquery.created_timestamp <= entity_dataframe.entity_timestamp
+        {% endif %}
+
         {% for entity in featureview.entities %}
         AND subquery.{{ entity }} = entity_dataframe.{{ entity }}
         {% endfor %}
@@ -678,10 +686,7 @@ WITH entity_dataframe AS (
  Thus we only need to compute the latest timestamp of each feature.
 */
 {{ featureview.name }}__latest AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        {{featureview.name}}__entity_row_unique_id
+    SELECT *
     FROM
     (
         SELECT base.*,
@@ -702,19 +707,12 @@ WITH entity_dataframe AS (
 ),
 
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 {{ featureview.name }}__cleaned AS (
-    SELECT base.*
-    FROM {{ featureview.name }}__base as base
-    INNER JOIN {{ featureview.name }}__latest as latest
-    ON TRUE
-        AND base.{{featureview.name}}__entity_row_unique_id = latest.{{featureview.name}}__entity_row_unique_id
-        AND base.event_timestamp = latest.event_timestamp
-        {% if featureview.created_timestamp_column %}
-        AND base.created_timestamp = latest.created_timestamp
-        {% endif %}
+    SELECT * FROM {{ featureview.name }}__latest
 ){% if loop.last %}{% else %}, {% endif %}
 
 

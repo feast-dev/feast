@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
@@ -41,6 +41,18 @@ class ColumnInfo:
         Get the created timestamp column from the context.
         """
         return self._get_mapped_column(self.created_ts_col)
+
+    @property
+    def join_keys_columns(self) -> List[str]:
+        """
+        Get the join keys, mapped through field_mapping to their post-rename
+        column names. Use this when looking up columns on a DataFrame that has
+        already had its source columns renamed (e.g. inside DAG nodes that
+        consume the output of a source-read node).
+        """
+        if not self.field_mapping:
+            return list(self.join_keys)
+        return [self.field_mapping.get(key, key) for key in self.join_keys]
 
     def _get_mapped_column(self, column: Optional[str]) -> Optional[str]:
         """
@@ -91,3 +103,5 @@ class ExecutionContext:
     entity_defs: List[Entity]
     entity_df: Union[pd.DataFrame, None] = None
     node_outputs: Dict[str, DAGValue] = field(default_factory=dict)
+    node_states: Dict[str, Any] = field(default_factory=dict)
+    incremental_initialized: bool = False

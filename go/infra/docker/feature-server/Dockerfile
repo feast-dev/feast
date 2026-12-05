@@ -1,4 +1,5 @@
-FROM golang:1.24.12
+FROM golang:1.26.10-trixie AS builder
+ENV GOTOOLCHAIN=auto
 
 # Update the package list and install the ca-certificates package
 RUN apt-get update && apt-get install -y ca-certificates
@@ -22,6 +23,25 @@ RUN find ./protos -name "*.proto" \
 
 # Build the Go application
 RUN go build -o feast ./go/main.go
+
+# Ship only the server binary on a slim base, so the Go toolchain, compilers and
+# kernel headers of the build image are not part of the published image. The
+# runtime uses the same Debian release as the builder, so the cgo-linked binary
+# finds a matching glibc.
+FROM debian:trixie-slim
+
+# Update the package list, apply pending Debian security updates (the slim
+# base image can lag behind them, e.g. openssl, libc6 and zlib1g), and install
+# ca-certificates and libbrotli1 (patched version addressing DSA-6582-1).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates libbrotli1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set the current working directory inside the container
+WORKDIR /app
+
+COPY --from=builder /app/feast ./feast
 
 # Expose ports
 EXPOSE 8080

@@ -18,6 +18,7 @@ from feast.protos.feast.core.FeatureService_pb2 import (
     FeatureService as FeatureServiceProto,
 )
 from feast.protos.feast.core.FeatureView_pb2 import FeatureView as FeatureViewProto
+from feast.protos.feast.core.LabelView_pb2 import LabelView as LabelViewProto
 from feast.protos.feast.core.OnDemandFeatureView_pb2 import (
     OnDemandFeatureView as OnDemandFeatureViewProto,
 )
@@ -112,6 +113,7 @@ FeastObjectProto = TypeVar(
     FeatureServiceProto,
     OnDemandFeatureViewProto,
     StreamFeatureViewProto,
+    LabelViewProto,
     ValidationReferenceProto,
     SavedDatasetProto,
     PermissionProto,
@@ -119,6 +121,20 @@ FeastObjectProto = TypeVar(
 
 
 FIELDS_TO_IGNORE = {"project"}
+
+# Message fields where "unset" and "set with all default values" mean different
+# things. Protobuf compares both as equal by value, so check presence too.
+PRESENCE_AWARE_FIELDS = {"online_config"}
+
+
+def _presence_changed(
+    current_spec: FeastObjectSpecProto, new_spec: FeastObjectSpecProto, field: str
+) -> bool:
+    if field not in PRESENCE_AWARE_FIELDS:
+        return False
+    return cast(Any, current_spec).HasField(field) != cast(Any, new_spec).HasField(
+        field
+    )
 
 
 def diff_registry_objects(
@@ -145,7 +161,9 @@ def diff_registry_objects(
         for _field in current_spec.DESCRIPTOR.fields:
             if _field.name in FIELDS_TO_IGNORE:
                 continue
-            elif getattr(current_spec, _field.name) != getattr(new_spec, _field.name):
+            elif getattr(current_spec, _field.name) != getattr(
+                new_spec, _field.name
+            ) or _presence_changed(current_spec, new_spec, _field.name):
                 if _field.name == "feature_transformation":
                     current_spec = cast(OnDemandFeatureViewSpec, current_spec)
                     new_spec = cast(OnDemandFeatureViewSpec, new_spec)
@@ -154,7 +172,8 @@ def diff_registry_objects(
                         current_spec.feature_transformation.user_defined_function
                     )
                     if (
-                        current_spec.HasField("user_defined_function")
+                        hasattr(current_spec, "user_defined_function")
+                        and current_spec.HasField("user_defined_function")
                         and not feature_transformation_udf
                     ):
                         deprecated_udf = current_spec.user_defined_function
@@ -314,6 +333,7 @@ def apply_diff_to_registry(
     registry_diff: RegistryDiff,
     project: str,
     commit: bool = True,
+    no_promote: bool = False,
 ):
     """
     Applies the given diff to the given Feast project in the registry.
@@ -323,6 +343,9 @@ def apply_diff_to_registry(
         registry_diff: The diff to apply.
         project: Feast project to be updated.
         commit: Whether the change should be persisted immediately
+        no_promote: If True, save new feature view version snapshots without
+            promoting them to the active definition. New versions are accessible
+            only via explicit @v<N> reads.
     """
     for feast_object_diff in registry_diff.feast_object_diffs:
         # There is no need to delete the object on an update, since applying the new object
@@ -342,6 +365,7 @@ def apply_diff_to_registry(
                 FeastObjectType.FEATURE_VIEW,
                 FeastObjectType.ON_DEMAND_FEATURE_VIEW,
                 FeastObjectType.STREAM_FEATURE_VIEW,
+                FeastObjectType.LABEL_VIEW,
             ]:
                 feature_view_obj = cast(
                     BaseFeatureView, feast_object_diff.current_feast_object
@@ -399,11 +423,13 @@ def apply_diff_to_registry(
                 FeastObjectType.FEATURE_VIEW,
                 FeastObjectType.ON_DEMAND_FEATURE_VIEW,
                 FeastObjectType.STREAM_FEATURE_VIEW,
+                FeastObjectType.LABEL_VIEW,
             ]:
                 registry.apply_feature_view(
                     cast(BaseFeatureView, feast_object_diff.new_feast_object),
                     project,
                     commit=False,
+                    no_promote=no_promote,
                 )
             elif feast_object_diff.feast_object_type == FeastObjectType.PERMISSION:
                 registry.apply_permission(

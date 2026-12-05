@@ -7,6 +7,7 @@ from feast.protos.feast.core import Entity_pb2 as feast_dot_core_dot_Entity__pb2
 from feast.protos.feast.core import FeatureService_pb2 as feast_dot_core_dot_FeatureService__pb2
 from feast.protos.feast.core import FeatureView_pb2 as feast_dot_core_dot_FeatureView__pb2
 from feast.protos.feast.core import InfraObject_pb2 as feast_dot_core_dot_InfraObject__pb2
+from feast.protos.feast.core import LabelView_pb2 as feast_dot_core_dot_LabelView__pb2
 from feast.protos.feast.core import OnDemandFeatureView_pb2 as feast_dot_core_dot_OnDemandFeatureView__pb2
 from feast.protos.feast.core import Permission_pb2 as feast_dot_core_dot_Permission__pb2
 from feast.protos.feast.core import Project_pb2 as feast_dot_core_dot_Project__pb2
@@ -67,6 +68,11 @@ class RegistryServerStub(object):
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.DeleteDataSourceRequest.SerializeToString,
                 response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                 )
+        self.ValidateDataSource = channel.unary_unary(
+                '/feast.registry.RegistryServer/ValidateDataSource',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceResponse.FromString,
+                )
         self.ApplyFeatureView = channel.unary_unary(
                 '/feast.registry.RegistryServer/ApplyFeatureView',
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ApplyFeatureViewRequest.SerializeToString,
@@ -117,6 +123,16 @@ class RegistryServerStub(object):
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListOnDemandFeatureViewsRequest.SerializeToString,
                 response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListOnDemandFeatureViewsResponse.FromString,
                 )
+        self.GetLabelView = channel.unary_unary(
+                '/feast.registry.RegistryServer/GetLabelView',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetLabelViewRequest.SerializeToString,
+                response_deserializer=feast_dot_core_dot_LabelView__pb2.LabelView.FromString,
+                )
+        self.ListLabelViews = channel.unary_unary(
+                '/feast.registry.RegistryServer/ListLabelViews',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsResponse.FromString,
+                )
         self.ApplyFeatureService = channel.unary_unary(
                 '/feast.registry.RegistryServer/ApplyFeatureService',
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ApplyFeatureServiceRequest.SerializeToString,
@@ -156,6 +172,26 @@ class RegistryServerStub(object):
                 '/feast.registry.RegistryServer/DeleteSavedDataset',
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.DeleteSavedDatasetRequest.SerializeToString,
                 response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+                )
+        self.CreateDatasetFromRetrieval = channel.unary_unary(
+                '/feast.registry.RegistryServer/CreateDatasetFromRetrieval',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalResponse.FromString,
+                )
+        self.GetDatasetData = channel.unary_unary(
+                '/feast.registry.RegistryServer/GetDatasetData',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataResponse.FromString,
+                )
+        self.GetDatasetJobStatus = channel.unary_unary(
+                '/feast.registry.RegistryServer/GetDatasetJobStatus',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusResponse.FromString,
+                )
+        self.ListDatasetJobs = channel.unary_unary(
+                '/feast.registry.RegistryServer/ListDatasetJobs',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsResponse.FromString,
                 )
         self.ApplyValidationReference = channel.unary_unary(
                 '/feast.registry.RegistryServer/ApplyValidationReference',
@@ -327,6 +363,12 @@ class RegistryServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ValidateDataSource(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ApplyFeatureView(self, request, context):
         """FeatureView RPCs
         """
@@ -391,6 +433,19 @@ class RegistryServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetLabelView(self, request, context):
+        """LabelView RPCs
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListLabelViews(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ApplyFeatureService(self, request, context):
         """FeatureService RPCs
         """
@@ -436,6 +491,31 @@ class RegistryServerServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def DeleteSavedDataset(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CreateDatasetFromRetrieval(self, request, context):
+        """SavedDataset Operation RPCs
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetDatasetData(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetDatasetJobStatus(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListDatasetJobs(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -627,6 +707,11 @@ def add_RegistryServerServicer_to_server(servicer, server):
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.DeleteDataSourceRequest.FromString,
                     response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
+            'ValidateDataSource': grpc.unary_unary_rpc_method_handler(
+                    servicer.ValidateDataSource,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceResponse.SerializeToString,
+            ),
             'ApplyFeatureView': grpc.unary_unary_rpc_method_handler(
                     servicer.ApplyFeatureView,
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ApplyFeatureViewRequest.FromString,
@@ -677,6 +762,16 @@ def add_RegistryServerServicer_to_server(servicer, server):
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListOnDemandFeatureViewsRequest.FromString,
                     response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListOnDemandFeatureViewsResponse.SerializeToString,
             ),
+            'GetLabelView': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetLabelView,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetLabelViewRequest.FromString,
+                    response_serializer=feast_dot_core_dot_LabelView__pb2.LabelView.SerializeToString,
+            ),
+            'ListLabelViews': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListLabelViews,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsResponse.SerializeToString,
+            ),
             'ApplyFeatureService': grpc.unary_unary_rpc_method_handler(
                     servicer.ApplyFeatureService,
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ApplyFeatureServiceRequest.FromString,
@@ -716,6 +811,26 @@ def add_RegistryServerServicer_to_server(servicer, server):
                     servicer.DeleteSavedDataset,
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.DeleteSavedDatasetRequest.FromString,
                     response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
+            ),
+            'CreateDatasetFromRetrieval': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateDatasetFromRetrieval,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalResponse.SerializeToString,
+            ),
+            'GetDatasetData': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetDatasetData,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataResponse.SerializeToString,
+            ),
+            'GetDatasetJobStatus': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetDatasetJobStatus,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusResponse.SerializeToString,
+            ),
+            'ListDatasetJobs': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListDatasetJobs,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsResponse.SerializeToString,
             ),
             'ApplyValidationReference': grpc.unary_unary_rpc_method_handler(
                     servicer.ApplyValidationReference,
@@ -979,6 +1094,23 @@ class RegistryServer(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def ValidateDataSource(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/ValidateDataSource',
+            feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.ValidateDataSourceResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def ApplyFeatureView(request,
             target,
             options=(),
@@ -1149,6 +1281,40 @@ class RegistryServer(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def GetLabelView(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/GetLabelView',
+            feast_dot_registry_dot_RegistryServer__pb2.GetLabelViewRequest.SerializeToString,
+            feast_dot_core_dot_LabelView__pb2.LabelView.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def ListLabelViews(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/ListLabelViews',
+            feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.ListLabelViewsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def ApplyFeatureService(request,
             target,
             options=(),
@@ -1281,6 +1447,74 @@ class RegistryServer(object):
         return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/DeleteSavedDataset',
             feast_dot_registry_dot_RegistryServer__pb2.DeleteSavedDatasetRequest.SerializeToString,
             google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def CreateDatasetFromRetrieval(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/CreateDatasetFromRetrieval',
+            feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.CreateDatasetFromRetrievalResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def GetDatasetData(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/GetDatasetData',
+            feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.GetDatasetDataResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def GetDatasetJobStatus(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/GetDatasetJobStatus',
+            feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.GetDatasetJobStatusResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def ListDatasetJobs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/ListDatasetJobs',
+            feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.ListDatasetJobsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

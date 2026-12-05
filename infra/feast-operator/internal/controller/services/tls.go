@@ -44,6 +44,9 @@ func (feast *FeastServices) setTlsDefaults() error {
 	if feast.isUiServer() {
 		tlsDefaults(appliedServices.UI.TLS)
 	}
+	if feast.isMcpServer() {
+		tlsDefaults(appliedServices.McpServer.TLS)
+	}
 	return nil
 }
 
@@ -67,6 +70,13 @@ func (feast *FeastServices) setOpenshiftTls() error {
 		appliedServices.UI.TLS = &feastdevv1.TlsConfigs{
 			SecretRef: &corev1.LocalObjectReference{
 				Name: feast.initFeastSvc(UIFeastType).Name + tlsNameSuffix,
+			},
+		}
+	}
+	if feast.mcpServerOpenshiftTls() {
+		appliedServices.McpServer.TLS = &feastdevv1.TlsConfigs{
+			SecretRef: &corev1.LocalObjectReference{
+				Name: feast.initFeastSvc(McpServerFeastType).Name + tlsNameSuffix,
 			},
 		}
 	}
@@ -114,7 +124,7 @@ func (feast *FeastServices) setOpenshiftTls() error {
 }
 
 func (feast *FeastServices) checkOpenshiftTls() (bool, error) {
-	if feast.offlineOpenshiftTls() || feast.onlineOpenshiftTls() || feast.localRegistryOpenshiftTls() || feast.uiOpenshiftTls() {
+	if feast.offlineOpenshiftTls() || feast.onlineOpenshiftTls() || feast.localRegistryOpenshiftTls() || feast.uiOpenshiftTls() || feast.mcpServerOpenshiftTls() {
 		return true, nil
 	}
 	return feast.remoteRegistryOpenshiftTls()
@@ -130,6 +140,8 @@ func (feast *FeastServices) isOpenShiftTls(feastType FeastServiceType) (isOpenSh
 		isOpenShift = feast.localRegistryOpenshiftTls()
 	case UIFeastType:
 		isOpenShift = feast.uiOpenshiftTls()
+	case McpServerFeastType:
+		isOpenShift = feast.mcpServerOpenshiftTls()
 	}
 
 	return
@@ -162,6 +174,12 @@ func (feast *FeastServices) onlineOpenshiftTls() bool {
 func (feast *FeastServices) uiOpenshiftTls() bool {
 	return isOpenShift &&
 		feast.isUiServer() && feast.Handler.FeatureStore.Spec.Services.UI.TLS == nil
+}
+
+// True if running in an openshift cluster and Tls not configured in the service Spec
+func (feast *FeastServices) mcpServerOpenshiftTls() bool {
+	return isOpenShift &&
+		feast.isMcpServer() && feast.Handler.FeatureStore.Spec.Services.McpServer.TLS == nil
 }
 
 // True if running in an openshift cluster and Tls not configured in the service Spec
@@ -209,7 +227,12 @@ func (feast *FeastServices) mountTlsConfigs(podSpec *corev1.PodSpec) {
 	feast.mountTlsConfig(OfflineFeastType, podSpec)
 	feast.mountTlsConfig(OnlineFeastType, podSpec)
 	feast.mountTlsConfig(UIFeastType, podSpec)
+	feast.mountTlsConfig(McpServerFeastType, podSpec)
 	feast.mountCustomCABundle(podSpec)
+	appliedSpec := feast.Handler.FeatureStore.Status.Applied
+	if appliedSpec.AuthzConfig != nil && appliedSpec.AuthzConfig.OidcAuthz != nil {
+		feast.mountOidcCACert(podSpec, appliedSpec.AuthzConfig.OidcAuthz)
+	}
 }
 
 func (feast *FeastServices) mountTlsConfig(feastType FeastServiceType, podSpec *corev1.PodSpec) {
@@ -224,12 +247,16 @@ func (feast *FeastServices) mountTlsConfig(feastType FeastServiceType, podSpec *
 				},
 			},
 		})
+		tlsMount := corev1.VolumeMount{
+			Name:      volName,
+			MountPath: GetTlsPath(feastType),
+			ReadOnly:  true,
+		}
 		if i, container := getContainerByType(feastType, *podSpec); container != nil {
-			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, corev1.VolumeMount{
-				Name:      volName,
-				MountPath: GetTlsPath(feastType),
-				ReadOnly:  true,
-			})
+			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, tlsMount)
+		}
+		for i := range podSpec.InitContainers {
+			podSpec.InitContainers[i].VolumeMounts = append(podSpec.InitContainers[i].VolumeMounts, tlsMount)
 		}
 	}
 }
@@ -245,12 +272,16 @@ func mountTlsRemoteRegistryConfig(podSpec *corev1.PodSpec, tls *feastdevv1.TlsRe
 				},
 			},
 		})
+		tlsMount := corev1.VolumeMount{
+			Name:      volName,
+			MountPath: GetTlsPath(RegistryFeastType),
+			ReadOnly:  true,
+		}
 		for i := range podSpec.Containers {
-			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, corev1.VolumeMount{
-				Name:      volName,
-				MountPath: GetTlsPath(RegistryFeastType),
-				ReadOnly:  true,
-			})
+			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, tlsMount)
+		}
+		for i := range podSpec.InitContainers {
+			podSpec.InitContainers[i].VolumeMounts = append(podSpec.InitContainers[i].VolumeMounts, tlsMount)
 		}
 	}
 }
@@ -267,24 +298,69 @@ func (feast *FeastServices) mountCustomCABundle(podSpec *corev1.PodSpec) {
 			},
 		})
 
+		caMount := corev1.VolumeMount{
+			Name:      customCaBundle.VolumeName,
+			MountPath: tlsPathCustomCABundle,
+			ReadOnly:  true,
+			SubPath:   "ca-bundle.crt",
+		}
+		odhCaMount := corev1.VolumeMount{
+			Name:      customCaBundle.VolumeName,
+			MountPath: tlsPathOdhCABundle,
+			ReadOnly:  true,
+			SubPath:   odhCaBundleKey,
+		}
 		for i := range podSpec.Containers {
-			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, corev1.VolumeMount{
-				Name:      customCaBundle.VolumeName,
-				MountPath: tlsPathCustomCABundle,
-				ReadOnly:  true,
-				SubPath:   "ca-bundle.crt",
-			})
+			podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, caMount, odhCaMount)
+		}
+		for i := range podSpec.InitContainers {
+			podSpec.InitContainers[i].VolumeMounts = append(podSpec.InitContainers[i].VolumeMounts, caMount, odhCaMount)
 		}
 
 		log.FromContext(feast.Handler.Context).Info("Mounted custom CA bundle ConfigMap to Feast pods.")
 	}
 }
 
+func (feast *FeastServices) mountOidcCACert(podSpec *corev1.PodSpec, oidcAuthz *feastdevv1.OidcAuthz) {
+	if oidcAuthz.CACertConfigMap == nil {
+		return
+	}
+	cmName := oidcAuthz.CACertConfigMap.Name
+	cmKey := oidcAuthz.CACertConfigMap.Key
+	if cmKey == "" {
+		cmKey = defaultCACertKey
+	}
+
+	podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+		Name: oidcCaVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: cmName},
+			},
+		},
+	})
+
+	mount := corev1.VolumeMount{
+		Name:      oidcCaVolumeName,
+		MountPath: tlsPathOidcCA,
+		ReadOnly:  true,
+		SubPath:   cmKey,
+	}
+	for i := range podSpec.Containers {
+		podSpec.Containers[i].VolumeMounts = append(podSpec.Containers[i].VolumeMounts, mount)
+	}
+	for i := range podSpec.InitContainers {
+		podSpec.InitContainers[i].VolumeMounts = append(podSpec.InitContainers[i].VolumeMounts, mount)
+	}
+
+	log.FromContext(feast.Handler.Context).Info("Mounted OIDC CA certificate ConfigMap to Feast pods.", "configMap", cmName, "key", cmKey)
+}
+
 // GetCustomCertificatesBundle retrieves the custom CA bundle ConfigMap if it exists when deployed with RHOAI or ODH
 func (feast *FeastServices) GetCustomCertificatesBundle() CustomCertificatesBundle {
 	var customCertificatesBundle CustomCertificatesBundle
 	configMapList := &corev1.ConfigMapList{}
-	labelSelector := client.MatchingLabels{caBundleAnnotation: "true"}
+	labelSelector := client.MatchingLabels{caBundleAnnotation: stringTrue}
 
 	err := feast.Handler.Client.List(
 		feast.Handler.Context,
@@ -322,7 +398,7 @@ func getPortStr(tls *feastdevv1.TlsConfigs) string {
 func tlsDefaults(tls *feastdevv1.TlsConfigs) {
 	if tls.IsTLS() {
 		if len(tls.SecretKeyNames.TlsCrt) == 0 {
-			tls.SecretKeyNames.TlsCrt = "tls.crt"
+			tls.SecretKeyNames.TlsCrt = tlsCertKey
 		}
 		if len(tls.SecretKeyNames.TlsKey) == 0 {
 			tls.SecretKeyNames.TlsKey = "tls.key"

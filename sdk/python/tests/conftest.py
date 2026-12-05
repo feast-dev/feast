@@ -11,16 +11,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import importlib
 import logging
 import multiprocessing
 import os
 import random
-import sys
 import tempfile
 from datetime import timedelta
 from multiprocessing import Process
+from sys import platform
 from textwrap import dedent
-from typing import Any, Dict, List, Tuple, no_type_check
+from typing import Any, Dict, List, Optional, Tuple, no_type_check
 from unittest import mock
 
 import pandas as pd
@@ -36,81 +37,92 @@ from tests.data.data_creator import (
     create_document_dataset,
     create_image_dataset,
 )
-
-try:
-    from tests.integration.feature_repos.integration_test_repo_config import (  # noqa: E402
-        IntegrationTestRepoConfig,
-    )
-    from tests.integration.feature_repos.repo_configuration import (  # noqa: E402
-        AVAILABLE_OFFLINE_STORES,
-        AVAILABLE_ONLINE_STORES,
-        OFFLINE_STORE_TO_PROVIDER_CONFIG,
-        Environment,
-        TestData,
-        construct_test_environment,
-        construct_universal_feature_views,
-        construct_universal_test_data,
-    )
-    from tests.integration.feature_repos.universal.data_sources.file import (  # noqa: E402
-        FileDataSourceCreator,
-    )
-    from tests.integration.feature_repos.universal.entities import (  # noqa: E402
-        customer,
-        driver,
-        location,
-    )
-
-    _integration_test_deps_available = True
-except ModuleNotFoundError:
-    _integration_test_deps_available = False
-
-    IntegrationTestRepoConfig = None  # type: ignore[assignment]
-    AVAILABLE_OFFLINE_STORES = []  # type: ignore[assignment]
-    AVAILABLE_ONLINE_STORES = {}  # type: ignore[assignment]
-    OFFLINE_STORE_TO_PROVIDER_CONFIG = {}  # type: ignore[assignment]
-    Environment = Any  # type: ignore[assignment]
-    TestData = Any  # type: ignore[assignment]
-
-    def construct_test_environment(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-    def construct_universal_feature_views(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-    def construct_universal_test_data(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-    class FileDataSourceCreator:  # type: ignore[no-redef]
-        pass
-
-    def customer(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-    def driver(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-    def location(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Integration test dependencies are not available")
-
-
-try:
-    from tests.utils.auth_permissions_util import default_store
-except ModuleNotFoundError:
-
-    def default_store(*args, **kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("Auth test dependencies are not available")
-
-
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
-from tests.utils.ssl_certifcates_util import (
-    combine_trust_stores,
-    create_ca_trust_store,
-    generate_self_signed_cert,
-)
+
+IntegrationTestRepoConfig: Any = None
+Environment = Any
+TestData = Any
+AVAILABLE_OFFLINE_STORES: Any = None
+AVAILABLE_ONLINE_STORES: Any = None
+OFFLINE_STORE_TO_PROVIDER_CONFIG: Any = None
+construct_test_environment: Any = None
+construct_universal_feature_views: Any = None
+construct_universal_test_data: Any = None
+FileDataSourceCreator: Any = None
+customer: Any = None
+driver: Any = None
+location: Any = None
+_universal_deps_missing_reason: Optional[str] = None
+
+
+def _load_universal_feature_repo_deps() -> bool:
+    global IntegrationTestRepoConfig
+    global Environment
+    global TestData
+    global AVAILABLE_OFFLINE_STORES
+    global AVAILABLE_ONLINE_STORES
+    global OFFLINE_STORE_TO_PROVIDER_CONFIG
+    global construct_test_environment
+    global construct_universal_feature_views
+    global construct_universal_test_data
+    global FileDataSourceCreator
+    global customer
+    global driver
+    global location
+    global _universal_deps_missing_reason
+
+    if IntegrationTestRepoConfig is not None:
+        return True
+
+    try:
+        integration_config = importlib.import_module(
+            "tests.universal.feature_repos.integration_test_repo_config"
+        )
+        repo_configuration = importlib.import_module(
+            "tests.universal.feature_repos.repo_configuration"
+        )
+        file_data_sources = importlib.import_module(
+            "tests.universal.feature_repos.universal.data_sources.file"
+        )
+        entities = importlib.import_module(
+            "tests.universal.feature_repos.universal.entities"
+        )
+    except ModuleNotFoundError as e:
+        _universal_deps_missing_reason = (
+            f"Optional integration test dependency is not installed: {e.name}"
+        )
+        return False
+
+    IntegrationTestRepoConfig = integration_config.IntegrationTestRepoConfig
+    Environment = repo_configuration.Environment
+    TestData = repo_configuration.TestData
+    AVAILABLE_OFFLINE_STORES = repo_configuration.AVAILABLE_OFFLINE_STORES
+    AVAILABLE_ONLINE_STORES = repo_configuration.AVAILABLE_ONLINE_STORES
+    OFFLINE_STORE_TO_PROVIDER_CONFIG = (
+        repo_configuration.OFFLINE_STORE_TO_PROVIDER_CONFIG
+    )
+    construct_test_environment = repo_configuration.construct_test_environment
+    construct_universal_feature_views = (
+        repo_configuration.construct_universal_feature_views
+    )
+    construct_universal_test_data = repo_configuration.construct_universal_test_data
+    FileDataSourceCreator = file_data_sources.FileDataSourceCreator
+    customer = entities.customer
+    driver = entities.driver
+    location = entities.location
+    _universal_deps_missing_reason = None
+    return True
+
+
+def _skip_missing_universal_feature_repo_deps() -> None:
+    if not _load_universal_feature_repo_deps():
+        pytest.skip(
+            _universal_deps_missing_reason
+            or "Optional integration test dependencies are not installed"
+        )
+
 
 logger = logging.getLogger(__name__)
-
-os.environ.setdefault("IS_TEST", "True")
 
 level = logging.INFO
 logging.basicConfig(
@@ -130,7 +142,7 @@ for logger_name in logging.root.manager.loggerDict:  # type: ignore
 
 
 def pytest_configure(config):
-    if sys.platform == "darwin" or sys.platform.startswith("win"):
+    if platform == "darwin" or platform.startswith("win"):
         multiprocessing.set_start_method("spawn", force=True)
     else:
         multiprocessing.set_start_method("fork")
@@ -145,6 +157,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "universal_offline_stores: mark tests that can be run against different offline stores",
+    )
+    config.addinivalue_line(
+        "markers",
+        "ray_offline_stores_only: mark tests that currently only work with Ray offline store",
     )
 
 
@@ -233,6 +249,7 @@ def start_test_local_server(repo_path: str, port: int):
 
 @pytest.fixture
 def environment(request, worker_id):
+    _skip_missing_universal_feature_repo_deps()
     e = construct_test_environment(
         request.param,
         worker_id=worker_id,
@@ -252,6 +269,7 @@ def environment(request, worker_id):
 
 @pytest.fixture
 def vectordb_environment(request, worker_id):
+    _skip_missing_universal_feature_repo_deps()
     e = construct_test_environment(
         request.param,
         worker_id=worker_id,
@@ -284,109 +302,109 @@ def pytest_generate_tests(metafunc: pytest.Metafunc):
 
     See more examples at https://docs.pytest.org/en/6.2.x/example/parametrize.html#paramexamples
 
+    We also utilize indirect parametrization here. Since `environment` is a fixture,
+    when we call metafunc.parametrize("environment", ..., indirect=True) we actually
+    parametrizing this "environment" fixture and not the test itself.
+    Moreover, by utilizing `_config_cache` we are able to share `environment` fixture between different tests.
+    In order for pytest to group tests together (and share environment fixture)
+    parameter should point to the same Python object (hence, we use _config_cache dict to store those objects).
     """
-    if "environment" not in metafunc.fixturenames:
-        return
+    if "environment" in metafunc.fixturenames:
+        if not _load_universal_feature_repo_deps():
+            metafunc.parametrize(
+                "environment",
+                [
+                    pytest.param(
+                        None,
+                        marks=pytest.mark.skip(
+                            reason=_universal_deps_missing_reason
+                            or "Optional integration test dependencies are not installed"
+                        ),
+                    )
+                ],
+                indirect=True,
+                ids=["missing_optional_integration_deps"],
+            )
+            return
 
-    if not _integration_test_deps_available:
-        metafunc.parametrize(
-            "environment",
-            [
-                pytest.param(
-                    None,
-                    marks=pytest.mark.skip(
-                        reason="Integration test dependencies are not available"
+        markers = {m.name: m for m in metafunc.definition.own_markers}
+        offline_stores = None
+        if "universal_offline_stores" in markers:
+            # Offline stores can be explicitly requested
+            if "only" in markers["universal_offline_stores"].kwargs:
+                offline_stores = [
+                    OFFLINE_STORE_TO_PROVIDER_CONFIG.get(store_name)
+                    for store_name in markers["universal_offline_stores"].kwargs["only"]
+                    if store_name in OFFLINE_STORE_TO_PROVIDER_CONFIG
+                ]
+            else:
+                offline_stores = AVAILABLE_OFFLINE_STORES
+        else:
+            # default offline store for testing online store dimension
+            offline_stores = [("local", FileDataSourceCreator)]
+
+        online_stores = None
+        if "universal_online_stores" in markers:
+            # Online stores can be explicitly requested
+            if "only" in markers["universal_online_stores"].kwargs:
+                online_stores = [
+                    AVAILABLE_ONLINE_STORES.get(store_name)
+                    for store_name in markers["universal_online_stores"].kwargs["only"]
+                    if store_name in AVAILABLE_ONLINE_STORES
+                ]
+            else:
+                online_stores = AVAILABLE_ONLINE_STORES.values()
+
+        if online_stores is None:
+            # No online stores requested -> setting the default or first available
+            online_stores = [
+                AVAILABLE_ONLINE_STORES.get(
+                    "redis",
+                    AVAILABLE_ONLINE_STORES.get(
+                        "sqlite", next(iter(AVAILABLE_ONLINE_STORES.values()))
                     ),
                 )
-            ],
-            indirect=True,
-            ids=["no-integration-deps"],
+            ]
+
+        extra_dimensions: List[Dict[str, Any]] = [{}]
+
+        if "python_server" in metafunc.fixturenames:
+            extra_dimensions.extend([{"python_feature_server": True}])
+
+        configs = []
+        if offline_stores:
+            for provider, offline_store_creator in offline_stores:
+                for online_store, online_store_creator in online_stores:
+                    for dim in extra_dimensions:
+                        config = {
+                            "provider": provider,
+                            "offline_store_creator": offline_store_creator,
+                            "online_store": online_store,
+                            "online_store_creator": online_store_creator,
+                            **dim,
+                        }
+
+                        c = IntegrationTestRepoConfig(**config)
+
+                        if c not in _config_cache:
+                            marks = [
+                                pytest.mark.xdist_group(name=m)
+                                for m in c.offline_store_creator.xdist_groups()
+                            ]
+                            # Check if there are any test markers associated with the creator and add them.
+                            if c.offline_store_creator.test_markers():
+                                marks.extend(c.offline_store_creator.test_markers())
+
+                            _config_cache[c] = pytest.param(c, marks=marks)
+
+                        configs.append(_config_cache[c])
+        else:
+            # No offline stores requested -> setting the default or first available
+            offline_stores = [("local", FileDataSourceCreator)]
+
+        metafunc.parametrize(
+            "environment", configs, indirect=True, ids=[str(c) for c in configs]
         )
-        return
-
-    own_markers = getattr(metafunc.definition, "own_markers", None)
-    marker_iter = (
-        own_markers if own_markers is not None else metafunc.definition.iter_markers()
-    )
-    markers = {m.name: m for m in marker_iter}
-
-    offline_stores = None
-    if "universal_offline_stores" in markers:
-        # Offline stores can be explicitly requested
-        if "only" in markers["universal_offline_stores"].kwargs:
-            offline_stores = [
-                OFFLINE_STORE_TO_PROVIDER_CONFIG.get(store_name)
-                for store_name in markers["universal_offline_stores"].kwargs["only"]
-                if store_name in OFFLINE_STORE_TO_PROVIDER_CONFIG
-            ]
-        else:
-            offline_stores = AVAILABLE_OFFLINE_STORES
-    else:
-        # default offline store for testing online store dimension
-        offline_stores = [("local", FileDataSourceCreator)]
-
-    online_stores = None
-    if "universal_online_stores" in markers:
-        # Online stores can be explicitly requested
-        if "only" in markers["universal_online_stores"].kwargs:
-            online_stores = [
-                AVAILABLE_ONLINE_STORES.get(store_name)
-                for store_name in markers["universal_online_stores"].kwargs["only"]
-                if store_name in AVAILABLE_ONLINE_STORES
-            ]
-        else:
-            online_stores = AVAILABLE_ONLINE_STORES.values()
-
-    if online_stores is None:
-        # No online stores requested -> setting the default or first available
-        online_stores = [
-            AVAILABLE_ONLINE_STORES.get(
-                "redis",
-                AVAILABLE_ONLINE_STORES.get(
-                    "sqlite", next(iter(AVAILABLE_ONLINE_STORES.values()))
-                ),
-            )
-        ]
-
-    extra_dimensions: List[Dict[str, Any]] = [{}]
-
-    if "python_server" in metafunc.fixturenames:
-        extra_dimensions.extend([{"python_feature_server": True}])
-
-    configs = []
-    if offline_stores:
-        for provider, offline_store_creator in offline_stores:
-            for online_store, online_store_creator in online_stores:
-                for dim in extra_dimensions:
-                    config = {
-                        "provider": provider,
-                        "offline_store_creator": offline_store_creator,
-                        "online_store": online_store,
-                        "online_store_creator": online_store_creator,
-                        **dim,
-                    }
-
-                    c = IntegrationTestRepoConfig(**config)
-
-                    if c not in _config_cache:
-                        marks = [
-                            pytest.mark.xdist_group(name=m)
-                            for m in c.offline_store_creator.xdist_groups()
-                        ]
-                        # Check if there are any test markers associated with the creator and add them.
-                        if c.offline_store_creator.test_markers():
-                            marks.extend(c.offline_store_creator.test_markers())
-
-                        _config_cache[c] = pytest.param(c, marks=marks)
-
-                    configs.append(_config_cache[c])
-    else:
-        # No offline stores requested -> setting the default or first available
-        offline_stores = [("local", FileDataSourceCreator)]
-
-    metafunc.parametrize(
-        "environment", configs, indirect=True, ids=[str(c) for c in configs]
-    )
 
 
 @pytest.fixture
@@ -429,6 +447,7 @@ def feature_server_endpoint(environment):
 
 @pytest.fixture
 def universal_data_sources(environment) -> TestData:
+    _skip_missing_universal_feature_repo_deps()
     return construct_universal_test_data(environment)
 
 
@@ -452,6 +471,7 @@ def feature_store_for_online_retrieval(
     Returns a feature store that is ready for online retrieval, along with entity rows and feature
     refs that can be used to query for online features.
     """
+    _skip_missing_universal_feature_repo_deps()
     fs = environment.feature_store
     entities, datasets, data_sources = universal_data_sources
     feature_views = construct_universal_feature_views(data_sources)
@@ -493,6 +513,9 @@ def fake_ingest_data():
         "conv_rate": [0.5],
         "acc_rate": [0.6],
         "avg_daily_trips": [4],
+        "driver_metadata": [None],
+        "driver_config": [None],
+        "driver_profile": [None],
         "event_timestamp": [pd.Timestamp(_utc_now()).round("ms")],
         "created": [pd.Timestamp(_utc_now()).round("ms")],
     }
@@ -533,6 +556,11 @@ def server_port():
 
 @pytest.fixture
 def feature_store(temp_dir, auth_config, applied_permissions):
+    try:
+        from tests.utils.auth_permissions_util import default_store
+    except ModuleNotFoundError as e:
+        pytest.skip(f"Optional auth test dependency is not installed: {e.name}")
+
     print(f"Creating store at {temp_dir}")
     return default_store(str(temp_dir), auth_config, applied_permissions)
 
@@ -597,6 +625,15 @@ def auth_config(request, is_integration_test):
 
 @pytest.fixture(scope="module")
 def tls_mode(request):
+    try:
+        from tests.utils.ssl_certifcates_util import (
+            combine_trust_stores,
+            create_ca_trust_store,
+            generate_self_signed_cert,
+        )
+    except ModuleNotFoundError as e:
+        pytest.skip(f"Optional TLS test dependency is not installed: {e.name}")
+
     is_tls_mode = request.param[0]
     output_combined_truststore_path = ""
 
