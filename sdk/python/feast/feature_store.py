@@ -2183,6 +2183,24 @@ class FeatureStore:
                     _feature_refs_for_provider.append(ref)
                     existing_refs.add(ref)
 
+        # The dependency refs added above are only needed to compute the ODFVs, so
+        # their columns are dropped from the result unless a requested feature or
+        # an entity_df column has the same name.
+        def _column_name(ref: str) -> str:
+            view_name, feature_name = ref.split(":", 1)
+            return (
+                f"{view_name}__{feature_name}" if full_feature_names else feature_name
+            )
+
+        kept_columns = {_column_name(ref) for ref in _feature_refs}
+        if isinstance(entity_df, pd.DataFrame):
+            kept_columns.update(entity_df.columns)
+        unrequested_odfv_input_columns = frozenset(
+            _column_name(ref)
+            for ref in _feature_refs_for_provider[len(_feature_refs) :]
+            if _column_name(ref) not in kept_columns
+        )
+
         # Check that the right request data is present in the entity_df
         if type(entity_df) == pd.DataFrame:
             if self.config.coerce_tz_aware:
@@ -2220,6 +2238,8 @@ class FeatureStore:
             full_feature_names,
             **kwargs,
         )
+        if unrequested_odfv_input_columns:
+            job._unrequested_odfv_input_columns = unrequested_odfv_input_columns
 
         # Auto-log to MLflow if configured
         try:
