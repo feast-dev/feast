@@ -1682,7 +1682,11 @@ class Registry(BaseRegistry):
             for fv in self.cached_registry_proto.stream_feature_views
             if fv.spec.project == project
         }
-        lvs = {lv.spec.name: lv for lv in self.cached_registry_proto.label_views}
+        lvs = {
+            lv.spec.name: lv
+            for lv in self.cached_registry_proto.label_views
+            if lv.spec.project == project
+        }
         return {**odfvs, **fvs, **sfv, **lvs}
 
     def get_permission(
