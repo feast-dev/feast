@@ -100,12 +100,12 @@ class FooProvider(Provider):
         self,
         config: RepoConfig,
         feature_views: List[FeatureView],
-        on_demand_feature_views: List[OnDemandFeatureView],
         feature_refs: List[str],
         entity_df: Union[pandas.DataFrame, str],
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool = False,
+        on_demand_feature_views: Optional[List[OnDemandFeatureView]] = None,
     ) -> RetrievalJob:
         del on_demand_feature_views
         return RetrievalJob()

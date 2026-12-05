@@ -2151,6 +2151,7 @@ class FeatureStore:
         # TODO: This is an interim API change. We should revisit the Provider/OfflineStore
         # historical retrieval interface to avoid ad-hoc argument additions (e.g. passing ODFVs
         # separately) and define a clearer long-term contract.
+        # See https://github.com/feast-dev/feast/issues/5890.
 
         # Deliberately disable writing to online store for ODFVs during historical retrieval
         # since it's not applicable in this context.
@@ -2161,6 +2162,7 @@ class FeatureStore:
 
         for odfv in all_on_demand_feature_views:
             odfv.write_to_online_store = False
+
         fvs, odfvs = utils._group_feature_refs(
             _feature_refs,
             all_feature_views,
@@ -2206,13 +2208,14 @@ class FeatureStore:
             kwargs["end_date"] = end_date
         if filter_by_created_timestamp:
             kwargs["filter_by_created_timestamp"] = filter_by_created_timestamp
+        if on_demand_feature_views:
+            kwargs["on_demand_feature_views"] = on_demand_feature_views
 
         _retrieval_start = time.monotonic()
 
         job = provider.get_historical_features(
             self.config,
             feature_views,
-            on_demand_feature_views,
             _feature_refs_for_provider,
             entity_df,
             self.registry,

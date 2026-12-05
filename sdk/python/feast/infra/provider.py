@@ -254,12 +254,12 @@ class Provider(ABC):
         self,
         config: RepoConfig,
         feature_views: List[Union[FeatureView, OnDemandFeatureView]],
-        on_demand_feature_views: List[OnDemandFeatureView],
         feature_refs: List[str],
         entity_df: Optional[Union[pd.DataFrame, str]],
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool,
+        on_demand_feature_views: Optional[List[OnDemandFeatureView]] = None,
         **kwargs,
     ) -> RetrievalJob:
         """
@@ -268,7 +268,6 @@ class Provider(ABC):
         Args:
             config: The config for the current feature store.
             feature_views: A list containing all feature views that are referenced in the entity rows.
-            on_demand_feature_views: The on demand feature views requested as part of the retrieval.
             feature_refs: The features to be retrieved.
             entity_df: A collection of rows containing all entity columns on which features need to be joined,
                 as well as the timestamp column used for point-in-time joins. Either a pandas dataframe can be
@@ -278,6 +277,8 @@ class Provider(ABC):
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            on_demand_feature_views: The on demand feature views requested as part of the retrieval.
+                Only passed when at least one is requested; providers may ignore it.
             start_date: Start date for the timestamp range when retrieving features without entity_df.
             end_date: End date for the timestamp range when retrieving features without entity_df.
 
