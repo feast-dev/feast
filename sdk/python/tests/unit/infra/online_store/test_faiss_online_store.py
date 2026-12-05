@@ -1,5 +1,8 @@
 """Unit tests for the FAISS online store against a real faiss index."""
 
+import json
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -72,7 +75,7 @@ def test_config_accepts_documented_type(tmp_path):
     assert online_store.type == FAISS_TYPE
 
 
-def test_online_read_returns_written_values(tmp_path):
+def _round_trip(tmp_path):
     from feast.infra.online_stores.faiss_online_store import FaissOnlineStore
 
     config = _config(tmp_path)
@@ -89,16 +92,47 @@ def test_online_read_returns_written_values(tmp_path):
 
     results = store.online_read(config, fv, [_entity_key(i) for i in (1, 2, 3, 4, 5)])
 
-    read = [
+    return [
         None
         if values is None
-        else tuple(values[name].double_val for name in ("x", "y", "n"))
+        else [values[name].double_val for name in ("x", "y", "n")]
         for _, values in results
     ]
+
+
+# feast imports torch whenever it is installed (feast.torch_wrapper). On macOS
+# the torch and faiss-cpu wheels each ship their own libomp, and faiss train()
+# then aborts with "OMP: Error #15". So the round trip runs in a fresh process
+# that keeps torch out.
+_CHILD = """
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+sys.modules["torch"] = None
+spec = importlib.util.spec_from_file_location("faiss_round_trip", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+tmp_path = Path(sys.argv[2])
+(tmp_path / "read.json").write_text(json.dumps(module._round_trip(tmp_path)))
+"""
+
+
+def test_online_read_returns_written_values(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-c", _CHILD, __file__, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+
+    read = json.loads((tmp_path / "read.json").read_text())
     assert read == [
-        (9.5, 8.5, 10.0),
-        (1.5, 3.5, 20.0),
-        (4.5, 5.5, 30.0),
-        (6.5, 7.5, 40.0),
+        [9.5, 8.5, 10.0],
+        [1.5, 3.5, 20.0],
+        [4.5, 5.5, 30.0],
+        [6.5, 7.5, 40.0],
         None,
     ]
