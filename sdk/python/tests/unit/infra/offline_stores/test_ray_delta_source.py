@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import runpy
 import sys
 from datetime import datetime, timedelta, timezone
@@ -104,6 +105,10 @@ def live_store(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[RayOfflineStore, RepoConfig, Path]]:
     """A Ray offline store initialized through the production local-mode path."""
+    # Same gate as the CLI tests: a local Ray node does not come up on the
+    # macOS CI runners, which run this suite with eight parallel workers.
+    if platform.system() == "Darwin" and os.environ.get("CI") == "true":
+        pytest.skip("Skip live Ray tests on macOS CI (Ray node startup times out)")
     from feast.infra.offline_stores.contrib.ray_offline_store.ray import (
         RayOfflineStore,
     )
@@ -234,7 +239,7 @@ def test_delta_source_passes_the_s3_endpoint_to_the_snapshot_reader(
     )
     credentials = {
         "AWS_ACCESS_KEY_ID": "test-key",
-        "AWS_SECRET_ACCESS_KEY": "test-secret",
+        "AWS_SECRET_ACCESS_KEY": "test-secret",  # pragma: allowlist secret
         "AWS_SESSION_TOKEN": "",
         "AWS_DEFAULT_REGION": "us-east-1",
     }
