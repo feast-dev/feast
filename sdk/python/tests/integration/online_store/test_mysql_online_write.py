@@ -4,6 +4,7 @@ Run with: pytest --integration sdk/python/tests/integration/online_store/test_my
 """
 
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -146,3 +147,13 @@ class TestMySQLOnlineWrite:
         self._write(_row(NOW - timedelta(hours=5), 2))
 
         assert self._read() == (_naive(NOW - timedelta(hours=5)), 2)
+
+    def test_reconnects_after_the_server_closes_an_idle_connection(self):
+        self._write(_row(NOW, 2))
+        # Have the server drop this connection after a second of idle time,
+        # like it does after wait_timeout (8 hours by default).
+        with self.store._get_conn(self.config).cursor() as cur:
+            cur.execute("SET SESSION wait_timeout = 1")
+        time.sleep(3)
+
+        assert self._read() == (_naive(NOW), 2)
