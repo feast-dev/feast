@@ -1822,9 +1822,9 @@ fastmcp-slim[client, server]==3.4.11 \
     --hash=sha256:24535dd843b3dcb3272b86c88fdf6ada5026c39ec5b56e2426557223c4d2c8bf \
     --hash=sha256:50e29b0830fb216aba437f35cfc7dd4bce7451f2f85f8786d6fff3da78d79386
     # via fastmcp
-filelock==3.32.7 ; python_full_version == '3.14.*' or python_full_version >= '3.15' and (sys_platform == 'darwin' or sys_platform == 'win32') \
-    --hash=sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7 \
-    --hash=sha256:65ff0d0190ea42038b32bda4b77834fb05be2cad4c5b9b01aa4dfb3614536e52
+filelock==4.3.0 ; python_full_version == '3.14.*' or python_full_version >= '3.15' and (sys_platform == 'darwin' or sys_platform == 'win32') \
+    --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1 \
+    --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979
     # via
     #   datasets
     #   huggingface-hub
@@ -1833,9 +1833,9 @@ filelock==3.32.7 ; python_full_version == '3.14.*' or python_full_version >= '3.
     #   snowflake-connector-python
     #   torch
     #   virtualenv
-filelock==4.3.2 ; python_full_version < '3.14' or (python_full_version >= '3.15' and sys_platform != 'darwin' and sys_platform != 'win32') \
-    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b \
-    --hash=sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3
+filelock==4.3.0 ; python_full_version < '3.14' or (python_full_version >= '3.15' and sys_platform != 'darwin' and sys_platform != 'win32') \
+    --hash=sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1 \
+    --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979
     # via
     #   datasets
     #   huggingface-hub
