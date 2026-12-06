@@ -2710,9 +2710,6 @@ class FeatureStore:
             >>> from datetime import datetime, timedelta
             >>> fs = FeatureStore(repo_path="project/feature_repo")
             >>> fs.materialize_incremental(end_date=_utc_now() - timedelta(minutes=5))
-            Materializing...
-            <BLANKLINE>
-            ...
         """
         if self._is_remote_topology():
             payload: Dict[str, Any] = {
@@ -2954,9 +2951,6 @@ class FeatureStore:
             >>> fs.materialize(
             ...     start_date=_utc_now() - timedelta(hours=3), end_date=_utc_now() - timedelta(minutes=10)
             ... )
-            Materializing...
-            <BLANKLINE>
-            ...
         """
         if self._is_remote_topology():
             payload: Dict[str, Any] = {
