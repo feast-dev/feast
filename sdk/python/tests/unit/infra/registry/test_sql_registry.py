@@ -30,8 +30,10 @@ from feast.errors import (
     DataSourceObjectNotFoundException,
     PermissionNotFoundException,
 )
+from feast.feature_logging import LoggingConfig
+from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
-from feast.infra.offline_stores.file_source import FileSource
+from feast.infra.offline_stores.file_source import FileLoggingDestination, FileSource
 from feast.infra.registry.sql import (
     FeastRegistrySchemaError,
     ProtoBytes,
@@ -402,6 +404,27 @@ def test_delete_data_source_refreshes_cache(sqlite_registry):
     assert sqlite_registry.list_data_sources("test_project", allow_cache=True) == []
     with pytest.raises(DataSourceObjectNotFoundException):
         sqlite_registry.delete_data_source("driver_stats", "test_project")
+
+
+def test_apply_feature_service_stores_new_logging_config(sqlite_registry):
+    def build(path: str, sample_rate: float) -> FeatureService:
+        return FeatureService(
+            name="driver_service",
+            features=[],
+            logging_config=LoggingConfig(
+                destination=FileLoggingDestination(path=path),
+                sample_rate=sample_rate,
+            ),
+        )
+
+    sqlite_registry.apply_feature_service(build("logs/a", 1.0), "test_project")
+    sqlite_registry.apply_feature_service(build("logs/b", 0.5), "test_project")
+
+    stored = sqlite_registry.get_feature_service(
+        "driver_service", "test_project", allow_cache=False
+    )
+    assert stored.logging_config.destination.path == "logs/b"
+    assert stored.logging_config.sample_rate == 0.5
 
 
 def _build_feature_view(name: str, entity: Entity, source: FileSource) -> FeatureView:
