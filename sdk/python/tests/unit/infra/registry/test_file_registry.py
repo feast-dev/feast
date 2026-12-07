@@ -522,3 +522,52 @@ def test_reapply_feature_views_stores_changed_org(file_registry):
     assert feature_view.org == "search"
     assert stream_view.org == "search"
     assert on_demand_view.org == "search"
+
+
+@pytest.mark.parametrize(
+    "first_track_metrics, second_track_metrics",
+    [(True, True), (False, True), (True, False)],
+)
+def test_reapply_on_demand_feature_view_keeps_track_metrics(
+    file_registry, first_track_metrics, second_track_metrics
+):
+    """Re-applying an OnDemandFeatureView must store its track_metrics setting.
+
+    track_metrics is kept in the proto as an internal tag, so the metadata-only
+    update path, which replaces the stored tags, must not drop it.
+    """
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    file_source, _ = _make_sources()
+    feature_view = FeatureView(
+        name="driver_stats",
+        entities=[entity],
+        ttl=timedelta(days=1),
+        schema=[Field(name="conv_rate", dtype=Float32)],
+        source=file_source,
+    )
+    file_registry.apply_feature_view(feature_view, "test_project")
+
+    def udf(features_df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"conv_rate_plus_one": features_df["conv_rate"] + 1})
+
+    def make_view(track_metrics):
+        return OnDemandFeatureView(
+            name="driver_odfv",
+            sources=[feature_view],
+            schema=[Field(name="conv_rate_plus_one", dtype=Float64)],
+            feature_transformation=PandasTransformation(udf, "udf source"),
+            tags={"team": "ads"},
+            track_metrics=track_metrics,
+        )
+
+    file_registry.apply_feature_view(make_view(first_track_metrics), "test_project")
+    file_registry.apply_feature_view(make_view(second_track_metrics), "test_project")
+
+    on_demand_view = file_registry.get_on_demand_feature_view(
+        "driver_odfv", "test_project"
+    )
+    assert on_demand_view.track_metrics is second_track_metrics
+    assert on_demand_view.tags == {"team": "ads"}
+    # The re-apply is metadata-only, so no new version is recorded.
+    assert on_demand_view.current_version_number is None

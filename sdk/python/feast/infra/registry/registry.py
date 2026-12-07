@@ -689,6 +689,10 @@ class Registry(BaseRegistry):
             updated_fv, "singleton"
         ):
             existing_proto.spec.singleton = getattr(updated_fv, "singleton")
+        # track_metrics is stored as an internal tag, which the tags update
+        # above has cleared.
+        if isinstance(updated_fv, OnDemandFeatureView) and updated_fv.track_metrics:
+            existing_proto.spec.tags[OnDemandFeatureView._TRACK_METRICS_TAG] = "true"
 
         # StreamFeatureView tiling configuration
         if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
