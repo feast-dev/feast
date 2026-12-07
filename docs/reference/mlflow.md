@@ -341,6 +341,9 @@ example `POST /get-online-features`):
 Spans go to the experiment named after the project and carry
 `http.status_code`; the read endpoints also carry `feast.features`.
 
+Tracing needs MLflow 3.9 or later. If tracing can't start, Feast logs a
+warning that starts with `MLflow tracing is off:` and keeps serving without it.
+
 ```yaml
 mlflow:
   enabled: true

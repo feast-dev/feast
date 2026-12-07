@@ -34,6 +34,12 @@ def tracing_requested(store: "FeatureStore") -> bool:
 
 def setup_tracing(store: "FeatureStore") -> bool:
     """Point MLflow at the project's experiment. Returns True if tracing is on."""
+    cfg = getattr(store.config, "mlflow", None)
+    if cfg and cfg.enable_distributed_tracing and not cfg.enabled:
+        logger.warning(
+            "MLflow tracing is off: enable_distributed_tracing also needs "
+            "mlflow.enabled: true"
+        )
     if not tracing_requested(store):
         return False
     return start_mlflow_tracing(
@@ -55,17 +61,29 @@ def start_mlflow_tracing(
     os.environ.setdefault("MLFLOW_USE_BATCH_SPAN_PROCESSOR", "false")
     try:
         import mlflow
-        from mlflow.tracing import (  # noqa: F401  (MLflow 3+)
+        from mlflow.tracing import (  # noqa: F401  (MLflow 3.9+)
             set_tracing_context_from_http_request_headers,
         )
-
+    except ImportError as e:
+        logger.warning(
+            "MLflow tracing is off: it needs MLflow 3.9 or later, from the "
+            "mlflow extra (feast[mlflow]). Import failed: %s",
+            e,
+        )
+        return False
+    try:
         if tracking_uri:
             mlflow.set_tracking_uri(tracking_uri)
         if experiment:
             mlflow.set_experiment(experiment)
     except Exception:
-        logger.warning("MLflow tracing is off: setup failed", exc_info=True)
+        logger.warning(
+            "MLflow tracing is off: could not set the MLflow tracking URI "
+            "or experiment",
+            exc_info=True,
+        )
         return False
+    logger.info("MLflow tracing is on: spans go to %s", mlflow.get_tracking_uri())
     return True
 
 
