@@ -15,6 +15,7 @@
 import decimal
 import json
 import logging
+import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
@@ -762,23 +763,25 @@ def _datetime_to_unix_seconds(value: datetime) -> int:
 
 def _python_datetime_to_int_timestamp(
     values: Sequence[Any],
-) -> Sequence[Union[int, np.int_]]:
+) -> Sequence[Union[int, np.int64]]:
     # Fast path for Numpy array.
-    if isinstance(values, np.ndarray) and isinstance(values.dtype, np.datetime64):
+    if isinstance(values, np.ndarray) and np.issubdtype(values.dtype, np.datetime64):
         if values.ndim != 1:
             raise ValueError("Only 1 dimensional arrays are supported.")
-        return cast(Sequence[np.int_], values.astype("datetime64[s]").astype(np.int_))
+        return cast(Sequence[np.int64], values.astype("datetime64[s]").astype(np.int64))
 
-    int_timestamps = []
+    int_timestamps: List[Union[int, np.int64]] = []
     for value in values:
-        if isinstance(value, datetime):
+        if pd.isna(value):
+            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+        elif isinstance(value, datetime):
             int_timestamps.append(_datetime_to_unix_seconds(value))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
-            int_timestamps.append(value.astype("datetime64[s]").astype(np.int_))  # type: ignore[attr-defined]
-        elif isinstance(value, type(np.nan)):
-            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+            int_timestamps.append(value.astype("datetime64[s]").astype(np.int64))  # type: ignore[attr-defined]
+        elif isinstance(value, (float, np.floating)):
+            int_timestamps.append(math.floor(float(value)))
         else:
             int_timestamps.append(int(value))
     return int_timestamps
