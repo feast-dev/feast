@@ -104,6 +104,13 @@ class MlflowConfig(FeastBaseModel):
     """ str: Suffix appended to the project name to form the MLflow
         experiment name for operation logs. Defaults to '-feast-ops'. """
 
+    enable_distributed_tracing: StrictBool = False
+    """ bool: Record an MLflow trace span for each feature server call to
+        /get-online-features, /search, /retrieve-online-documents and
+        /write-to-online-store, and for each MCP tool call. A request that
+        sends a W3C ``traceparent`` header joins the caller's trace.
+        Defaults to False. """
+
     dataset_sync: DatasetSyncConfig = DatasetSyncConfig()
     """ DatasetSyncConfig: Configuration for the ``feast mlflow sync-dataset``
         command (field mapping, watermark key, batch size). """

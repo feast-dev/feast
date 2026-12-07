@@ -8,6 +8,8 @@ it) a denial payload dressed up as feature data.
 from __future__ import annotations
 
 import ssl
+import sys
+import types
 
 import httpx
 import pytest
@@ -32,6 +34,19 @@ class TestHeaders:
     def test_content_type_is_always_json(self, feast_backend):
         client = FeastClient("http://feast.invalid")
         assert client._headers()["Content-Type"] == "application/json"
+
+    def test_active_span_trace_headers_are_sent(self, monkeypatch):
+        monkeypatch.setattr(
+            "feast.mcp.client.trace_headers", lambda: {"traceparent": "00-ab-cd-01"}
+        )
+        headers = FeastClient("http://feast.invalid")._headers()
+        assert headers["traceparent"] == "00-ab-cd-01"
+
+    def test_mlflow_without_tracing_apis_sends_no_trace_headers(self, monkeypatch):
+        # MLflow 2 has no get_current_active_span, but may still be imported.
+        monkeypatch.setitem(sys.modules, "mlflow", types.ModuleType("mlflow"))
+        headers = FeastClient("http://feast.invalid")._headers()
+        assert "traceparent" not in headers
 
     def test_trailing_slash_is_stripped_from_base_url(self):
         assert FeastClient("http://feast.invalid/")._base_url == "http://feast.invalid"
