@@ -645,13 +645,21 @@ class RayDedupNode(DAGNode):
                     available = [k for k in _join_keys if k in block.columns]
                     if not available:
                         return block
-                    if _ts_col and _ts_col in block.columns:
+                    has_ts = bool(_ts_col) and _ts_col in block.columns
+                    if has_ts:
                         block = block.sort_values(_ts_col, ascending=False)
                     if _keep == 1:
                         return block.drop_duplicates(subset=available)
-                    return block.groupby(available, sort=False, dropna=False).head(
-                        _keep
-                    )
+                    if not has_ts:
+                        return block.groupby(available, sort=False, dropna=False).head(
+                            _keep
+                        )
+                    # Dense-rank by event timestamp so duplicate rows of the
+                    # same event share a rank instead of each consuming a slot.
+                    rank = block.groupby(available, sort=False, dropna=False)[
+                        _ts_col
+                    ].rank(method="dense", ascending=False)
+                    return block[rank.to_numpy() <= _keep]
 
                 dataset = dataset.map_batches(_dedup_block, batch_format="pandas")
             else:

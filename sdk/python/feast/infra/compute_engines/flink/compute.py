@@ -115,6 +115,7 @@ class FlinkComputeEngine(ComputeEngine):
                 table_env=self.table_env,
                 task=task,
                 split_num=self.config.pandas_split_num,
+                streaming=self.config.execution_mode == "streaming",
             )
             plan = builder.build()
             plan.execute(context)

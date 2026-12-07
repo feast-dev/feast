@@ -32,10 +32,12 @@ class FlinkFeatureBuilder(FeatureBuilder):
         table_env: Any,
         task: Union[MaterializationTask, HistoricalRetrievalTask],
         split_num: int,
+        streaming: bool = False,
     ) -> None:
         super().__init__(registry, task.feature_view, task)
         self.table_env = table_env
         self.split_num = split_num
+        self.streaming = streaming
 
     def _should_join_entity_df(self) -> bool:
         return isinstance(self.task, HistoricalRetrievalTask) and (
@@ -144,6 +146,7 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.split_num,
             inputs=[input_node],
             keep=self._dedup_keep(view),
+            streaming=self.streaming,
         )
         self.nodes.append(node)
         return node

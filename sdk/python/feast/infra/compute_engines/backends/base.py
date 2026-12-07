@@ -46,8 +46,10 @@ class DataFrameBackend(ABC):
         that can be subtracted from a timestamp column.
 
     drop_duplicates(df: Any, keys: List[str], sort_by: List[str], ascending: bool = False, keep: int = 1) -> Any
-        Deduplicate the DataFrame by key columns, keeping the first ``keep`` rows
-        per key by descending or ascending sort order.
+        Deduplicate the DataFrame by key columns, keeping the first row per key by
+        descending or ascending sort order. When ``keep`` is greater than 1, keep
+        every row within the first ``keep`` distinct ``sort_by[0]`` values per key,
+        so duplicate rows of one event do not each consume a slot.
 
     rename_columns(df: Any, columns: Dict[str, str]) -> Any
         Rename columns in the DataFrame according to the provided mapping.

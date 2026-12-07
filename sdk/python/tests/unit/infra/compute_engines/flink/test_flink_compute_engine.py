@@ -132,7 +132,7 @@ class FakeTableEnvironment:
         raise TypeError(f"Unsupported fake Flink table type: {type(table)}")
 
     def _evaluate_sql(self, query: str) -> pd.DataFrame:
-        if "ROW_NUMBER() OVER" in query:
+        if "ROW_NUMBER() OVER" in query or "DENSE_RANK() OVER" in query:
             return self._evaluate_row_number_query(query)
         if " GROUP BY " in query:
             return self._evaluate_group_by_query(query)
@@ -199,12 +199,13 @@ class FakeTableEnvironment:
         ]
         keep_match = re.search(r"WHERE `[^`]+` <= (\d+)$", query)
         keep = int(keep_match.group(1)) if keep_match else 1
-        return (
-            df.sort_values(by=sort_keys, ascending=False)
-            .groupby(dedup_keys, sort=False)
-            .head(keep)
-            .reset_index(drop=True)
-        )
+        df = df.sort_values(by=sort_keys, ascending=False)
+        if "DENSE_RANK() OVER" in query:
+            rank = df.groupby(dedup_keys, sort=False)[sort_keys[0]].rank(
+                method="dense", ascending=False
+            )
+            return df[rank.to_numpy() <= keep].reset_index(drop=True)
+        return df.groupby(dedup_keys, sort=False).head(keep).reset_index(drop=True)
 
     def _evaluate_join_query(self, query: str) -> pd.DataFrame:
         views = self._extract_views(query)
@@ -1134,6 +1135,28 @@ def test_flink_dedup_node_uses_native_row_number_when_available(
     assert result.format == DAGFormat.FLINK
     assert any("ROW_NUMBER() OVER" in query for query in table_env.queries)
     assert ENTITY_ROW_ID in result.metadata["columns"]
+
+
+def test_flink_dedup_node_skips_keep_n_in_streaming_mode(tmp_path: Path) -> None:
+    """Flink streaming rejects DENSE_RANK, so sequence views pass every row through."""
+    input_node = InputNode("input")
+    table_env = RecordingTableEnvironment()
+    node = FlinkDedupNode(
+        "dedup",
+        _column_info(),
+        table_env,
+        split_num=1,
+        inputs=[input_node],
+        keep=2,
+        streaming=True,
+    )
+    input_value = _native_flink_value(
+        ["driver_id", "event_timestamp", "created", "conv_rate"]
+    )
+    context = _execution_context(tmp_path, {"input": input_value})
+
+    assert node.execute(context) is input_value
+    assert table_env.queries == []
 
 
 def test_flink_transformation_node_keeps_native_flink_table(tmp_path: Path) -> None:

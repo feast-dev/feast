@@ -48,7 +48,12 @@ class PolarsBackend(DataFrameBackend):
         df = df.sort(by=sort_by, descending=not ascending)
         if keep == 1:
             return df.unique(subset=keys, keep="first")
-        return df.filter(pl.int_range(pl.len()).over(keys) < keep)
+        # Dense-rank by event timestamp so duplicate rows of the same event
+        # share a rank instead of each consuming a slot of ``keep``.
+        return df.filter(
+            pl.col(sort_by[0]).rank(method="dense", descending=not ascending).over(keys)
+            <= keep
+        )
 
     def rename_columns(self, df: pl.DataFrame, columns: dict[str, str]) -> pl.DataFrame:
         return df.rename(columns)

@@ -98,6 +98,24 @@ def events_path(tmp_path):
     return str(path)
 
 
+@pytest.fixture
+def duplicate_events_path(tmp_path):
+    """The newest event for user 1 appears twice, plus one older event."""
+    path = tmp_path / "duplicate_events.parquet"
+    pd.DataFrame(
+        {
+            "user_id": [1, 1, 1],
+            "movie_id": [20, 30, 30],
+            "event_timestamp": [
+                datetime(2026, 7, 15, tzinfo=timezone.utc),
+                datetime(2026, 8, 1, tzinfo=timezone.utc),
+                datetime(2026, 8, 1, tzinfo=timezone.utc),
+            ],
+        }
+    ).to_parquet(path)
+    return str(path)
+
+
 def _feature_view(
     events_path: str, online_config: Optional[OnlineConfig]
 ) -> FeatureView:
@@ -184,6 +202,26 @@ def test_sequence_view_keeps_newest_max_length_events(events_path, tmp_path):
     _materialize(_feature_view(events_path, online_config), online_store, tmp_path)
 
     assert _movies_by_user(online_store.appended) == {1: [20, 30], 2: [40]}
+
+
+def test_sequence_view_duplicate_rows_do_not_drop_older_events(
+    duplicate_events_path, tmp_path
+):
+    """Duplicate source rows must not use up max_length and hide older events.
+
+    The two copies of movie 30 share one event timestamp, so they count as one
+    event against max_length=2 and movie 20 still makes the cut. Both copies are
+    appended; the online store collapses them into a single sequence entry
+    because they carry the same timestamp and values.
+    """
+    online_config = OnlineConfig(mode="sequence", max_length=2, write_mode="append")
+    online_store = RecordingOnlineStore()
+
+    _materialize(
+        _feature_view(duplicate_events_path, online_config), online_store, tmp_path
+    )
+
+    assert _movies_by_user(online_store.appended) == {1: [20, 30, 30]}
 
 
 def test_sequence_view_without_max_length_appends_every_event(events_path, tmp_path):

@@ -46,7 +46,12 @@ class PandasBackend(DataFrameBackend):
         df = df.sort_values(by=sort_by, ascending=ascending)
         if keep == 1:
             return df.drop_duplicates(subset=keys)
-        return df.groupby(keys, sort=False, dropna=False).head(keep)
+        # Dense-rank by event timestamp so duplicate rows of the same event
+        # share a rank instead of each consuming a slot of ``keep``.
+        rank = df.groupby(keys, sort=False, dropna=False)[sort_by[0]].rank(
+            method="dense", ascending=ascending
+        )
+        return df[rank.to_numpy() <= keep]
 
     def rename_columns(self, df, columns: dict[str, str]):
         return df.rename(columns=columns)
