@@ -33,3 +33,39 @@ test("returns Vite BASE_URL for PUBLIC_URL", () => {
 test("returns undefined when env key does not exist", () => {
   expect(getProcessEnv("PUBLIC_URL", { env: {} }, {})).toBeUndefined();
 });
+
+test("reads compile-time process.env when no override is passed", () => {
+  const envVarName = "REACT_APP_FEAST_FEATURE_SERVER_URL";
+  const previous = process.env[envVarName];
+  process.env[envVarName] = "http://from-process:6566";
+
+  try {
+    expect(getProcessEnv(envVarName)).toBe("http://from-process:6566");
+  } finally {
+    if (previous === undefined) {
+      delete process.env[envVarName];
+    } else {
+      process.env[envVarName] = previous;
+    }
+  }
+});
+
+test("prefers an explicit Vite env over compile-time process.env", () => {
+  const envVarName = "REACT_APP_FEAST_FEATURE_SERVER_URL";
+  const previous = process.env[envVarName];
+  process.env[envVarName] = "http://from-process:6566";
+
+  try {
+    expect(
+      getProcessEnv(envVarName, undefined, {
+        VITE_REACT_APP_FEAST_FEATURE_SERVER_URL: "http://vite:6566",
+      }),
+    ).toBe("http://vite:6566");
+  } finally {
+    if (previous === undefined) {
+      delete process.env[envVarName];
+    } else {
+      process.env[envVarName] = previous;
+    }
+  }
+});
