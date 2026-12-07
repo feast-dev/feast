@@ -3858,7 +3858,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3901,7 +3901,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3974,7 +3974,7 @@ class FeatureStore:
                 return
 
             # Check if feature columns are empty
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -5290,6 +5290,21 @@ def _validate_data_sources(
                             UserWarning,
                             stacklevel=2,
                         )
+
+
+def _feature_columns_in_df(feature_view: Any, df: pd.DataFrame) -> List[str]:
+    """Columns of ``df`` that hold ``feature_view``'s features.
+
+    Ingestion renames ``df`` with ``batch_source.field_mapping``, so a feature
+    may arrive under its source column name instead of the feature name.
+    """
+    field_mapping = getattr(
+        getattr(feature_view, "batch_source", None), "field_mapping", None
+    )
+    if not isinstance(field_mapping, dict):
+        field_mapping = {}
+    column_for_name = {field_mapping.get(c, c): c for c in df.columns}
+    return [column_for_name.get(f.name, f.name) for f in feature_view.features]
 
 
 def _entity_keys_from_dataframe(feature_view: Any, df: pd.DataFrame) -> List[EntityKey]:
