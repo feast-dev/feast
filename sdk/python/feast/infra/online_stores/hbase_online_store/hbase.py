@@ -1,6 +1,6 @@
 import calendar
 import struct
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 from happybase import ConnectionPool
@@ -157,9 +157,12 @@ class HbaseOnlineStore(OnlineStore):
             )
             for entity_key in entity_keys
         ]
-        rows = hbase.rows(table_name, row_keys=row_keys)
+        # HBase only returns the rows that exist, so look each one up by key
+        # to keep the results aligned with entity_keys.
+        rows = dict(hbase.rows(table_name, row_keys=row_keys))
 
-        for _, row in rows:
+        for row_key in row_keys:
+            row = rows.get(row_key, {})
             res = {}
             res_ts = None
             for feature_name, feature_value in row.items():
@@ -168,9 +171,9 @@ class HbaseOnlineStore(OnlineStore):
                     v = ValueProto()
                     v.ParseFromString(feature_value)
                     res[f_name] = v
-                if f_name is HbaseConstants.EVENT_TS:
+                if f_name == HbaseConstants.EVENT_TS:
                     ts = struct.unpack(">L", feature_value)[0]
-                    res_ts = datetime.fromtimestamp(ts)
+                    res_ts = datetime.fromtimestamp(ts, tz=timezone.utc)
             if not res:
                 result.append((None, None))
             else:
