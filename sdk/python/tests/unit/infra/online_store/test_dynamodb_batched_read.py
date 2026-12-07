@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from feast import Entity, FeatureView
 from feast.field import Field
 from feast.infra.offline_stores.dask import DaskOfflineStoreConfig
+from feast.infra.online_stores import dynamodb as dynamodb_module
 from feast.infra.online_stores.dynamodb import (
     MAX_BATCHED_RESULT_ROWS,
     DynamoDBOnlineStore,
@@ -127,6 +128,28 @@ class _CountingClient:
     def batch_get_item(self, **kwargs):
         self._calls.append(kwargs["RequestItems"])
         return self._client.batch_get_item(**kwargs)
+
+
+class _PartialClient:
+    """Wraps a client. Each batch_get_item call reads one key per table and returns
+    the others in UnprocessedKeys, the way DynamoDB answers when it is throttled."""
+
+    def __init__(self, client, calls: List):
+        self._client = client
+        self._calls = calls
+
+    def batch_get_item(self, **kwargs):
+        request = kwargs["RequestItems"]
+        self._calls.append(request)
+        sent, unprocessed = {}, {}
+        for table_name, table_request in request.items():
+            first, *rest = table_request["Keys"]
+            sent[table_name] = {**table_request, "Keys": [first]}
+            if rest:
+                unprocessed[table_name] = {**table_request, "Keys": rest}
+        response = self._client.batch_get_item(RequestItems=sent)
+        response["UnprocessedKeys"] = unprocessed
+        return response
 
 
 def _read_sync(store, config, grouped_refs, join_key_values, generic=False):
@@ -297,6 +320,32 @@ async def test_views_sharing_a_table_read_each_key_once(read):
     assert _values(response) == {
         "first__feat_x": ([1], [FieldStatus.PRESENT]),
         "second__feat_y": ([2], [FieldStatus.PRESENT]),
+    }
+
+
+@pytest.mark.usefixtures("dynamodb")
+@pytest.mark.parametrize("read", READERS)
+async def test_unprocessed_keys_are_read_again(read):
+    """Keys DynamoDB leaves in UnprocessedKeys are requested again, not reported missing."""
+    config = _config()
+    store = DynamoDBOnlineStore()
+    fv_a = _feature_view("fv_a", ["feat"])
+    fv_b = _feature_view("fv_b", ["feat"])
+    _write(store, config, fv_a, "driver_id", {i: {"feat": i} for i in range(1, 4)})
+    _write(store, config, fv_b, "driver_id", {i: {"feat": -i} for i in range(1, 4)})
+
+    calls: List = []
+    store._dynamodb_client = _PartialClient(store._get_dynamodb_client(REGION), calls)
+    with patch.object(dynamodb_module, "_batch_get_retry_delay", return_value=0):
+        response = await read(
+            store, config, [(fv_a, ["feat"]), (fv_b, ["feat"])], _drivers(1, 2, 3)
+        )
+
+    # one key per table per call, so the 3 keys of each table take 3 calls
+    assert len(calls) == 3
+    assert _values(response) == {
+        "fv_a__feat": ([1, 2, 3], [FieldStatus.PRESENT] * 3),
+        "fv_b__feat": ([-1, -2, -3], [FieldStatus.PRESENT] * 3),
     }
 
 
