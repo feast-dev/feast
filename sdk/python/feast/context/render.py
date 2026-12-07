@@ -376,18 +376,19 @@ def _give_way(
     referenced: Optional[frozenset[str]],
 ) -> tuple[str, int]:
     """Cut variables as ``strategy`` orders until the prompt fits."""
-    sizes = {
+    candidates = {
         name: budget.count_tokens(value)
         for name, value in values.items()
         if isinstance(value, str)
         and value
         and (referenced is None or name in referenced)
         and settings.get(name, _DEFAULT_VARIABLE).priority is not Priority.CRITICAL
-        and _is_shown(compiled, values, name)
     }
 
     def attempt(limits: Mapping[str, int]) -> _Attempt:
-        cuts = {name: limit for name, limit in limits.items() if limit < sizes[name]}
+        cuts = {
+            name: limit for name, limit in limits.items() if limit < candidates[name]
+        }
         trial = dict(values)
         _cut(trial, originals, cuts, settings, budget.tokenizer, marker)
         try:
@@ -397,6 +398,16 @@ def _give_way(
             return _Attempt(cuts, "", math.inf)
         return _Attempt(cuts, text, budget.count_tokens(text))
 
+    def halving_shortens(name: str) -> bool:
+        halved = attempt({name: max(1, candidates[name] // 2)}).tokens
+        # A cut the template cannot render proves nothing, so it counts as one.
+        return halved < tokens or halved == math.inf
+
+    sizes = {
+        name: size
+        for name, size in candidates.items()
+        if _is_shown(compiled, values, name, halving_shortens)
+    }
     best = _Attempt({}, "", tokens)
     for tier in _tiers(sizes, strategy, settings):
         best = _cut_tier(attempt, best, tier, budget.remaining)
@@ -406,13 +417,21 @@ def _give_way(
     raise _cannot_fit(int(best.tokens), budget)
 
 
-def _is_shown(compiled: Any, values: Mapping[str, Any], name: str) -> bool:
+def _is_shown(
+    compiled: Any,
+    values: Mapping[str, Any],
+    name: str,
+    halving_shortens: Callable[[str], bool],
+) -> bool:
     """Whether the prompt shows any of a value's text.
 
     It does if swapping the text for other text of the same length changes the
     prompt. A value in an untaken branch changes nothing, and neither does one
     the template only tests or measures, say with ``length``. Half is swapped
-    at a time, which leaves the other half for the template to test.
+    at a time, which leaves the other half for the template to test. A filter
+    can still turn both stand-ins into the same text, so a value whose swaps
+    change nothing counts as shown if cutting it to half its tokens shortens
+    the prompt.
     """
     value = values[name]
     middle = len(value) // 2
@@ -435,7 +454,7 @@ def _is_shown(compiled: Any, values: Mapping[str, Any], name: str) -> bool:
         if first != second:
             return True
         told = True
-    return not told
+    return not told or halving_shortens(name)
 
 
 def _tiers(
