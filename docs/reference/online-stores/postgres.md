@@ -8,6 +8,8 @@ The PostgreSQL online store provides support for materializing feature values in
 
 * `sslmode` defaults to `require`, which encrypts the connection without certificate verification. To disable SSL (e.g. for local development), set `sslmode: disable`. For certificate verification, set `sslmode` to `verify-ca` or `verify-full` and provide the corresponding `sslrootcert_path` (and optionally `sslcert_path` and `sslkey_path` for mutual TLS)
 
+* Reads that span several feature views are combined into one query. `max_batched_result_rows` (default 2048) caps the request size, in entity rows × feature views, that is batched this way; set it to `0` to always issue one query per feature view
+
 ## Getting started
 In order to use this online store, you'll need to run `pip install 'feast[postgres]'`. You can get started by then running `feast init -t postgres`.
 
@@ -78,18 +80,16 @@ For the Retrieval Augmented  Generation (RAG) use-case, you have to embed the qu
 {% code title="python" %}
 ```python
 from feast import FeatureStore
-from feast.infra.online_stores.postgres_online_store import retrieve_online_documents
 
 feature_store = FeatureStore(repo_path=".")
 
 query_vector = [0.1, 0.2, 0.3, 0.4, 0.5]
 top_k = 5
 
-feature_values = retrieve_online_documents(
-    feature_store=feature_store,
-    feature_view_name="document_fv:embedding_float",
-    query_vector=query_vector,
+feature_values = feature_store.retrieve_online_documents(
+    features=["document_fv:embedding_float"],
+    query=query_vector,
     top_k=top_k,
-)
+).to_df()
 ```
 {% endcode %}

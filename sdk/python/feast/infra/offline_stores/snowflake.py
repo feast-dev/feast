@@ -3,7 +3,7 @@ import json
 import os
 import uuid
 import warnings
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import reduce
 from pathlib import Path
@@ -28,6 +28,7 @@ import pyarrow
 from pydantic import ConfigDict, Field, StrictStr
 
 from feast import OnDemandFeatureView
+from feast.credentials import get_connection_config_override
 from feast.data_source import DataSource
 from feast.errors import EntitySQLEmptyResults, InvalidEntityType
 from feast.feature_logging import LoggingConfig, LoggingSource
@@ -87,6 +88,37 @@ if TYPE_CHECKING:
     from pyspark.sql import DataFrame, SparkSession
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+
+def _get_snowflake_conn(config: "RepoConfig", data_source=None):
+    """Get a Snowflake connection, optionally overriding config from data source's connection_ref."""
+    override = get_connection_config_override(data_source) if data_source else None
+    if override:
+        from feast.infra.utils.snowflake.snowflake_utils import GetSnowflakeConnection
+
+        patched_config = config.offline_store.model_copy()
+        if "account" in override:
+            patched_config.account = override["account"]
+        if "user" in override or "username" in override:
+            patched_config.user = override.get("user") or override.get("username")
+        if "password" in override:
+            patched_config.password = override["password"]
+        if "database" in override:
+            patched_config.database = override["database"]
+        if "warehouse" in override:
+            patched_config.warehouse = override["warehouse"]
+        if "role" in override:
+            patched_config.role = override["role"]
+        if "schema" in override:
+            patched_config.schema_ = override["schema"]
+        if "authenticator" in override:
+            patched_config.authenticator = override["authenticator"]
+        if "private_key" in override:
+            patched_config.private_key = override["private_key"]
+        if "private_key_passphrase" in override:
+            patched_config.private_key_passphrase = override["private_key_passphrase"]
+        return GetSnowflakeConnection(patched_config)
+    return GetSnowflakeConnection(config.offline_store)
 
 
 class SnowflakeOfflineStoreConfig(FeastConfigBaseModel):
@@ -334,13 +366,21 @@ class SnowflakeOfflineStore(OfflineStore):
                 entity_schema, expected_join_keys, entity_df_event_timestamp_col
             )
 
+            uploaded_range = _get_uploaded_entity_df_event_timestamp_range(
+                entity_df,
+                table_name,
+                entity_df_event_timestamp_col,
+                snowflake_conn,
+                entity_df_event_timestamp_range,
+            )
+
             # Build a query context containing all information required to template the Snowflake SQL query
             query_context = offline_utils.get_feature_view_query_context(
                 feature_refs,
                 feature_views,
                 registry,
                 project,
-                entity_df_event_timestamp_range,
+                _pruning_timestamp_range(uploaded_range),
             )
 
             query_context = _fix_entity_selections_identifiers(query_context)
@@ -532,6 +572,7 @@ class SnowflakeOfflineStore(OfflineStore):
                 "granularity"       VARCHAR(20)  NOT NULL DEFAULT 'daily',
                 "data_source_type"  VARCHAR(50)  NOT NULL DEFAULT 'batch',
                 "computed_at"       TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+                "max_event_timestamp" TIMESTAMP_TZ,
                 "is_baseline"       BOOLEAN      NOT NULL DEFAULT FALSE,
                 "feature_type"      VARCHAR(50)  NOT NULL,
                 "row_count"         BIGINT,
@@ -559,6 +600,7 @@ class SnowflakeOfflineStore(OfflineStore):
                 "granularity"       VARCHAR(20)  NOT NULL DEFAULT 'daily',
                 "data_source_type"  VARCHAR(50)  NOT NULL DEFAULT 'batch',
                 "computed_at"       TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+                "max_event_timestamp" TIMESTAMP_TZ,
                 "is_baseline"       BOOLEAN      NOT NULL DEFAULT FALSE,
                 "total_row_count"   BIGINT,
                 "total_features"    INTEGER,
@@ -577,6 +619,7 @@ class SnowflakeOfflineStore(OfflineStore):
                 "granularity"          VARCHAR(20)  NOT NULL DEFAULT 'daily',
                 "data_source_type"     VARCHAR(50)  NOT NULL DEFAULT 'batch',
                 "computed_at"          TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP(),
+                "max_event_timestamp"  TIMESTAMP_TZ,
                 "is_baseline"          BOOLEAN      NOT NULL DEFAULT FALSE,
                 "total_feature_views"  INTEGER,
                 "total_features"       INTEGER,
@@ -610,6 +653,11 @@ class SnowflakeOfflineStore(OfflineStore):
             execute_snowflake_statement(conn, ddl_view)
             execute_snowflake_statement(conn, ddl_service)
             execute_snowflake_statement(conn, ddl_job)
+            for fq in (fq_feature, fq_view, fq_service):
+                execute_snowflake_statement(
+                    conn,
+                    f'ALTER TABLE {fq} ADD COLUMN IF NOT EXISTS "max_event_timestamp" TIMESTAMP_TZ',
+                )
 
     @staticmethod
     def save_monitoring_metrics(
@@ -1300,21 +1348,75 @@ def _get_entity_df_event_timestamp_range(
             entity_df_event_timestamp.max().to_pydatetime(),
         )
     elif isinstance(entity_df, str):
-        # If the entity_df is a string (SQL query), determine range
-        # from table
-        query = f'SELECT MIN("{entity_df_event_timestamp_col}") AS "min_value", MAX("{entity_df_event_timestamp_col}") AS "max_value" FROM ({entity_df})'
-        results = execute_snowflake_statement(snowflake_conn, query).fetchall()
-
-        entity_df_event_timestamp_range = cast(Tuple[datetime, datetime], results[0])
-        if (
-            entity_df_event_timestamp_range[0] is None
-            or entity_df_event_timestamp_range[1] is None
-        ):
-            raise EntitySQLEmptyResults(entity_df)
+        entity_df_event_timestamp_range = _query_event_timestamp_range(
+            f"({entity_df})", entity_df_event_timestamp_col, snowflake_conn, entity_df
+        )
     else:
         raise InvalidEntityType(type(entity_df))
 
     return entity_df_event_timestamp_range
+
+
+def _query_event_timestamp_range(
+    from_expression: str,
+    entity_df_event_timestamp_col: str,
+    snowflake_conn: SnowflakeConnection,
+    entity_df: str,
+) -> Tuple[datetime, datetime]:
+    query = f'SELECT MIN("{entity_df_event_timestamp_col}") AS "min_value", MAX("{entity_df_event_timestamp_col}") AS "max_value" FROM {from_expression}'
+    results = execute_snowflake_statement(snowflake_conn, query).fetchall()
+
+    timestamp_range = cast(Tuple[datetime, datetime], results[0])
+    if timestamp_range[0] is None or timestamp_range[1] is None:
+        raise EntitySQLEmptyResults(entity_df)
+    return timestamp_range
+
+
+def _get_uploaded_entity_df_event_timestamp_range(
+    entity_df: Union[pd.DataFrame, str],
+    table_name: str,
+    entity_df_event_timestamp_col: str,
+    snowflake_conn: SnowflakeConnection,
+    entity_df_event_timestamp_range: Tuple[datetime, datetime],
+) -> Tuple[datetime, datetime]:
+    """Return the entity timestamp range of the uploaded entity table.
+
+    A SQL entity_df is re-executed by _upload_entity_df, so it may return rows
+    that were not there when entity_df_event_timestamp_range was measured.
+    Measure the uploaded table instead. A DataFrame is uploaded as is, so its
+    range is still accurate.
+    """
+    if isinstance(entity_df, str):
+        return _query_event_timestamp_range(
+            f'"{table_name}"',
+            entity_df_event_timestamp_col,
+            snowflake_conn,
+            entity_df,
+        )
+    return entity_df_event_timestamp_range
+
+
+def _pruning_timestamp_range(
+    entity_df_event_timestamp_range: Tuple[datetime, datetime],
+) -> Tuple[datetime, datetime]:
+    """Adjust the entity timestamp range for feature-table pruning.
+
+    The minimum is converted to UTC so that get_feature_view_query_context
+    subtracts the TTL as elapsed time, matching the per-row TTL in SQL. Wall-clock
+    subtraction on a ZoneInfo datetime is off by an hour across DST transitions.
+
+    The maximum is padded by a millisecond because Python datetimes hold
+    microseconds while the uploaded entity rows and feature table can hold
+    nanoseconds. It is converted to UTC first: datetime arithmetic resets
+    ``fold`` (PEP 495), so padding an ambiguous fall-back time in its own zone
+    would move the bound an hour earlier.
+    """
+    min_ts, max_ts = entity_df_event_timestamp_range
+    if min_ts.tzinfo is not None:
+        min_ts = min_ts.astimezone(timezone.utc)
+    if max_ts.tzinfo is not None:
+        max_ts = max_ts.astimezone(timezone.utc)
+    return min_ts, max_ts + timedelta(milliseconds=1)
 
 
 MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN = """
@@ -1329,7 +1431,7 @@ WITH "entity_dataframe" AS (
             {% if featureview.entities %}
             ,(
                 {% for entity in featureview.entities %}
-                    CAST("{{entity}}" AS VARCHAR) ||
+                    CAST(LENGTH(CAST("{{entity}}" AS VARCHAR)) AS VARCHAR) || ':' || CAST("{{entity}}" AS VARCHAR) ||
                 {% endfor %}
                 CAST("{{entity_df_event_timestamp_col}}" AS VARCHAR)
             ) AS "{{featureview.name}}__entity_row_unique_id"
@@ -1371,6 +1473,11 @@ WITH "entity_dataframe" AS (
             "{{ feature }}" as {% if full_feature_names %}"{{ featureview.name }}__{{featureview.field_mapping.get(feature, feature)}}"{% else %}"{{ featureview.field_mapping.get(feature, feature) }}"{% endif %}{% if loop.last %}{% else %}, {% endif %}
         {% endfor %}
     FROM {{ featureview.table_subquery }}
+    WHERE
+        "{{ featureview.timestamp_field }}" <= TIMESTAMP '{{ featureview.max_event_timestamp }}'
+    {% if featureview.ttl %}
+        AND "{{ featureview.timestamp_field }}" >= TIMESTAMP '{{ featureview.min_event_timestamp }}'
+    {% endif %}
 ),
 
 /*

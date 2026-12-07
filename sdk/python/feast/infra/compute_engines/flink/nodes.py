@@ -282,6 +282,7 @@ class FlinkSourceReadNode(DAGNode):
         split_num: int,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ) -> None:
         super().__init__(name)
         self.source = source
@@ -290,6 +291,7 @@ class FlinkSourceReadNode(DAGNode):
         self.split_num = split_num
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -298,6 +300,7 @@ class FlinkSourceReadNode(DAGNode):
             context=context,
             start_time=self.start_time,
             end_time=self.end_time,
+            allow_pull_latest=self.allow_pull_latest,
         )
         flink_table, columns = _retrieval_job_to_flink_table(
             retrieval_job, self.table_env, self.split_num

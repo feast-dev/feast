@@ -8,6 +8,8 @@ import {
   EuiEmptyPrompt,
   EuiBadge,
   EuiFieldSearch,
+  EuiSelect,
+  EuiFormRow,
   EuiFlexGroup,
   EuiFlexItem,
   EuiFlyout,
@@ -15,9 +17,14 @@ import {
   EuiFlyoutBody,
   EuiCodeBlock,
   EuiButtonEmpty,
+  CriteriaWithPagination,
+  Pagination,
 } from "@elastic/eui";
 import type { OpenLineageEvent } from "../queries/useLoadOpenLineageGraph";
-import { useLoadOpenLineageEvents } from "../queries/useLoadOpenLineageGraph";
+import {
+  useLoadOpenLineageEvents,
+  useLoadNamespaces,
+} from "../queries/useLoadOpenLineageGraph";
 
 const eventTypeColor = (eventType: string) => {
   switch (eventType) {
@@ -29,6 +36,10 @@ const eventTypeColor = (eventType: string) => {
       return "danger";
     case "ABORT":
       return "warning";
+    case "DATASET":
+      return "accent";
+    case "JOB":
+      return "hollow";
     default:
       return "default";
   }
@@ -46,12 +57,43 @@ const LineageEventsList: React.FC = () => {
   const [selectedEvent, setSelectedEvent] = useState<OpenLineageEvent | null>(
     null,
   );
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
+
+  const { data: nsData } = useLoadNamespaces();
+  const namespaces = nsData?.namespaces || [];
 
   const { data, isLoading, isError } = useLoadOpenLineageEvents(
     namespace || undefined,
     jobFilter || undefined,
-    100,
+    pageSize,
+    pageIndex * pageSize,
   );
+  const totalItemCount = data?.total ?? 0;
+
+  // Namespace/job filters run server-side; reset to the first page on change.
+  const onNamespaceChange = (value: string) => {
+    setNamespace(value);
+    setPageIndex(0);
+  };
+  const onJobFilterChange = (value: string) => {
+    setJobFilter(value);
+    setPageIndex(0);
+  };
+  const onTableChange = ({
+    page,
+  }: CriteriaWithPagination<OpenLineageEvent>) => {
+    if (page) {
+      setPageIndex(page.index);
+      setPageSize(page.size);
+    }
+  };
+  const pagination: Pagination = {
+    pageIndex,
+    pageSize,
+    totalItemCount,
+    pageSizeOptions: [20, 50, 100],
+  };
 
   const columns = [
     {
@@ -75,7 +117,7 @@ const LineageEventsList: React.FC = () => {
     },
     {
       field: "job_name",
-      name: "Job",
+      name: "Job / Dataset",
       width: "250px",
     },
     {
@@ -136,24 +178,29 @@ const LineageEventsList: React.FC = () => {
   return (
     <EuiPanel>
       <EuiTitle size="s">
-        <h2>OpenLineage Events ({events.length})</h2>
+        <h2>OpenLineage Events ({totalItemCount})</h2>
       </EuiTitle>
       <EuiSpacer size="m" />
 
       <EuiFlexGroup gutterSize="m">
         <EuiFlexItem grow={false} style={{ width: 250 }}>
-          <EuiFieldSearch
-            placeholder="Filter by namespace..."
-            value={namespace}
-            onChange={(e) => setNamespace(e.target.value)}
-            aria-label="Filter by namespace"
-          />
+          <EuiFormRow label="Namespace">
+            <EuiSelect
+              options={[
+                { value: "", text: "All namespaces" },
+                ...namespaces.map((ns) => ({ value: ns, text: ns })),
+              ]}
+              value={namespace}
+              onChange={(e) => onNamespaceChange(e.target.value)}
+              aria-label="Filter by namespace"
+            />
+          </EuiFormRow>
         </EuiFlexItem>
         <EuiFlexItem grow={false} style={{ width: 250 }}>
           <EuiFieldSearch
             placeholder="Filter by job name..."
             value={jobFilter}
-            onChange={(e) => setJobFilter(e.target.value)}
+            onChange={(e) => onJobFilterChange(e.target.value)}
             aria-label="Filter by job name"
           />
         </EuiFlexItem>
@@ -161,14 +208,20 @@ const LineageEventsList: React.FC = () => {
 
       <EuiSpacer size="m" />
 
-      {events.length === 0 ? (
+      {totalItemCount === 0 ? (
         <EuiEmptyPrompt
           iconType="branch"
           title={<h2>No Events</h2>}
           body={<p>No OpenLineage events match the current filters.</p>}
         />
       ) : (
-        <EuiBasicTable items={events} columns={columns} tableLayout="fixed" />
+        <EuiBasicTable
+          items={events}
+          columns={columns}
+          tableLayout="fixed"
+          pagination={pagination}
+          onChange={onTableChange}
+        />
       )}
 
       {selectedEvent && (

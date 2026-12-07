@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pyarrow as pa
+import pytest
 
 from feast.infra.compute_engines.backends.pandas_backend import PandasBackend
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
@@ -13,8 +14,10 @@ from feast.infra.compute_engines.local.nodes import (
     LocalFilterNode,
     LocalJoinNode,
     LocalOutputNode,
+    LocalSourceReadNode,
     LocalTransformationNode,
 )
+from feast.infra.compute_engines.utils import ENTITY_TS_ALIAS
 from feast.repo_config import MaterializationConfig
 
 backend = PandasBackend()
@@ -77,6 +80,55 @@ def test_local_filter_node():
     assert result.data.num_rows == 3
 
 
+@pytest.mark.parametrize("backend_name", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "ttl, expected_values",
+    [(None, [20, 30, 40]), (timedelta(minutes=2), [20, 30])],
+)
+def test_local_filter_node_point_in_time(backend_name, ttl, expected_values):
+    if backend_name == "polars":
+        pytest.importorskip("polars")
+    from feast.infra.compute_engines.backends.factory import BackendFactory
+
+    # Rows as they look after the join with the entity dataframe: one row is
+    # newer than the entity timestamp and one is older than the 2 minute TTL.
+    joined_df = pd.DataFrame(
+        {
+            "entity_id": [1, 1, 2, 2],
+            "value": [10, 20, 30, 40],
+            "event_timestamp": [
+                now + timedelta(minutes=1),
+                now - timedelta(minutes=1),
+                now,
+                now - timedelta(minutes=5),
+            ],
+            ENTITY_TS_ALIAS: [now] * 4,
+        }
+    )
+    context = create_context(
+        node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(joined_df))}
+    )
+
+    filter_node = LocalFilterNode(
+        name="filter",
+        backend=BackendFactory.from_name(backend_name),
+        ttl=ttl,
+        column_info=ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+    )
+    filter_node.add_input(MagicMock())
+    filter_node.inputs[0].name = "source"
+
+    result = filter_node.execute(context)
+    assert isinstance(result, ArrowTableValue)
+    assert set(joined_df.columns) <= set(result.data.column_names)
+    assert result.data.column("value").to_pylist() == expected_values
+
+
 def test_local_aggregation_node():
     context = create_context(
         node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(sample_df))}
@@ -102,6 +154,34 @@ def test_local_aggregation_node():
     result_df = result.data.to_pandas()
     assert result_df["sum_value"].iloc[0] == 30
     assert result_df["sum_value"].iloc[1] == 70
+
+
+def test_local_aggregation_node_polars_backend():
+    pytest.importorskip("polars")
+    from feast.infra.compute_engines.backends.polars_backend import PolarsBackend
+
+    context = create_context(
+        node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(sample_df))}
+    )
+
+    agg_ops = {
+        "sum_value": ("sum", "value"),
+        "unique_value": ("nunique", "value"),
+    }
+    agg_node = LocalAggregationNode(
+        name="agg",
+        backend=PolarsBackend(),
+        group_keys=["entity_id"],
+        agg_ops=agg_ops,
+    )
+    agg_node.add_input(MagicMock())
+    agg_node.inputs[0].name = "source"
+
+    result = agg_node.execute(context)
+    assert isinstance(result, ArrowTableValue)
+    result_df = result.data.to_pandas().sort_values("entity_id")
+    assert result_df["sum_value"].tolist() == [30, 70]
+    assert result_df["unique_value"].tolist() == [2, 2]
 
 
 def test_local_join_node():
@@ -383,3 +463,37 @@ def test_local_output_node_online_write_batched():
 
     # Verify online_write_batch was called twice (4 rows / batch_size 2 = 2 batches)
     assert context.online_store.online_write_batch.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "allow_pull_latest, expected_pull",
+    [
+        (True, "pull_latest_from_table_or_query"),
+        (False, "pull_all_from_table_or_query"),
+    ],
+)
+def test_local_source_read_node_pull_latest(
+    allow_pull_latest: bool, expected_pull: str
+) -> None:
+    """Test that the source node pulls only the latest feature values when allowed."""
+    context = create_context(node_outputs={})
+    context.repo_config.materialization_config = MaterializationConfig(
+        pull_latest_features=True
+    )
+    node = LocalSourceReadNode(
+        "source",
+        MagicMock(),
+        ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+        start_time=now - timedelta(days=1),
+        end_time=now,
+        allow_pull_latest=allow_pull_latest,
+    )
+
+    node.execute(context)
+
+    getattr(context.offline_store, expected_pull).assert_called_once()

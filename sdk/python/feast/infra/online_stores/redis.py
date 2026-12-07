@@ -13,6 +13,7 @@
 # limitations under the License.
 import json
 import logging
+import struct
 from datetime import datetime, timezone
 from enum import Enum
 from typing import (
@@ -29,9 +30,10 @@ from typing import (
 )
 
 from google.protobuf.timestamp_pb2 import Timestamp
-from pydantic import StrictStr
+from pydantic import StrictStr, model_validator
 
 from feast import Entity, FeatureView, RepoConfig, utils
+from feast.errors import FeastExtrasDependencyImportError
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.helpers import (
     _mmh3,
@@ -42,6 +44,7 @@ from feast.infra.online_stores.helpers import (
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.supported_async_methods import SupportedAsyncMethods
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
+from feast.protos.feast.types.Value_pb2 import Map as MapProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import FeastConfigBaseModel
 
@@ -51,8 +54,6 @@ try:
     from redis.cluster import ClusterNode, RedisCluster
     from redis.sentinel import Sentinel
 except ImportError as e:
-    from feast.errors import FeastExtrasDependencyImportError
-
     raise FeastExtrasDependencyImportError("redis", str(e))
 
 logger = logging.getLogger(__name__)
@@ -65,10 +66,47 @@ def _versioned_fv_name(table: FeatureView, config: RepoConfig) -> str:
     )
 
 
+def _sequence_key_prefix(table: FeatureView, config: RepoConfig) -> bytes:
+    """Return ``seq:<project>:<feature view>:``, the start of every sequence key.
+
+    Project names can't contain ``:``, so a scan for this prefix matches one
+    project only, even when another project's name ends with this one's.
+    """
+    return f"seq:{config.project}:{_versioned_fv_name(table, config)}:".encode("utf8")
+
+
+def _epoch_micros(dt: datetime) -> int:
+    """Return microseconds since 1970-01-01 UTC. Naive datetimes are treated as UTC.
+
+    Used as the Redis score: microseconds stay exact there; nanoseconds get rounded.
+    """
+    ts = Timestamp()
+    ts.FromDatetime(utils.make_tzaware(dt))
+    return ts.ToMicroseconds()
+
+
 class RedisType(str, Enum):
     redis = "redis"
     redis_cluster = "redis_cluster"
     redis_sentinel = "redis_sentinel"
+
+
+class RedisClient(str, Enum):
+    redis = "redis"
+    glide = "glide"
+
+
+class GlideReadFrom(str, Enum):
+    primary = "primary"
+    prefer_replica = "prefer_replica"
+    az_affinity = "az_affinity"
+    az_affinity_replicas_and_primary = "az_affinity_replicas_and_primary"
+    all_nodes = "all_nodes"
+
+
+_GLIDE_AZ_READ_STRATEGIES = frozenset(
+    {GlideReadFrom.az_affinity, GlideReadFrom.az_affinity_replicas_and_primary}
+)
 
 
 class RedisOnlineStoreConfig(FeastConfigBaseModel):
@@ -79,6 +117,25 @@ class RedisOnlineStoreConfig(FeastConfigBaseModel):
 
     redis_type: RedisType = RedisType.redis
     """Redis type: redis or redis_cluster"""
+
+    client: RedisClient = RedisClient.redis
+    """Redis client used for online reads: ``redis`` (redis-py, default) or ``glide``.
+
+    With ``glide``, the synchronous read paths (``online_read`` and the batched read
+    behind ``get_online_features``) issue their HMGET commands as one non-atomic GLIDE
+    batch, so the fetch runs off the GIL. Requires the ``glide`` extra (``feast[glide]``).
+    Writes and async reads always use redis-py. GLIDE has no Sentinel support, so
+    ``client: glide`` cannot be combined with ``redis_type: redis_sentinel``."""
+
+    read_from: GlideReadFrom = GlideReadFrom.primary
+    """(Optional) Node selection for GLIDE reads: ``primary`` (default),
+    ``prefer_replica``, ``az_affinity``, ``az_affinity_replicas_and_primary``, or
+    ``all_nodes``. Only applies with ``client: glide`` and ``redis_type: redis_cluster``.
+    The ``az_affinity`` strategies require ``client_az``."""
+
+    client_az: Optional[StrictStr] = None
+    """(Optional) Availability zone of the client, used by the ``az_affinity`` read
+    strategies. Only applies with ``client: glide``."""
 
     sentinel_master: StrictStr = "mymaster"
     """Sentinel's master name"""
@@ -98,6 +155,164 @@ class RedisOnlineStoreConfig(FeastConfigBaseModel):
     When True, writes proceed in a single pipeline without reading existing timestamps first.
     This may cause older feature values to overwrite newer ones under concurrent writers."""
 
+    @model_validator(mode="after")
+    def _validate_glide_read_from(self):
+        if self.client != RedisClient.glide and (
+            self.read_from != GlideReadFrom.primary or self.client_az is not None
+        ):
+            raise ValueError(
+                "read_from and client_az only apply to client: glide. "
+                "Set client: glide to read from replicas."
+            )
+        if (
+            self.read_from != GlideReadFrom.primary
+            and self.redis_type != RedisType.redis_cluster
+        ):
+            # A standalone GLIDE client sends every batch to the primary, so the
+            # batched read would silently ignore the strategy.
+            raise ValueError(
+                f"read_from: {self.read_from.value} requires redis_type: redis_cluster."
+            )
+        if self.read_from in _GLIDE_AZ_READ_STRATEGIES and not self.client_az:
+            raise ValueError(f"read_from: {self.read_from.value} requires client_az.")
+        return self
+
+
+def _seconds_to_millis(value: Any) -> Optional[int]:
+    """Convert a redis-py timeout in seconds to GLIDE's millisecond unit."""
+    if value is None:
+        return None
+    return int(float(value) * 1000)
+
+
+def _load_glide_sync():
+    """Import ``valkey-glide-sync`` on demand.
+
+    The native extension is only loaded when ``client: glide`` is configured, so the
+    redis extra keeps working for users who did not opt in.
+    """
+    try:
+        import glide_sync
+    except ImportError as e:
+        raise FeastExtrasDependencyImportError("glide", str(e)) from e
+    return glide_sync
+
+
+_GLIDE_SUPPORTED_CONNECTION_PARAMS = frozenset(
+    {
+        "ssl",
+        "db",
+        "password",
+        "username",
+        "socket_timeout",
+        "socket_connect_timeout",
+        "read_from",
+        "client_az",
+    }
+)
+
+
+def _glide_read_from(glide_sync, value: Any):
+    """Map a ``read_from`` connection_string value to a GLIDE ``ReadFrom`` member."""
+    try:
+        return glide_sync.ReadFrom[str(value).upper()]
+    except KeyError:
+        allowed = ", ".join(member.name.lower() for member in glide_sync.ReadFrom)
+        raise ValueError(
+            f"Unknown read_from {value!r} in the Redis connection_string. "
+            f"Expected one of: {allowed}."
+        ) from None
+
+
+def _glide_client_config(glide_sync, online_store_config: RedisOnlineStoreConfig):
+    """Translate a Feast Redis connection string into a GLIDE client configuration."""
+    if online_store_config.redis_type == RedisType.redis_sentinel:
+        raise ValueError(
+            "client: glide does not support redis_type: redis_sentinel. "
+            "Use client: redis for Sentinel deployments."
+        )
+
+    startup_nodes, params = RedisOnlineStore._parse_connection_string(
+        online_store_config.connection_string
+    )
+    ignored = sorted(set(params) - _GLIDE_SUPPORTED_CONNECTION_PARAMS)
+    if ignored:
+        logger.warning(
+            "client: glide ignores these Redis connection_string parameters: %s",
+            ", ".join(ignored),
+        )
+
+    credentials = None
+    password = params.get("password")
+    username = params.get("username")
+    if password is not None or username is not None:
+        credentials = glide_sync.ServerCredentials(
+            # _parse_connection_string json-decodes values, so a numeric password can
+            # arrive as an int while GLIDE expects a str.
+            password=None if password is None else str(password),
+            username=None if username is None else str(username),
+        )
+
+    connection_timeout = _seconds_to_millis(params.get("socket_connect_timeout"))
+    kwargs: Dict[str, Any] = {
+        "addresses": [
+            glide_sync.NodeAddress(host=node["host"], port=int(node["port"]))
+            for node in startup_nodes
+        ],
+        "use_tls": bool(params.get("ssl", False)),
+        "credentials": credentials,
+        "request_timeout": _seconds_to_millis(params.get("socket_timeout")),
+        "advanced_config": glide_sync.AdvancedGlideClientConfiguration(
+            connection_timeout=connection_timeout
+        )
+        if connection_timeout is not None
+        else None,
+        "read_from": glide_sync.ReadFrom[online_store_config.read_from.name.upper()],
+        "client_az": online_store_config.client_az,
+    }
+    if "read_from" in params:
+        kwargs["read_from"] = _glide_read_from(glide_sync, params["read_from"])
+    if "client_az" in params:
+        kwargs["client_az"] = str(params["client_az"])
+
+    if online_store_config.redis_type == RedisType.redis_cluster:
+        # Cluster nodes do not support SELECT, so `db` is not passed along.
+        return glide_sync.GlideClusterClientConfiguration(**kwargs)
+
+    if "db" in params:
+        kwargs["database_id"] = int(params["db"])
+    return glide_sync.GlideClientConfiguration(**kwargs)
+
+
+def _create_glide_client(glide_sync, online_store_config: RedisOnlineStoreConfig):
+    """Connect a GLIDE client built from the Redis online store config."""
+    config = _glide_client_config(glide_sync, online_store_config)
+    if online_store_config.redis_type == RedisType.redis_cluster:
+        return glide_sync.GlideClusterClient.create(config)
+    return glide_sync.GlideClient.create(config)
+
+
+def _glide_hmget_batch(
+    glide_sync,
+    client,
+    commands: List[Tuple[bytes, List[Union[str, bytes]]]],
+) -> List[List[Optional[bytes]]]:
+    """Run one HMGET per ``(key, fields)`` pair in a single non-atomic GLIDE batch.
+
+    Replies keep the order of ``commands``, so callers can slice them exactly like a
+    redis-py pipeline result.
+    """
+    batch = (
+        glide_sync.ClusterBatch(is_atomic=False)
+        if isinstance(client, glide_sync.GlideClusterClient)
+        else glide_sync.Batch(is_atomic=False)
+    )
+    for key, fields in commands:
+        batch.hmget(key, fields)
+
+    result = client.exec(batch, raise_on_error=True)
+    return list(result) if result else []
+
 
 class RedisOnlineStore(OnlineStore):
     """
@@ -114,6 +329,10 @@ class RedisOnlineStore(OnlineStore):
     _client_async: Optional[Union[redis_asyncio.Redis, redis_asyncio.RedisCluster]] = (
         None
     )
+    # Only set when `client: glide` is configured, so the native extension stays
+    # untouched for users who never opt in.
+    _glide_client: Optional[Any] = None
+    _glide_sync: Optional[Any] = None
 
     @property
     def async_supported(self) -> SupportedAsyncMethods:
@@ -136,16 +355,24 @@ class RedisOnlineStore(OnlineStore):
 
     def delete_table(self, config: RepoConfig, table: FeatureView):
         """
-        Delete all rows in Redis for a specific feature view.
-
-        Uses a two-phase pipelined approach to avoid an O(K) synchronous hkeys
-        call inside the scan loop (N+1 pattern).
+        Delete all rows in Redis for a specific feature view: its fields in the
+        entity hashes, and the sequence keys online_append wrote for it.
 
         Args:
             config: Feast config
             table: Feature view to delete
         """
         client = self._get_client(config.online_store)
+        self._delete_hash_fields(client, config, table)
+        self._delete_sequence_keys(client, config, table)
+
+    def _delete_hash_fields(self, client: Any, config: RepoConfig, table: FeatureView):
+        """
+        Delete the feature view's fields from the entity hashes.
+
+        Uses a two-phase pipelined approach to avoid an O(K) synchronous hkeys
+        call inside the scan loop (N+1 pattern).
+        """
         prefix = _redis_key_prefix(table.join_keys)
 
         fv_name = _versioned_fv_name(table, config)
@@ -182,6 +409,23 @@ class RedisOnlineStore(OnlineStore):
             pipe.execute()
 
         logger.debug(f"Deleted {deleted_count} rows for feature view {fv_name}")
+
+    def _delete_sequence_keys(
+        self, client: Any, config: RepoConfig, table: FeatureView
+    ) -> None:
+        """Delete the feature view's sequence keys written by online_append,
+        in this project only."""
+        scan_pattern = _sequence_key_prefix(table, config) + b"*"
+        keys = list(client.scan_iter(scan_pattern))
+        if not keys:
+            return
+
+        with client.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.delete(key)
+            pipe.execute()
+
+        logger.debug(f"Deleted {len(keys)} sequence keys for feature view {table.name}")
 
     def update(
         self,
@@ -224,6 +468,17 @@ class RedisOnlineStore(OnlineStore):
 
         for join_keys in join_keys_to_delete:
             self.delete_entity_values(config, list(join_keys))
+
+        if tables:
+            client = self._get_client(config.online_store)
+            for table in tables:
+                self._delete_sequence_keys(client, config, table)
+
+        # Release the native GLIDE client, if one was ever opened, so teardown does
+        # not leave its Rust-side resources and file descriptors behind.
+        if self._glide_client:
+            self._glide_client.close()
+            self._glide_client = None
 
     @staticmethod
     def _parse_connection_string(connection_string: str):
@@ -304,6 +559,20 @@ class RedisOnlineStore(OnlineStore):
                 kwargs["port"] = startup_nodes[0]["port"]
                 self._client_async = redis_asyncio.Redis(**kwargs)
         return self._client_async
+
+    def _get_glide_sync(self):
+        """Returns the cached ``glide_sync`` module, importing it on first use."""
+        if self._glide_sync is None:
+            self._glide_sync = _load_glide_sync()
+        return self._glide_sync
+
+    def _get_glide_client(self, online_store_config: RedisOnlineStoreConfig):
+        """Creates and caches a GLIDE client built from the online store config."""
+        if not self._glide_client:
+            self._glide_client = _create_glide_client(
+                self._get_glide_sync(), online_store_config
+            )
+        return self._glide_client
 
     def online_write_batch(
         self,
@@ -521,6 +790,117 @@ class RedisOnlineStore(OnlineStore):
             if progress:
                 progress(len(results))
 
+    def online_append(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """
+        Appends rows to a sorted set per entity and feature view, instead of
+        overwriting the entity's hash.
+
+        - Key: ``seq:<project>:<feature view>:`` + the entity's hash key.
+          delete_table and teardown delete these keys too.
+        - Member: the event time as an 8-byte big-endian signed integer of
+          microseconds, followed by the row's feature values as a serialized
+          ``feast.types.Map``. Writing the same event time and values again
+          adds nothing, so re-materializing a time range doesn't add duplicates.
+        - Score: the event time from _epoch_micros.
+        - Limits: after each ZADD, drop events older than max_age, then keep the
+          newest max_length. Not atomic: readers should read at most max_length.
+        - TTL: only key_ttl_seconds, the same as the hash keys.
+        """
+        online_store_config = config.online_store
+        assert isinstance(online_store_config, RedisOnlineStoreConfig)
+
+        client = self._get_client(online_store_config)
+        events_by_key = self._group_append_events(config, table, data)
+        max_length, cutoff = self._append_limits(table)
+        with client.pipeline(transaction=False) as pipe:
+            for redis_key_bin, events in events_by_key.items():
+                pipe.zadd(redis_key_bin, events)
+                if cutoff is not None:
+                    pipe.zremrangebyscore(redis_key_bin, "-inf", f"({cutoff}")
+                if max_length:
+                    pipe.zremrangebyrank(redis_key_bin, 0, -(max_length + 1))
+                if online_store_config.key_ttl_seconds:
+                    pipe.expire(
+                        name=redis_key_bin, time=online_store_config.key_ttl_seconds
+                    )
+            pipe.execute()
+
+        if progress:
+            progress(len(data))
+
+    async def online_append_async(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """Async version of online_append using the async Redis client."""
+        online_store_config = config.online_store
+        assert isinstance(online_store_config, RedisOnlineStoreConfig)
+
+        client = await self._get_client_async(online_store_config)
+        events_by_key = self._group_append_events(config, table, data)
+        max_length, cutoff = self._append_limits(table)
+        async with client.pipeline(transaction=False) as pipe:
+            for redis_key_bin, events in events_by_key.items():
+                pipe.zadd(redis_key_bin, events)
+                if cutoff is not None:
+                    pipe.zremrangebyscore(redis_key_bin, "-inf", f"({cutoff}")
+                if max_length:
+                    pipe.zremrangebyrank(redis_key_bin, 0, -(max_length + 1))
+                if online_store_config.key_ttl_seconds:
+                    pipe.expire(
+                        name=redis_key_bin, time=online_store_config.key_ttl_seconds
+                    )
+            await pipe.execute()
+
+        if progress:
+            progress(len(data))
+
+    def _group_append_events(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+    ) -> Dict[bytes, Dict[Union[str, bytes], int]]:
+        """Group rows by key, so each key gets one ZADD and one trim per batch."""
+        key_prefix = _sequence_key_prefix(table, config)
+        # str | bytes keys match zadd's mapping type in the redis stubs.
+        events_by_key: Dict[bytes, Dict[Union[str, bytes], int]] = {}
+        for entity_key, values, timestamp, _ in data:
+            redis_key_bin = key_prefix + _redis_key(
+                config.project,
+                entity_key,
+                entity_key_serialization_version=config.entity_key_serialization_version,
+            )
+            event_micros = _epoch_micros(timestamp)
+            member = struct.pack(">q", event_micros) + MapProto(
+                val=values
+            ).SerializeToString(deterministic=True)
+            events_by_key.setdefault(redis_key_bin, {})[member] = event_micros
+        return events_by_key
+
+    def _append_limits(self, table: FeatureView) -> Tuple[Optional[int], Optional[int]]:
+        """Return max_length and the max_age cutoff in microseconds."""
+        online_config = table.online_config
+        max_length = online_config.max_length if online_config else None
+        max_age = online_config.max_age if online_config else None
+        cutoff = _epoch_micros(utils._utc_now() - max_age) if max_age else None
+        return max_length, cutoff
+
     def _generate_redis_keys_for_entities(
         self, config: RepoConfig, entity_keys: List[EntityKeyProto]
     ) -> List[bytes]:
@@ -538,12 +918,14 @@ class RedisOnlineStore(OnlineStore):
         feature_view: FeatureView,
         requested_features: Optional[List[str]] = None,
         fv_name_override: Optional[str] = None,
-    ) -> Tuple[List[str], List[str]]:
+    ) -> Tuple[List[str], List[Union[str, bytes]]]:
         if not requested_features:
             requested_features = [f.name for f in feature_view.features]
 
         fv_name = fv_name_override or feature_view.name
-        hset_keys = [_mmh3(f"{fv_name}:{k}") for k in requested_features]
+        hset_keys: List[Union[str, bytes]] = [
+            _mmh3(f"{fv_name}:{k}") for k in requested_features
+        ]
 
         ts_key = f"_ts:{fv_name}"
         hset_keys.append(ts_key)
@@ -553,7 +935,7 @@ class RedisOnlineStore(OnlineStore):
 
     def _convert_redis_values_to_protobuf(
         self,
-        redis_values: List[List[ByteString]],
+        redis_values: Sequence[Sequence[Optional[ByteString]]],
         feature_view: str,
         requested_features: List[str],
     ) -> List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]:
@@ -562,6 +944,33 @@ class RedisOnlineStore(OnlineStore):
             for values in redis_values
         ]
 
+    def _read_hash_fields(
+        self,
+        config: RepoConfig,
+        commands: List[Tuple[bytes, List[Union[str, bytes]]]],
+    ) -> List[List[Optional[ByteString]]]:
+        """Fetch one HMGET reply per ``(key, fields)`` pair, in the given order.
+
+        Defaults to a single redis-py pipeline. When ``client: glide`` is configured
+        the same commands run as one non-atomic GLIDE batch, so the fetch runs off the
+        GIL instead of in Python per command.
+        """
+        online_store_config = config.online_store
+        assert isinstance(online_store_config, RedisOnlineStoreConfig)
+
+        if online_store_config.client == RedisClient.glide:
+            return _glide_hmget_batch(
+                self._get_glide_sync(),
+                self._get_glide_client(online_store_config),
+                commands,
+            )
+
+        client = self._get_client(online_store_config)
+        with client.pipeline(transaction=False) as pipe:
+            for redis_key, fields in commands:
+                pipe.hmget(redis_key, fields)
+            return pipe.execute()
+
     def online_read(
         self,
         config: RepoConfig,
@@ -569,10 +978,6 @@ class RedisOnlineStore(OnlineStore):
         entity_keys: List[EntityKeyProto],
         requested_features: Optional[List[str]] = None,
     ) -> List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]:
-        online_store_config = config.online_store
-        assert isinstance(online_store_config, RedisOnlineStoreConfig)
-
-        client = self._get_client(online_store_config)
         feature_view = table
         fv_name = _versioned_fv_name(table, config)
 
@@ -581,11 +986,9 @@ class RedisOnlineStore(OnlineStore):
         )
         keys = self._generate_redis_keys_for_entities(config, entity_keys)
 
-        with client.pipeline(transaction=False) as pipe:
-            for redis_key_bin in keys:
-                pipe.hmget(redis_key_bin, hset_keys)
-
-            redis_values = pipe.execute()
+        redis_values = self._read_hash_fields(
+            config, [(redis_key, hset_keys) for redis_key in keys]
+        )
 
         return self._convert_redis_values_to_protobuf(
             redis_values, fv_name, requested_features
@@ -648,12 +1051,14 @@ class RedisOnlineStore(OnlineStore):
             )
 
         if work_items:
-            client = self._get_client(config.online_store)
-            with client.pipeline(transaction=False) as pipe:
-                for _, _, _, hset_keys, redis_keys, _, _ in work_items:
-                    for redis_key in redis_keys:
-                        pipe.hmget(redis_key, hset_keys)
-                all_results = pipe.execute()
+            all_results = self._read_hash_fields(
+                config,
+                [
+                    (redis_key, hset_keys)
+                    for _, _, _, hset_keys, redis_keys, _, _ in work_items
+                    for redis_key in redis_keys
+                ],
+            )
 
             offset = 0
             for (
@@ -751,7 +1156,7 @@ class RedisOnlineStore(OnlineStore):
 
     def _get_features_for_entity(
         self,
-        values: List[ByteString],
+        values: Sequence[Optional[ByteString]],
         feature_view: str,
         requested_features: List[str],
     ) -> Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]:

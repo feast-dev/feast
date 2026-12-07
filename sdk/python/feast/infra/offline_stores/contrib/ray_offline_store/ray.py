@@ -3,7 +3,7 @@ import os
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple, Union
 
 import dill
 import fsspec
@@ -12,7 +12,7 @@ import pandas as pd
 import pyarrow as pa
 import ray
 from ray.data import Dataset
-from ray.data.context import DatasetContext
+from ray.data.context import DatasetContext, ShuffleStrategy
 
 from feast.data_source import DataSource
 from feast.dataframe import DataFrameEngine, FeastDataFrame
@@ -47,7 +47,9 @@ from feast.infra.ray_shared_utils import (
     apply_field_mapping,
     ensure_timestamp_compatibility,
     is_ray_data,
+    normalize_arrow_dtypes,
     normalize_timestamp_columns,
+    pandas_to_arrow_with_list_types,
 )
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.on_demand_feature_view import OnDemandFeatureView
@@ -59,6 +61,7 @@ from feast.type_map import (
     feast_value_type_to_pandas_type,
     pa_to_feast_value_type,
 )
+from feast.types import from_feast_to_pyarrow_type
 from feast.utils import (
     _get_column_names,
     compute_non_entity_date_range,
@@ -457,7 +460,7 @@ class RayResourceManager:
             else 2
         )
         ctx.max_parallelism = self.available_cpus * multiplier
-        ctx.shuffle_strategy = "sort"  # type: ignore
+        ctx.shuffle_strategy = ShuffleStrategy.SORT_SHUFFLE_PULL_BASED
         ctx.enable_tensor_extension_casting = False
 
         if not getattr(self.config, "enable_ray_logging", False):
@@ -772,16 +775,10 @@ class RayDataProcessor:
                             ).reset_index(drop=True)
 
                 try:
+                    # Only the feature rows are deduplicated. Every entity row is
+                    # a separate request, so rows that share an entity key and a
+                    # timestamp are all kept (merge_asof matches each of them).
                     if feature_join_keys:
-                        batch_dedup_cols = [
-                            k for k in entity_join_keys if k in batch_sorted.columns
-                        ]
-                        if timestamp_field in batch_sorted.columns:
-                            batch_dedup_cols.append(timestamp_field)
-                        if batch_dedup_cols:
-                            batch_sorted = batch_sorted.drop_duplicates(
-                                subset=batch_dedup_cols, keep="last"
-                            )
                         feature_dedup_cols = [
                             k for k in feature_join_keys if k in features_sorted.columns
                         ]
@@ -988,6 +985,7 @@ class RayRetrievalJob(RetrievalJob):
         self._feature_refs: List[str] = []
         self._entity_df: Optional[pd.DataFrame] = None
         self._prefer_ray_datasets: bool = True
+        self._feature_pa_types: Dict[str, pa.DataType] = {}
 
     def _create_metadata(self) -> RetrievalMetadata:
         """Create metadata from the entity DataFrame and feature references."""
@@ -1084,7 +1082,7 @@ class RayRetrievalJob(RetrievalJob):
             else:
                 if self._prefer_ray_datasets:
                     ray_ds = self._get_ray_dataset()
-                    df = ray_ds.to_pandas()
+                    df = normalize_arrow_dtypes(ray_ds.to_pandas())
                 else:
                     result = self._resolve()
                     if isinstance(result, pd.DataFrame):
@@ -1117,24 +1115,14 @@ class RayRetrievalJob(RetrievalJob):
                 validation_reference=validation_reference, timeout=timeout
             )
 
-        if self._prefer_ray_datasets:
-            try:
-                import ray as _ray
-
-                ray_ds = self._get_ray_dataset()
-                return pa.concat_tables(_ray.get(ray_ds.to_arrow_refs()))
-            except Exception:
-                df = self.to_df(
-                    validation_reference=validation_reference, timeout=timeout
-                )
-                return pa.Table.from_pandas(df)
-        else:
-            result = self._resolve()
-            if isinstance(result, pd.DataFrame):
-                return pa.Table.from_pandas(result)
-            else:
-                df = result.to_pandas()
-                return pa.Table.from_pandas(df)
+        # Always go through the normalized pandas path.  Ray's
+        # Dataset.to_arrow_refs() preserves TensorDtype / PythonObjectDtype as
+        # ArrowPythonObjectType(large_binary), which breaks list-feature type
+        # contracts.  normalize_arrow_dtypes() in to_df() restores plain Python
+        # lists / ndarrays; feature Arrow types (when set) recover list value
+        # types for all-empty list columns (list<item: null> → list<item: T>).
+        df = self.to_df(validation_reference=validation_reference, timeout=timeout)
+        return pandas_to_arrow_with_list_types(df, self._feature_pa_types)
 
     def to_feast_df(
         self,
@@ -1191,27 +1179,14 @@ class RayRetrievalJob(RetrievalJob):
     def _to_df_internal(self, timeout: Optional[int] = None) -> pd.DataFrame:
         if self._prefer_ray_datasets:
             ray_ds = self._get_ray_dataset()
-            return ray_ds.to_pandas()
+            return normalize_arrow_dtypes(ray_ds.to_pandas())
         else:
             return self._resolve().to_pandas()
 
     def _to_arrow_internal(self, timeout: Optional[int] = None) -> pa.Table:
-        if self._prefer_ray_datasets:
-            try:
-                import ray as _ray
-
-                ray_ds = self._get_ray_dataset()
-                return pa.concat_tables(_ray.get(ray_ds.to_arrow_refs()))
-            except Exception:
-                ray_ds = self._get_ray_dataset()
-                return pa.Table.from_pandas(ray_ds.to_pandas())
-        else:
-            result = self._resolve()
-            if isinstance(result, pd.DataFrame):
-                return pa.Table.from_pandas(result)
-            else:
-                df = result.to_pandas()
-                return pa.Table.from_pandas(df)
+        return pandas_to_arrow_with_list_types(
+            self._to_df_internal(timeout=timeout), self._feature_pa_types
+        )
 
     def persist(
         self,
@@ -1261,6 +1236,14 @@ class RayRetrievalJob(RetrievalJob):
         except Exception:
             df = self.to_df()
             return pa.Table.from_pandas(df).schema
+
+
+def _unused_column_name(column: str, existing_columns: Set[str]) -> str:
+    """Return a temporary name for a source column that collides with request data."""
+    name = f"__{column}"
+    while name in existing_columns:
+        name = f"_{name}"
+    return name
 
 
 def _make_filter_range(timestamp_field: str, start_date: datetime, end_date: datetime):
@@ -2374,6 +2357,8 @@ class RayOfflineStore(OfflineStore):
                 for k, v in mapping.items():
                     global_field_mappings[v] = k
 
+        # Request columns after any rename below, to keep internal names unused.
+        entity_columns = set(entity_df_sample.columns)
         if global_field_mappings:
             cols_to_rename = {
                 v: k
@@ -2382,7 +2367,12 @@ class RayOfflineStore(OfflineStore):
             }
             if cols_to_rename:
                 entity_ds = apply_field_mapping(entity_ds, cols_to_rename)
+                entity_columns = {
+                    cols_to_rename.get(col, col) for col in entity_df_sample.columns
+                }
 
+        # Columns that earlier feature views add to the result.
+        added_columns: Set[str] = set()
         result_ds = entity_ds
         for fv in regular_feature_views:
             fv_feature_refs = [
@@ -2466,6 +2456,8 @@ class RayOfflineStore(OfflineStore):
 
                 def apply_transformation_with_serialized_func(
                     batch: pd.DataFrame,
+                    transformation_serialized: bytes = transformation_serialized,
+                    fv_name: str = fv.name,
                 ) -> pd.DataFrame:
                     if batch.empty:
                         return batch
@@ -2480,7 +2472,7 @@ class RayOfflineStore(OfflineStore):
                         )
                         return result
                     except Exception as e:
-                        logger.error(f"Transformation failed for {fv.name}: {e}")
+                        logger.error(f"Transformation failed for {fv_name}: {e}")
                         return batch
 
                 feature_ds = feature_ds.map_batches(
@@ -2515,13 +2507,40 @@ class RayOfflineStore(OfflineStore):
                 # Also map requested_feats back to logical names after forward mapping
                 requested_feats = [field_mapping.get(f, f) for f in requested_feats]
 
+            # The joins below use one timestamp column name for both sides. If
+            # the request has its own column named like the source timestamp
+            # field, join on an internal name instead, so the request's values
+            # are not used as the point-in-time cutoff.
+            join_timestamp_field = timestamp_field
             if (
                 timestamp_field != "event_timestamp"
-                and timestamp_field not in entity_df_sample.columns
+                and timestamp_field in entity_df_sample.columns
+                and "event_timestamp" in entity_df_sample.columns
+            ):
+                join_timestamp_field = _unused_column_name(
+                    timestamp_field,
+                    set(entity_df_sample.columns)
+                    | entity_columns
+                    | added_columns
+                    | set(join_keys)
+                    | set(original_join_keys)
+                    | set(requested_feats)
+                    | ({created_col} if created_col else set()),
+                )
+                feature_ds = apply_field_mapping(
+                    feature_ds, {timestamp_field: join_timestamp_field}
+                )
+
+            if (
+                join_timestamp_field != "event_timestamp"
+                and join_timestamp_field not in entity_df_sample.columns
                 and "event_timestamp" in entity_df_sample.columns
             ):
 
-                def add_timestamp_field(batch: pd.DataFrame) -> pd.DataFrame:
+                def add_timestamp_field(
+                    batch: pd.DataFrame,
+                    timestamp_field: str = join_timestamp_field,
+                ) -> pd.DataFrame:
                     batch = batch.copy()
                     batch[timestamp_field] = batch["event_timestamp"]
                     return batch
@@ -2529,7 +2548,7 @@ class RayOfflineStore(OfflineStore):
                 result_ds = result_ds.map_batches(
                     add_timestamp_field, batch_format="pandas"
                 )
-                result_ds = normalize_timestamp_columns(result_ds, timestamp_field)
+                result_ds = normalize_timestamp_columns(result_ds, join_timestamp_field)
 
             if store._resource_manager is None:
                 raise ValueError("Resource manager not initialized")
@@ -2545,7 +2564,7 @@ class RayOfflineStore(OfflineStore):
                     )
                 feature_df = feature_ds.to_pandas()
                 feature_df = ensure_timestamp_compatibility(
-                    feature_df, [timestamp_field]
+                    feature_df, [join_timestamp_field]
                 )
 
                 if store._data_processor is None:
@@ -2554,7 +2573,7 @@ class RayOfflineStore(OfflineStore):
                     result_ds,
                     feature_df,
                     join_keys,
-                    timestamp_field,
+                    join_timestamp_field,
                     requested_feats,
                     full_feature_names,
                     fv.projection.name_to_use(),
@@ -2567,7 +2586,7 @@ class RayOfflineStore(OfflineStore):
                         f"Using distributed join for {fv.name} (size: {feature_size // 1024**2}MB)"
                     )
                 feature_ds = ensure_timestamp_compatibility(
-                    feature_ds, [timestamp_field]
+                    feature_ds, [join_timestamp_field]
                 )
 
                 if store._data_processor is None:
@@ -2576,7 +2595,7 @@ class RayOfflineStore(OfflineStore):
                     result_ds,
                     feature_ds,
                     join_keys,
-                    timestamp_field,
+                    join_timestamp_field,
                     requested_feats,
                     window_size=config.offline_store.window_size_for_joins,
                     full_feature_names=full_feature_names,
@@ -2585,6 +2604,24 @@ class RayOfflineStore(OfflineStore):
                     if fv.projection.join_key_map
                     else None,
                 )
+
+            if join_timestamp_field != timestamp_field:
+
+                def drop_join_timestamp_field(
+                    batch: pd.DataFrame,
+                    join_timestamp_field: str = join_timestamp_field,
+                ) -> pd.DataFrame:
+                    return batch.drop(columns=[join_timestamp_field], errors="ignore")
+
+                result_ds = result_ds.map_batches(
+                    drop_join_timestamp_field, batch_format="pandas"
+                )
+
+            added_columns.add(timestamp_field)
+            added_columns.update(
+                f"{fv.projection.name_to_use()}__{feat}" if full_feature_names else feat
+                for feat in requested_feats
+            )
 
         def finalize_result(batch: pd.DataFrame) -> pd.DataFrame:
             batch = batch.copy()
@@ -2628,5 +2665,25 @@ class RayOfflineStore(OfflineStore):
         job._on_demand_feature_views = on_demand_feature_views
         job._feature_refs = feature_refs
         job._entity_df = entity_df_sample
+        # Preserve Feast-declared Arrow types so to_arrow() can recover
+        # list<item: T> when a result column only contains empty lists.
+        # Promote list<float32> → list<float64>: the pandas materialization
+        # path historically returns float64 for float features, and the
+        # universal type tests assert pa.types.is_float64.
+        feature_pa_types: Dict[str, pa.DataType] = {}
+        for fv in regular_feature_views:
+            for feature in fv.features:
+                try:
+                    pa_type = from_feast_to_pyarrow_type(feature.dtype)
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if pa.types.is_list(pa_type) and pa.types.is_float32(
+                    pa_type.value_type
+                ):
+                    pa_type = pa.list_(pa.float64())
+                feature_pa_types[feature.name] = pa_type
+                if full_feature_names:
+                    feature_pa_types[f"{fv.name}__{feature.name}"] = pa_type
+        job._feature_pa_types = feature_pa_types
         job._metadata = job._create_metadata()
         return job

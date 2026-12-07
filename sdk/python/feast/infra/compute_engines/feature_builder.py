@@ -78,6 +78,17 @@ class FeatureBuilder(ABC):
     def _should_dedupe(self, view):
         return isinstance(self.task, HistoricalRetrievalTask) or self.task.only_latest
 
+    def _can_pull_latest(self, view) -> bool:
+        """Whether the source node may pull only the latest feature values for each
+        entity without changing what the rest of the DAG computes."""
+        return (
+            isinstance(self.task, MaterializationTask)
+            and self.task.only_latest
+            and not self._should_aggregate(view)
+            and not self._should_transform(view)
+            and not getattr(view, "filter", None)
+        )
+
     def _build(self, view, input_nodes: Optional[List[DAGNode]]) -> DAGNode:
         # Step 1: build source node
         if view.data_source:
@@ -190,8 +201,8 @@ class FeatureBuilder(ABC):
         Returns:
             A dictionary mapping field names to column names.
         """
-        if feature_view.stream_source:
-            return feature_view.stream_source.field_mapping
+        # Source read nodes pull from the batch source, also for views with a
+        # push or stream source, so the batch source's field mapping applies.
         if feature_view.batch_source:
             return feature_view.batch_source.field_mapping
         return None

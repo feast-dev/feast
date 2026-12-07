@@ -52,6 +52,8 @@ BATCH_ENGINE_CLASS_FOR_TYPE = {
     "ray.engine": "feast.infra.compute_engines.ray.compute.RayComputeEngine",
     "flink.engine": "feast.infra.compute_engines.flink.compute.FlinkComputeEngine",
     "spark_application": "feast.infra.compute_engines.spark_application.compute.SparkApplicationComputeEngine",
+    "trino.engine": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
+    "trino": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
 }
 
 LEGACY_ONLINE_STORE_CLASS_FOR_TYPE = {
@@ -86,8 +88,10 @@ ONLINE_STORE_CLASS_FOR_TYPE = {
     "qdrant": "feast.infra.online_stores.qdrant_online_store.qdrant.QdrantOnlineStore",
     "couchbase.online": "feast.infra.online_stores.couchbase_online_store.couchbase.CouchbaseOnlineStore",
     "milvus": "feast.infra.online_stores.milvus_online_store.milvus.MilvusOnlineStore",
+    "pinecone": "feast.infra.online_stores.pinecone_online_store.pinecone.PineconeOnlineStore",
     "mongodb": "feast.infra.online_stores.mongodb_online_store.MongoDBOnlineStore",
     "hybrid": "feast.infra.online_stores.hybrid_online_store.hybrid_online_store.HybridOnlineStore",
+    "chronon": "feast.infra.online_stores.chronon_online_store.chronon.ChrononOnlineStore",
     **LEGACY_ONLINE_STORE_CLASS_FOR_TYPE,
 }
 
@@ -108,6 +112,8 @@ OFFLINE_STORE_CLASS_FOR_TYPE = {
     "clickhouse": "feast.infra.offline_stores.contrib.clickhouse_offline_store.clickhouse.ClickhouseOfflineStore",
     "ray": "feast.infra.offline_stores.contrib.ray_offline_store.ray.RayOfflineStore",
     "oracle": "feast.infra.offline_stores.contrib.oracle_offline_store.oracle.OracleOfflineStore",
+    "chronon": "feast.infra.offline_stores.contrib.chronon_offline_store.chronon.ChrononOfflineStore",
+    "hybrid": "feast.infra.offline_stores.hybrid_offline_store.HybridOfflineStore",
 }
 
 FEATURE_SERVER_CONFIG_CLASS_FOR_TYPE = {
@@ -183,10 +189,12 @@ class RegistryConfig(FeastBaseModel):
      expire. Users can manually refresh the cache by calling feature_store.refresh_registry() """
 
     cache_mode: StrictStr = "sync"
-    """str: Cache mode type. Possible options are 'sync' (immediate refresh after each write operation) and
-     'thread' (asynchronous background refresh at cache_ttl_seconds intervals). In 'sync' mode, registry changes
-     are immediately visible. In 'thread' mode, changes may take up to
-     cache_ttl_seconds to be visible."""
+    """str: Cache mode type. Possible options are 'sync' (immediate refresh after each write operation),
+     'thread' (asynchronous background refresh at cache_ttl_seconds intervals) and 'none' (no in-memory cache).
+     In 'sync' mode, registry changes are immediately visible. In 'thread' mode, changes may take up to
+     cache_ttl_seconds to be visible. In 'none' mode, the registry is not loaded into memory at startup and every
+     read, including reads that allow the cache, queries the registry backend directly; this is only supported by
+     the 'sql' registry."""
 
     s3_additional_kwargs: Optional[Dict[str, str]] = None
     """ Dict[str, str]: Extra arguments to pass to boto3 when writing the registry file to S3. """
@@ -197,13 +205,66 @@ class RegistryConfig(FeastBaseModel):
         only reset the project but not all the projects"""
 
     enable_online_feature_view_versioning: StrictBool = False
-    """ bool: Enable versioned online store tables and version-qualified reads
-        (e.g., 'fv@v2:feature'). When True, each schema version gets its own
-        online store table and can be queried independently. Version history
-        tracking in the registry is always active regardless of this setting. """
+    """ bool: Enable versioned resolution of version-qualified feature references
+        (e.g., 'fv@v2:feature'). Despite the 'online' in its name, this flag gates
+        both online and offline (get_historical_features) versioned reads, which
+        share the same resolution path; when True, each schema version also gets
+        its own online store table and can be queried independently. Version
+        history tracking in the registry is always active regardless of this
+        setting. """
+
+    serve_features_while_materializing: StrictBool = False
+    """ bool: Allow online serving to continue for a feature view while it is in
+        the ``MATERIALIZING`` state. When ``feature_store.materialize()`` runs against
+        a shared registry it transitions the feature view to ``MATERIALIZING`` and
+        commits that state, which otherwise causes concurrent feature servers to
+        reject requests until materialization completes. When True, feature views in
+        the ``MATERIALIZING`` state keep serving their last-materialized values.
+        Truly-unavailable states (e.g. ``CREATED``, ``GENERATED``) remain gated. """
 
     mcp: Optional[McpRegistryConfig] = None
     """ McpRegistryConfig: MCP (Model Context Protocol) configuration for the registry REST server. """
+
+    materialization_intervals_retention_mode: StrictStr = "keep_all"
+    """ str: How ``FeatureView.materialization_intervals`` is bounded when a
+        materialization run is recorded. ``materialize_incremental`` appends a
+        window on every run, so without bounding this list grows unbounded
+        (tens of thousands of entries after weeks of frequent runs), bloating the
+        serialized registry and slowing every path that deserializes the feature
+        view. Options:
+
+        - ``keep_all`` (default): append every window; behavior unchanged.
+        - ``coalesce``: merge contiguous/overlapping windows (loses per-run
+          granularity but keeps full coverage).
+        - ``max_age_days``: keep only windows whose end is within N days of the
+          latest end (``materialization_intervals_retention_value``).
+        - ``max_count``: keep only the most recent N windows.
+
+        The latest end time is always retained, so incremental materialization
+        resumes from the correct point regardless of mode. For full per-run audit
+        history, use the OpenLineage lineage pages rather than this field. """
+
+    materialization_intervals_retention_value: Optional[StrictInt] = None
+    """ Optional[int]: N for the ``max_age_days`` and ``max_count`` retention
+        modes (days and window count respectively). Ignored for other modes. """
+
+    @model_validator(mode="after")
+    def _validate_materialization_intervals_retention(self):
+        valid_modes = {"keep_all", "coalesce", "max_age_days", "max_count"}
+        mode = self.materialization_intervals_retention_mode
+        if mode not in valid_modes:
+            raise ValueError(
+                "materialization_intervals_retention_mode must be one of "
+                f"{sorted(valid_modes)}, got '{mode}'"
+            )
+        if mode in {"max_age_days", "max_count"}:
+            value = self.materialization_intervals_retention_value
+            if value is None or value <= 0:
+                raise ValueError(
+                    "materialization_intervals_retention_value must be a positive "
+                    f"integer when materialization_intervals_retention_mode is '{mode}'"
+                )
+        return self
 
     @staticmethod
     def _normalize_postgres_scheme(value: str, field_name: str) -> str:
@@ -233,6 +294,46 @@ class RegistryConfig(FeastBaseModel):
         if values.data.get("registry_type") == "sql":
             return cls._normalize_postgres_scheme(path, "path")
         return path
+
+    @model_validator(mode="after")
+    def _warn_on_unsafe_serve_while_materializing(self) -> "RegistryConfig":
+        """Warn when ``serve_features_while_materializing`` is combined with a
+        registry configuration where it is a no-op or where its guarantees may
+        not hold. These are advisory warnings only, never hard failures.
+        """
+        if self.serve_features_while_materializing:
+            if self.registry_type != "sql":
+                _logger.warning(
+                    "`serve_features_while_materializing` is enabled but "
+                    f"`registry_type` is '{self.registry_type}'. The flag targets "
+                    "the serving interruption caused by concurrent servers sharing "
+                    "a `sql` registry that materialization flips to `MATERIALIZING`; "
+                    "on other registry types it typically has no effect."
+                )
+            if self.cache_mode == "thread":
+                _logger.warning(
+                    "`serve_features_while_materializing` is enabled together with "
+                    "`cache_mode='thread'`. In thread mode the registry cache may lag "
+                    "by up to `cache_ttl_seconds`, so feature-view state transitions "
+                    "(including the exit from `MATERIALIZING`) may be observed stale."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_on_unsupported_cache_mode_none(self) -> "RegistryConfig":
+        """Warn when ``cache_mode='none'`` is set on a registry that ignores it.
+
+        Only the ``sql`` registry can serve every read from its backend; other
+        registries keep their in-memory cache. This is an advisory warning only.
+        """
+        if self.cache_mode == "none" and self.registry_type != "sql":
+            _logger.warning(
+                "`cache_mode='none'` is set but `registry_type` is "
+                f"'{self.registry_type}'. Only the `sql` registry supports "
+                "disabling the registry cache, so this registry keeps its "
+                "in-memory cache."
+            )
+        return self
 
 
 class MaterializationConfig(BaseModel):
@@ -272,7 +373,21 @@ class OpenLineageConsumerConfig(FeastBaseModel):
     """ str: API key for authenticating producers sending events. """
 
     namespace_mapping: Optional[Dict[str, str]] = None
-    """ dict: Map of OL namespace -> Feast project for RBAC scoping. """
+    """ dict: Read-side RBAC bridge mapping external OL namespaces to Feast project
+    names. Users who can DESCRIBE a project also see lineage from mapped namespaces.
+    Example: {"spark://ml-team": "ml_team", "airflow://prod-cluster": "ml_team"} """
+
+    retention_days: int = 30
+    """ int: Number of days to retain OpenLineage events and runs. Set to 0 to
+    disable automatic pruning. Default: 30 days. """
+
+    retention_check_interval_hours: int = 6
+    """ int: How often the background pruning task runs, in hours. Default: 6. """
+
+    standalone_server: StrictBool = False
+    """ bool: When true, the retention background task is delegated to the
+    standalone lineage server. All consumer API endpoints remain available
+    on both servers. """
 
 
 class OpenLineageConfig(FeastBaseModel):
@@ -335,6 +450,9 @@ class OpenLineageConfig(FeastBaseModel):
                 connection_string=self.consumer.connection_string,
                 api_key=self.consumer.api_key,
                 namespace_mapping=self.consumer.namespace_mapping or {},
+                retention_days=self.consumer.retention_days,
+                retention_check_interval_hours=self.consumer.retention_check_interval_hours,
+                standalone_server=self.consumer.standalone_server,
             )
 
         return OLConfig(
@@ -382,6 +500,18 @@ class EmbeddingModelConfig(FeastConfigBaseModel):
     Any HuggingFace model name compatible with ``SentenceTransformer``,
     e.g. ``'all-MiniLM-L6-v2'``, ``'BAAI/bge-small-en-v1.5'``.
     """
+
+
+class OfflineServerConfig(FeastBaseModel):
+    """Configuration for the offline feature server (``feast serve_offline``)."""
+
+    enable_sql_entity_df: StrictBool = False
+    """ bool: Controls whether the offline feature server accepts a SQL-string entity_df
+    from clients in get_historical_features. Such a string is executed by the offline store
+    under its own warehouse credentials and is not constrained to the requested feature
+    views' sources, so it is disabled by default. When enabled, its use additionally
+    requires an admin-level (project UPDATE) permission. Direct (non-server) offline store
+    usage is unaffected. """
 
 
 class RepoConfig(FeastBaseModel):
@@ -447,6 +577,9 @@ class RepoConfig(FeastBaseModel):
 
     coerce_tz_aware: Optional[bool] = True
     """ If True, coerces entity_df timestamp columns to be timezone aware (to UTC by default). """
+
+    offline_server: OfflineServerConfig = Field(default_factory=OfflineServerConfig)
+    """ OfflineServerConfig: Offline feature server configuration. """
 
     materialization_config: MaterializationConfig = Field(
         MaterializationConfig(), alias="materialization"

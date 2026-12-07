@@ -305,12 +305,21 @@ type FeatureStoreServices struct {
 	RunFeastApplyOnInit *bool `json:"runFeastApplyOnInit,omitempty"`
 	// Volumes specifies the volumes to mount in the FeatureStore deployment. A corresponding `VolumeMount` should be added to whichever feast service(s) require access to said volume(s).
 	Volumes []corev1.Volume `json:"volumes,omitempty"`
+	// Tolerations are applied to the FeatureStore deployment pods, allowing them to
+	// be scheduled onto nodes with matching taints.
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+	// NodeSelector is a selector which must be true for the FeatureStore deployment
+	// pods to fit on a node. This selector must match a node's labels for the pod to
+	// be scheduled on that node.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 }
 
 // OfflineStore configures the offline store service
 type OfflineStore struct {
 	// Creates a remote offline server container
-	Server      *ServerConfigs           `json:"server,omitempty"`
+	Server      *OfflineServerConfigs    `json:"server,omitempty"`
 	Persistence *OfflineStorePersistence `json:"persistence,omitempty"`
 }
 
@@ -337,7 +346,7 @@ var ValidOfflineStoreFilePersistenceTypes = []string{
 // OfflineStoreDBStorePersistence configures the DB store persistence for the offline store service
 type OfflineStoreDBStorePersistence struct {
 	// Type of the persistence type you want to use.
-	// +kubebuilder:validation:Enum=snowflake.offline;bigquery;redshift;spark;postgres;trino;athena;mssql;couchbase.offline;clickhouse;ray
+	// +kubebuilder:validation:Enum=snowflake.offline;bigquery;redshift;spark;postgres;trino;athena;mssql;couchbase.offline;clickhouse;ray;hybrid;chronon
 	Type string `json:"type"`
 	// Data store parameters should be placed as-is from the "feature_store.yaml" under the secret key. "registry_type" & "type" fields should be removed.
 	SecretRef corev1.LocalObjectReference `json:"secretRef"`
@@ -357,6 +366,8 @@ var ValidOfflineStoreDBStorePersistenceTypes = []string{
 	"couchbase.offline",
 	"clickhouse",
 	"ray",
+	"hybrid",
+	"chronon",
 }
 
 // OnlineStore configures the online store service
@@ -385,7 +396,7 @@ type OnlineStoreFilePersistence struct {
 // OnlineStoreDBStorePersistence configures the DB store persistence for the online store service
 type OnlineStoreDBStorePersistence struct {
 	// Type of the persistence type you want to use.
-	// +kubebuilder:validation:Enum=snowflake.online;redis;datastore;dynamodb;bigtable;postgres;cassandra;mysql;hazelcast;singlestore;hbase;elasticsearch;qdrant;couchbase.online;milvus;hybrid;mongodb;aerospike;scylladb
+	// +kubebuilder:validation:Enum=snowflake.online;redis;datastore;dynamodb;bigtable;postgres;cassandra;mysql;hazelcast;singlestore;hbase;elasticsearch;qdrant;couchbase.online;milvus;hybrid;mongodb;aerospike;scylladb;chronon;pinecone
 	Type string `json:"type"`
 	// Data store parameters should be placed as-is from the "feature_store.yaml" under the secret key. "registry_type" & "type" fields should be removed.
 	SecretRef corev1.LocalObjectReference `json:"secretRef"`
@@ -413,6 +424,8 @@ var ValidOnlineStoreDBStorePersistenceTypes = []string{
 	"mongodb",
 	"aerospike",
 	"scylladb",
+	"chronon",
+	"pinecone",
 }
 
 // LocalRegistryConfig configures the registry service
@@ -591,6 +604,18 @@ type RegistryServerConfigs struct {
 	GRPC *bool `json:"grpc,omitempty"`
 }
 
+// OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+type OfflineServerConfigs struct {
+	ServerConfigs `json:",inline"`
+
+	// EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+	// server's get_historical_features API. The query runs under the offline store's
+	// own credentials and is not restricted to the requested feature views' sources,
+	// so it is disabled by default. When enabled, its use additionally requires an
+	// admin-level (project UPDATE) permission at request time.
+	EnableSqlEntityDf *bool `json:"enableSqlEntityDf,omitempty"`
+}
+
 // CronJobContainerConfigs k8s container settings for the CronJob
 type CronJobContainerConfigs struct {
 	ContainerConfigs `json:",inline"`
@@ -621,10 +646,15 @@ type OptionalCtrConfigs struct {
 }
 
 // AuthzConfig defines the authorization settings for the deployed Feast services.
-// +kubebuilder:validation:XValidation:rule="[has(self.kubernetes), has(self.oidc)].exists_one(c, c)",message="One selection required between kubernetes or oidc."
+// +kubebuilder:validation:XValidation:rule="[has(self.kubernetes), has(self.oidc), has(self.noAuth)].exists_one(c, c)",message="One selection required between kubernetes, oidc, or noAuth."
 type AuthzConfig struct {
 	KubernetesAuthz *KubernetesAuthz `json:"kubernetes,omitempty"`
 	OidcAuthz       *OidcAuthz       `json:"oidc,omitempty"`
+	// NoAuth explicitly disables authentication and authorization.
+	// When set to true, Feast services run without any auth checks.
+	// Use only for development or testing environments.
+	// +optional
+	NoAuth *bool `json:"noAuth,omitempty"`
 }
 
 // KubernetesAuthz provides a way to define the authorization settings using Kubernetes RBAC resources.
@@ -730,8 +760,4 @@ type FeatureStoreList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []FeatureStore `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&FeatureStore{}, &FeatureStoreList{})
 }
