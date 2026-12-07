@@ -8,6 +8,8 @@ it) a denial payload dressed up as feature data.
 from __future__ import annotations
 
 import ssl
+import sys
+import types
 
 import httpx
 import pytest
@@ -39,6 +41,12 @@ class TestHeaders:
         )
         headers = FeastClient("http://feast.invalid")._headers()
         assert headers["traceparent"] == "00-ab-cd-01"
+
+    def test_mlflow_without_tracing_apis_sends_no_trace_headers(self, monkeypatch):
+        # MLflow 2 has no get_current_active_span, but may still be imported.
+        monkeypatch.setitem(sys.modules, "mlflow", types.ModuleType("mlflow"))
+        headers = FeastClient("http://feast.invalid")._headers()
+        assert "traceparent" not in headers
 
     def test_trailing_slash_is_stripped_from_base_url(self):
         assert FeastClient("http://feast.invalid/")._base_url == "http://feast.invalid"

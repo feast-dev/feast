@@ -94,12 +94,17 @@ def request_span(
 
 
 def trace_headers() -> Dict[str, str]:
-    """``traceparent`` of the active MLflow span, so the next service joins it."""
-    mlflow = sys.modules.get("mlflow")
-    if mlflow is None or mlflow.get_current_active_span() is None:
-        return {}
-    from mlflow.tracing import get_tracing_context_headers_for_http_request
+    """``traceparent`` of the active MLflow span, so the next service joins it.
 
+    Empty if MLflow is not loaded or is too old to have these APIs (MLflow 2).
+    """
+    active_span = getattr(sys.modules.get("mlflow"), "get_current_active_span", None)
+    if active_span is None or active_span() is None:
+        return {}
+    try:
+        from mlflow.tracing import get_tracing_context_headers_for_http_request
+    except ImportError:
+        return {}
     return get_tracing_context_headers_for_http_request()
 
 
