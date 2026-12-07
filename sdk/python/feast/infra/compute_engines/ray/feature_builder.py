@@ -141,6 +141,7 @@ class RayFeatureBuilder(FeatureBuilder):
             column_info=column_info,
             config=self.config,
             is_materialization=self.is_materialization,
+            keep=self._dedup_keep(view),
         )
         node.add_input(input_node)
 
