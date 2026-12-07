@@ -13,6 +13,8 @@ from tests.universal.feature_repos.universal.entities import location
 @pytest.mark.integration
 @pytest.mark.universal_offline_stores
 def test_push_features_and_read(environment, universal_data_sources):
+    if not environment.data_source_creator.supports_offline_writes:
+        pytest.skip("The offline store does not write to this creator's sources")
     store = environment.feature_store
     _, _, data_sources = universal_data_sources
     feature_views = construct_universal_feature_views(data_sources)
