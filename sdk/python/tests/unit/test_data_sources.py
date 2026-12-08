@@ -17,6 +17,8 @@ from feast.infra.offline_stores.bigquery_source import BigQuerySource
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.offline_stores.redshift_source import RedshiftSource
 from feast.infra.offline_stores.snowflake_source import SnowflakeSource
+from feast.infra.registry.registry import Registry
+from feast.repo_config import RegistryConfig
 from feast.types import Bool, Float32, Int64
 
 
@@ -452,6 +454,84 @@ def test_data_source_eq_cross_type_returns_false():
     assert file_source == FileSource(
         name="src", path="/tmp/x.parquet", timestamp_field="ts"
     )
+
+
+@pytest.mark.parametrize(
+    "module_path, class_name, location",
+    [
+        (
+            "feast.infra.offline_stores.contrib.athena_offline_store.athena_source",
+            "AthenaSource",
+            {
+                "table": "orders",
+                "database": "db",
+                "data_source": "catalog",
+                "timestamp_field": "ts",
+            },
+        ),
+        (
+            "feast.infra.offline_stores.contrib.oracle_offline_store.oracle_source",
+            "OracleSource",
+            {"table_ref": "orders", "event_timestamp_column": "ts"},
+        ),
+    ],
+    ids=["athena", "oracle"],
+)
+def test_athena_and_oracle_sources_keep_description_tags_and_owner(
+    module_path, class_name, location, tmp_path
+):
+    """Athena and Oracle sources store their description, tags and owner.
+
+    ``AthenaSource`` left ``owner`` out of its proto, and ``OracleSource`` left
+    out ``description``, ``tags`` and ``owner``, so a source read back from the
+    registry had lost them. ``OracleSource.__eq__`` did not compare them
+    either, so the registry also skipped a re-apply that changed only these
+    fields.
+    """
+    source_class = getattr(pytest.importorskip(module_path), class_name)
+    metadata = {
+        "description": "orders table",
+        "tags": {"team": "a"},
+        "owner": "owner@example.com",
+    }
+    source = source_class(name="src", **location, **metadata)
+
+    restored = DataSource.from_proto(source.to_proto())
+    assert restored.description == "orders table"
+    assert restored.tags == {"team": "a"}
+    assert restored.owner == "owner@example.com"
+    # A source read back from its proto still equals itself, so an unchanged
+    # source is not written again on every apply.
+    assert restored == source
+    assert source_class.from_proto(source.to_proto()) == source
+
+    registry = Registry(
+        "project", RegistryConfig(path=str(tmp_path / "registry.db")), None
+    )
+    try:
+        registry.apply_data_source(source, "project")
+        stored = registry.get_data_source("src", "project")
+        assert stored.description == "orders table"
+        assert stored.tags == {"team": "a"}
+        assert stored.owner == "owner@example.com"
+        assert [
+            s.name for s in registry.list_data_sources("project", tags={"team": "a"})
+        ] == ["src"]
+
+        for field, value in [
+            ("description", "orders table, v2"),
+            ("tags", {"team": "b"}),
+            ("owner", "other@example.com"),
+        ]:
+            metadata = {**metadata, field: value}
+            changed_source = source_class(name="src", **location, **metadata)
+            assert changed_source != stored
+
+            registry.apply_data_source(changed_source, "project")
+            stored = registry.get_data_source("src", "project")
+            assert getattr(stored, field) == value
+    finally:
+        registry.teardown()
 
 
 def test_kafka_source_keeps_a_zero_watermark_delay_threshold():
