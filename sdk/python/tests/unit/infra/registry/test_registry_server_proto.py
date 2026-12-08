@@ -17,11 +17,14 @@ from feast.feast_object import FeastObject
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.field import Field
-from feast.infra.offline_stores.file_source import FileSource
+from feast.infra.offline_stores.file_source import FileSource, SavedDatasetFileStorage
+from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
+from feast.permissions.permission import Permission
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.registry_server import RegistryServer
+from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.python_transformation import PythonTransformation
 from feast.types import Int64
@@ -200,6 +203,34 @@ def test_proto_sets_spec_project_on_every_object_per_project():
         assert sorted(o.spec.project for o in field) == projects
     # Registry-held objects are untouched: a fresh to_proto() still has no project.
     assert all(fvs[p].to_proto().spec.project == "" for p in projects)
+
+
+def test_proto_sets_spec_project_on_label_views_saved_datasets_and_permissions():
+    """Label views, saved datasets and permissions sharing a name come back per project."""
+    projects = ["proj_a", "proj_b"]
+    registry = _FakeRegistry([Project(name=p) for p in projects], {}, {})
+    registry.list_label_views = lambda project, **kw: [
+        LabelView(
+            name="shared_lv",
+            entities=[_entity("driver")],
+            schema=[Field(name="label", dtype=Int64)],
+            source=_data_source("shared_lv_src"),
+        )
+    ]
+    registry.list_saved_datasets = lambda project, **kw: [
+        SavedDataset(
+            name="shared_ds",
+            features=["shared_fv:f"],
+            join_keys=["driver"],
+            storage=SavedDatasetFileStorage(path="/tmp/shared_ds.parquet"),
+        )
+    ]
+    registry.list_permissions = lambda project, **kw: [Permission(name="shared_perm")]
+
+    result = RegistryServer(registry).Proto(Empty(), context=None)  # type: ignore[arg-type]
+
+    for field in (result.label_views, result.saved_datasets, result.permissions):
+        assert sorted(o.spec.project for o in field) == projects
 
 
 def test_proto_keeps_existing_spec_project():
