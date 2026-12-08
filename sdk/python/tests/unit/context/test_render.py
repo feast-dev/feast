@@ -439,13 +439,22 @@ class TestWhatGivesWay:
         )
         assert rendering.text == text(1, "A")
 
-    def test_cuts_a_variable_a_filter_hides_the_stand_ins_of(self):
+    def test_cuts_a_variable_shown_through_a_filter(self):
         rendering = render_with_budget(
             "{{ notes | replace('q', 'x') | replace('z', 'x') }}",
             {"notes": text(10, "x")},
             budget(5),
         )
         assert rendering.text == cut(5, "x")
+
+    def test_cuts_a_variable_shown_through_a_filter_and_a_slice(self):
+        rendering = render_with_budget(
+            "{{ (notes | replace('q', 'x') | replace('z', 'x'))[:8] }}",
+            {"notes": text(10, "x")},
+            budget(1),
+            marker="",
+        )
+        assert rendering.text == text(1, "x")
 
     def test_leaves_variables_the_template_never_mentions(self):
         rendering = render_with_budget(

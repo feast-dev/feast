@@ -50,9 +50,6 @@ _TEMPLATE_CACHE_SIZE = 256
 _FILE_SUFFIX = re.compile(r"\.[A-Za-z0-9]+$")
 _JINJA_DELIMITERS = ("{{", "{%", "{#")
 
-#: Letters that stand in for a value's text to see whether the prompt shows it.
-_STAND_INS = ("q", "z")
-
 #: How many cuts are estimated from what others saved before bisecting instead.
 _MAX_ESTIMATES = 3
 
@@ -242,10 +239,11 @@ def render_with_budget(
       among equals.
     - ``error``: nothing is cut, and the render fails.
 
-    Only text the prompt shows gives way. The template's own words, values that
-    are not strings, and ``critical`` variables are never cut to make room: if
-    the prompt cannot fit without cutting them, the render fails. Each cut
-    leaves ``marker`` in place of what it removed.
+    Only text variables give way, and a cut the prompt still fits without is
+    undone. The template's own words, values that are not strings, and
+    ``critical`` variables are never cut to make room: if the prompt cannot fit
+    without cutting them, the render fails. Each cut leaves ``marker`` in place
+    of what it removed.
 
     Args:
         template: Jinja2 source, or a template file.
@@ -376,7 +374,7 @@ def _give_way(
     referenced: Optional[frozenset[str]],
 ) -> tuple[str, int]:
     """Cut variables as ``strategy`` orders until the prompt fits."""
-    candidates = {
+    sizes = {
         name: budget.count_tokens(value)
         for name, value in values.items()
         if isinstance(value, str)
@@ -386,9 +384,7 @@ def _give_way(
     }
 
     def attempt(limits: Mapping[str, int]) -> _Attempt:
-        cuts = {
-            name: limit for name, limit in limits.items() if limit < candidates[name]
-        }
+        cuts = {name: limit for name, limit in limits.items() if limit < sizes[name]}
         trial = dict(values)
         _cut(trial, originals, cuts, settings, budget.tokenizer, marker)
         try:
@@ -398,63 +394,35 @@ def _give_way(
             return _Attempt(cuts, "", math.inf)
         return _Attempt(cuts, text, budget.count_tokens(text))
 
-    def halving_shortens(name: str) -> bool:
-        halved = attempt({name: max(1, candidates[name] // 2)}).tokens
-        # A cut the template cannot render proves nothing, so it counts as one.
-        return halved < tokens or halved == math.inf
-
-    sizes = {
-        name: size
-        for name, size in candidates.items()
-        if _is_shown(compiled, values, name, halving_shortens)
-    }
     best = _Attempt({}, "", tokens)
     for tier in _tiers(sizes, strategy, settings):
         best = _cut_tier(attempt, best, tier, budget.remaining)
         if best.tokens <= budget.remaining:
+            best = _restore(attempt, best, budget.remaining)
             allowances.update(best.cuts)
             return best.text, int(best.tokens)
     raise _cannot_fit(int(best.tokens), budget)
 
 
-def _is_shown(
-    compiled: Any,
-    values: Mapping[str, Any],
-    name: str,
-    halving_shortens: Callable[[str], bool],
-) -> bool:
-    """Whether the prompt shows any of a value's text.
+def _restore(
+    attempt: Callable[[Mapping[str, int]], _Attempt], fitting: _Attempt, room: int
+) -> _Attempt:
+    """Undo the cuts the prompt still fits without.
 
-    It does if swapping the text for other text of the same length changes the
-    prompt. A value in an untaken branch changes nothing, and neither does one
-    the template only tests or measures, say with ``length``. Half is swapped
-    at a time, which leaves the other half for the template to test. A filter
-    can still turn both stand-ins into the same text, so a value whose swaps
-    change nothing counts as shown if cutting it to half its tokens shortens
-    the prompt.
+    Which variables the prompt shows is never guessed, so a variable in an
+    untaken branch, or one the template only tests or measures, may be cut on
+    the way to a fit. Its cut saves nothing, so the prompt fits without it.
     """
-    value = values[name]
-    middle = len(value) // 2
-    told = False
-    for start, end in ((0, middle), (middle, len(value))):
-        try:
-            first, second = (
-                _render_text(
-                    compiled,
-                    {
-                        **values,
-                        name: value[:start] + letter * (end - start) + value[end:],
-                    },
-                )
-                for letter in _STAND_INS
-            )
-        except Exception:
-            # The template cannot render the stand-in, which says nothing of it.
-            continue
-        if first != second:
-            return True
-        told = True
-    return not told or halving_shortens(name)
+    for name in sorted(fitting.cuts):
+        if len(fitting.cuts) == 1:
+            # The prompt did not fit uncut, so the last cut is needed.
+            break
+        tried = attempt(
+            {other: cut for other, cut in fitting.cuts.items() if other != name}
+        )
+        if tried.tokens <= room:
+            fitting = tried
+    return fitting
 
 
 def _tiers(
@@ -506,10 +474,13 @@ def _cut_tier(
             enough, fitting = level, tried
             if room - tried.tokens <= level // 100:
                 break
+        elif tried.tokens == math.inf:
+            # The template cannot render this cut, so keep more, not less.
+            enough = level
         else:
             too_little = level
         rate = max(0.0, start.tokens - tried.tokens) / removed(level)
-    # With nothing fitting, the last level tried was a token each.
+    # Nothing fit, so try emptying the tier against the last level tried.
     return fitting or _empty_tier(attempt, start, tried, tier)
 
 
