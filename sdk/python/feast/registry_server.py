@@ -290,6 +290,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 actions=AuthzedAction.DESCRIBE,
             )
 
+        def with_project(proto, project_name: str):
+            # Python objects never set spec.project; fill it on the fresh proto only.
+            if not proto.spec.project:
+                proto.spec.project = project_name
+            return proto
+
         registry_proto = RegistryProto()
 
         for project in describable(self.proxied_registry.list_projects()):
@@ -299,7 +305,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for entity in describable(
                 self.proxied_registry.list_entities(project=project_name)
             ):
-                registry_proto.entities.append(entity.to_proto())
+                registry_proto.entities.append(
+                    with_project(entity.to_proto(), project_name)
+                )
 
             for data_source in describable(
                 self.proxied_registry.list_data_sources(project=project_name)
@@ -309,36 +317,44 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for feature_view in describable(
                 self.proxied_registry.list_feature_views(project=project_name)
             ):
-                registry_proto.feature_views.append(feature_view.to_proto())
+                registry_proto.feature_views.append(
+                    with_project(feature_view.to_proto(), project_name)
+                )
 
             for stream_feature_view in describable(
                 self.proxied_registry.list_stream_feature_views(project=project_name)
             ):
                 registry_proto.stream_feature_views.append(
-                    stream_feature_view.to_proto()
+                    with_project(stream_feature_view.to_proto(), project_name)
                 )
 
             for on_demand_feature_view in describable(
                 self.proxied_registry.list_on_demand_feature_views(project=project_name)
             ):
                 registry_proto.on_demand_feature_views.append(
-                    on_demand_feature_view.to_proto()
+                    with_project(on_demand_feature_view.to_proto(), project_name)
                 )
 
             for label_view in describable(
                 self.proxied_registry.list_label_views(project=project_name)
             ):
-                registry_proto.label_views.append(label_view.to_proto())
+                registry_proto.label_views.append(
+                    with_project(label_view.to_proto(), project_name)
+                )
 
             for feature_service in describable(
                 self.proxied_registry.list_feature_services(project=project_name)
             ):
-                registry_proto.feature_services.append(feature_service.to_proto())
+                registry_proto.feature_services.append(
+                    with_project(feature_service.to_proto(), project_name)
+                )
 
             for saved_dataset in describable(
                 self.proxied_registry.list_saved_datasets(project=project_name)
             ):
-                registry_proto.saved_datasets.append(saved_dataset.to_proto())
+                registry_proto.saved_datasets.append(
+                    with_project(saved_dataset.to_proto(), project_name)
+                )
 
             for validation_reference in describable(
                 self.proxied_registry.list_validation_references(project=project_name)
@@ -350,7 +366,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for permission in describable(
                 self.proxied_registry.list_permissions(project=project_name)
             ):
-                registry_proto.permissions.append(permission.to_proto())
+                registry_proto.permissions.append(
+                    with_project(permission.to_proto(), project_name)
+                )
 
         # Carry the registry's real last_updated/version_id rather than stamping "now":
         # this proto is rebuilt from individual list calls (for RBAC filtering), but it must
