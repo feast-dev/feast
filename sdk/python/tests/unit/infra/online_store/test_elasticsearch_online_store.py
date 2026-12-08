@@ -1,0 +1,205 @@
+import json
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+pytest.importorskip("elasticsearch", reason="elasticsearch not installed")
+
+from elastic_transport import JsonSerializer  # noqa: E402
+
+from feast.infra.online_stores.elasticsearch_online_store import (  # noqa: E402
+    elasticsearch as es_module,
+)
+from feast.infra.online_stores.elasticsearch_online_store.elasticsearch import (  # noqa: E402
+    ElasticSearchOnlineStore,
+    ElasticSearchOnlineStoreConfig,
+)
+from feast.protos.feast.types.EntityKey_pb2 import (  # noqa: E402
+    EntityKey as EntityKeyProto,
+)
+from feast.protos.feast.types.Value_pb2 import Value as ValueProto  # noqa: E402
+from feast.repo_config import RepoConfig  # noqa: E402
+
+
+class _FakeElasticsearch:
+    """In-memory stand-in for an Elasticsearch index.
+
+    Documents are stored as the JSON the real client sends. Like the real
+    search API, hits come back in index order unless the query sorts them,
+    ``collapse`` keeps the first hit per field value, and at most ``size``
+    (default 10) hits are returned.
+    """
+
+    def __init__(self) -> None:
+        self.docs: Dict[str, Dict[str, Any]] = {}
+        self.indices = MagicMock()
+        self.indices.get_mapping.return_value = {}
+
+    def bulk(self, client, actions, refresh=None):
+        serializer = JsonSerializer()
+        for action in actions:
+            self.docs[action["_id"]] = json.loads(serializer.dumps(action["_source"]))
+
+    def search(self, index, body):
+        keys = body["query"]["bool"]["filter"][0]["terms"]["entity_key"]
+        hits = [doc for doc in self.docs.values() if doc["entity_key"] in keys]
+        for sort in reversed(body.get("sort", [])):
+            [(field, opts)] = sort.items()
+            hits.sort(
+                key=lambda doc: datetime.fromisoformat(doc[field]),
+                reverse=opts["order"] == "desc",
+            )
+        if "collapse" in body:
+            field = body["collapse"]["field"]
+            seen = set()
+            collapsed = []
+            for doc in hits:
+                if doc[field] not in seen:
+                    seen.add(doc[field])
+                    collapsed.append(doc)
+            hits = collapsed
+        hits = hits[: body.get("size", 10)]
+        return {"hits": {"hits": [{"_source": dict(doc)} for doc in hits]}}
+
+
+@pytest.fixture
+def config() -> RepoConfig:
+    return RepoConfig(
+        registry="dummy_registry.db",
+        project="test_project",
+        provider="local",
+        entity_key_serialization_version=3,
+        online_store=ElasticSearchOnlineStoreConfig(),
+    )
+
+
+@pytest.fixture
+def table() -> MagicMock:
+    table = MagicMock()
+    table.name = "driver_stats"
+    return table
+
+
+@pytest.fixture
+def store():
+    client = _FakeElasticsearch()
+    store = ElasticSearchOnlineStore()
+    with (
+        patch.object(store, "_get_client", return_value=client),
+        patch.object(es_module.helpers, "bulk", side_effect=client.bulk),
+    ):
+        yield store
+
+
+def _entity_key(driver_id: int) -> EntityKeyProto:
+    return EntityKeyProto(
+        join_keys=["driver_id"], entity_values=[ValueProto(int64_val=driver_id)]
+    )
+
+
+def _write(
+    store: ElasticSearchOnlineStore,
+    config: RepoConfig,
+    table: MagicMock,
+    rows: List[Tuple[int, Dict[str, int], datetime]],
+) -> None:
+    data: List[
+        Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+    ] = [
+        (
+            _entity_key(driver_id),
+            {name: ValueProto(int64_val=v) for name, v in values.items()},
+            ts,
+            None,
+        )
+        for driver_id, values, ts in rows
+    ]
+    store.online_write_batch(config, table, data, None)
+
+
+TS = datetime(2024, 1, 1, 12, 30)
+LATER_TS = datetime(2024, 1, 2, 12, 30)
+
+
+def test_online_read_returns_values_and_event_timestamp(
+    store: ElasticSearchOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    _write(store, config, table, [(1, {"trips": 10, "rating": 4}, TS)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(int64_val=4),
+    }
+    assert read_ts == TS
+
+
+def test_online_read_stays_aligned_with_missing_and_repeated_entities(
+    store: ElasticSearchOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    _write(store, config, table, [(1, {"trips": 10}, TS), (3, {"trips": 30}, TS)])
+
+    result = store.online_read(
+        config,
+        table,
+        [_entity_key(3), _entity_key(2), _entity_key(1), _entity_key(3)],
+        requested_features=["trips"],
+    )
+
+    # One result per requested key, in request order.
+    assert [values for _, values in result] == [
+        {"trips": ValueProto(int64_val=30)},
+        None,
+        {"trips": ValueProto(int64_val=10)},
+        {"trips": ValueProto(int64_val=30)},
+    ]
+
+
+def test_online_read_returns_only_the_latest_document_of_an_entity(
+    store: ElasticSearchOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    # Each event timestamp is stored as its own document.
+    _write(store, config, table, [(1, {"trips": 10}, TS)])
+    _write(store, config, table, [(1, {"trips": 11}, LATER_TS)])
+
+    result = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+
+    assert result == [(LATER_TS, {"trips": ValueProto(int64_val=11)})]
+
+
+def test_online_read_returns_more_than_ten_entities(
+    store: ElasticSearchOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    _write(store, config, table, [(i, {"trips": i}, TS) for i in range(15)])
+
+    result = store.online_read(
+        config,
+        table,
+        [_entity_key(i) for i in range(15)],
+        requested_features=["trips"],
+    )
+
+    assert [values for _, values in result] == [
+        {"trips": ValueProto(int64_val=i)} for i in range(15)
+    ]
+
+
+def test_online_read_parses_timestamps_with_microseconds(
+    store: ElasticSearchOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    ts = datetime(2024, 1, 1, 12, 30, 15, 123456)
+    _write(store, config, table, [(1, {"trips": 10}, ts)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+
+    assert values == {"trips": ValueProto(int64_val=10)}
+    assert read_ts == ts
