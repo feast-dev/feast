@@ -208,8 +208,9 @@ class HazelcastOnlineStore(OnlineStore):
         entries: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
         fv_map = client.get_map(_map_name(config.project, table))
 
-        hz_keys = []
-        entity_keys_str = {}
+        # One list of map keys per requested entity, in request order, so the
+        # result stays aligned with entity_keys even if a key is repeated.
+        feature_keys_per_entity: List[List[str]] = []
         for entity_key in entity_keys:
             entity_key_str = base64.b64encode(
                 serialize_entity_key(
@@ -223,31 +224,32 @@ class HazelcastOnlineStore(OnlineStore):
                 ]
             else:
                 feature_keys = [entity_key_str + f.name for f in table.features]
-            hz_keys.extend(feature_keys)
-            entity_keys_str[entity_key_str] = feature_keys
+            feature_keys_per_entity.append(feature_keys)
 
-        data = fv_map.get_all(hz_keys).result()
-        entities = []
-        for key in hz_keys:
-            try:
-                data[key] = data[key].loads()
-                entities.append(data[key][D_ENTITY_KEY])
-            except KeyError:
-                continue
+        hz_keys = list(
+            dict.fromkeys(k for keys in feature_keys_per_entity for k in keys)
+        )
+        # get_all only returns the keys that exist in the map.
+        data = {
+            key: value.loads()
+            for key, value in fv_map.get_all(hz_keys).result().items()
+        }
 
-        for key in entity_keys_str:
-            if key in entities:
-                entry = {}
-                event_ts = None
-                for f_key in entity_keys_str[key]:
-                    row = data[f_key]
-                    value = ValueProto()
-                    value.ParseFromString(base64.b64decode(row[D_FEATURE_VALUE]))
-                    entry[row[D_FEATURE_NAME]] = value
-                    event_ts = datetime.fromtimestamp(row[D_EVENT_TS], tz=timezone.utc)
-                entries.append((event_ts, entry))
-            else:
+        for feature_keys in feature_keys_per_entity:
+            # A feature can be missing for an entity that has others, e.g. one
+            # added to the feature view after the entity was materialized.
+            rows = [data[f_key] for f_key in feature_keys if f_key in data]
+            if not rows:
                 entries.append((None, None))
+                continue
+            entry = {}
+            event_ts = None
+            for row in rows:
+                value = ValueProto()
+                value.ParseFromString(base64.b64decode(row[D_FEATURE_VALUE]))
+                entry[row[D_FEATURE_NAME]] = value
+                event_ts = datetime.fromtimestamp(row[D_EVENT_TS], tz=timezone.utc)
+            entries.append((event_ts, entry))
         return entries
 
     def update(
