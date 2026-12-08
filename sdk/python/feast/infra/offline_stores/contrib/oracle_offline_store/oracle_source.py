@@ -111,11 +111,8 @@ class OracleSource(DataSource):
             return False
 
         return (
-            self.name == other.name
+            super().__eq__(other)
             and self._oracle_options.table_ref == other._oracle_options.table_ref
-            and self.timestamp_field == other.timestamp_field
-            and self.created_timestamp_column == other.created_timestamp_column
-            and self.field_mapping == other.field_mapping
         )
 
     def __hash__(self):
@@ -153,7 +150,9 @@ class OracleSource(DataSource):
             event_timestamp_column=data_source.timestamp_field,
             created_timestamp_column=data_source.created_timestamp_column,
             date_partition_column=data_source.date_partition_column,
+            description=data_source.description,
             tags=tags,
+            owner=data_source.owner,
             connection_ref=ConnectionRef.from_tags(tags),
         )
 
@@ -163,6 +162,9 @@ class OracleSource(DataSource):
             data_source_class_type="feast.infra.offline_stores.contrib.oracle_offline_store.oracle_source.OracleSource",
             field_mapping=self.field_mapping,
             custom_options=self._oracle_options.to_proto(),
+            description=self.description,
+            tags=self.tags,
+            owner=self.owner,
         )
 
         data_source_proto.timestamp_field = self.timestamp_field
