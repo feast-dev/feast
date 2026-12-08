@@ -185,6 +185,19 @@ cronJob:
   startingDeadlineSeconds: 300     # skip if missed by > 5 minutes
 ```
 
+{% hint style="warning" %}
+**Default is `Allow`.** If you omit `concurrencyPolicy`, Kubernetes may start a new Job
+while a previous materialization is still running. For production, set **`Forbid`** so a
+new run is skipped until the current Job finishes. This matters on a **single cluster**
+whenever materialize duration can exceed the cron interval (for example a 4-hour job on an
+hourly schedule).
+{% endhint %}
+
+`Forbid` only serializes **this** CronJob. It does **not** stop a second writer such as
+manual `feast materialize`, CI, or another cluster’s CronJob. For the full picture
+(registry correctness vs online-key races, single- and multi-cluster scenarios), see
+[Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization).
+
 ### Job history retention
 
 ```yaml
@@ -203,6 +216,13 @@ cronJob:
   schedule: "0 2 * * *"
   suspend: true
 ```
+
+{% hint style="info" %}
+**Multi-site / DR:** keep the standby CronJob suspended (`suspend: true`) so only one site
+materializes. Pair with `Forbid` on the primary. See
+[Multi-Site Cross-Kubernetes Cluster Setup](../multi-site-cross-cluster-setup.md) and
+[Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization).
+{% endhint %}
 
 ### Resource requests for the job pod
 

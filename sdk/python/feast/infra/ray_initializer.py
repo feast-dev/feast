@@ -22,10 +22,15 @@ complete, self-contained Ray setup system.
 import logging
 import os
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
 
 import ray
+from packaging.version import Version
+from ray.data import Dataset
 from ray.data.context import DatasetContext, ShuffleStrategy
+
+if TYPE_CHECKING:
+    from feast.infra.ray_shared_utils import RemoteDatasetProxy
 
 logger = logging.getLogger(__name__)
 
@@ -208,12 +213,53 @@ class RayConfigManager:
             return default
 
 
+def _require_delta_reader() -> None:
+    # Earlier Ray releases are not supported by this integration: an API
+    # named read_delta alone does not guarantee Arrow snapshot semantics.
+    if Version(ray.__version__) < Version("2.58.0") or not hasattr(
+        ray.data, "read_delta"
+    ):
+        raise NotImplementedError(
+            "The Ray offline store requires ray>=2.58.0 for Delta Lake reads; "
+            f"the installed Ray version is {ray.__version__}."
+        )
+
+
+def _delta_table_not_found_error() -> type[Exception]:
+    try:
+        from deltalake.exceptions import TableNotFoundError
+    except ImportError as exc:
+        raise ImportError(
+            "Delta Lake reads in the Ray offline store require the feast[delta] extra "
+            "(deltalake) in the process that opens the table."
+        ) from exc
+    return TableNotFoundError
+
+
+def _read_delta_snapshot(path: str, **kwargs: Any) -> Dataset:
+    """Read on the process with access to the table (driver or cluster worker)."""
+    _require_delta_reader()
+    missing_table = _delta_table_not_found_error()
+    try:
+        return ray.data.read_delta(path, **kwargs)
+    except missing_table as exc:
+        raise missing_table(
+            f"Delta source '{path}' has no Delta transaction log (_delta_log). "
+            "Check the table path. If the directory contains only Parquet files, "
+            "register it as a ParquetFormat FileSource to read those files directly."
+        ) from exc
+
+
 class StandardRayWrapper:
     """Wrapper for Ray Native operations."""
 
     def read_parquet(self, path: Union[str, List[str]], **kwargs) -> Any:
         """Read parquet files using standard Ray."""
         return ray.data.read_parquet(path, **kwargs)
+
+    def read_delta(self, path: str, **kwargs: Any) -> Dataset:
+        """Read a Delta Lake table using standard Ray."""
+        return _read_delta_snapshot(path, **kwargs)
 
     def read_csv(self, path: Union[str, List[str]], **kwargs) -> Any:
         """Read CSV files using standard Ray."""
@@ -414,6 +460,49 @@ class CodeFlareRayWrapper:
         opts = self._get_task_options()
         remote_fn = _remote.options(**opts) if opts else _remote
         return RemoteDatasetProxy(remote_fn.remote(path, kwargs))
+
+    def read_delta(self, path: str, **kwargs: Any) -> Any:
+        """Open a Delta snapshot on the cluster without fetching data to the driver."""
+        from feast.infra.ray_shared_utils import RemoteDatasetProxy
+
+        @ray.remote
+        def _remote(
+            table_path: str, read_kwargs: Dict[str, Any]
+        ) -> tuple[Optional[Dataset], Optional[str]]:
+            _require_delta_reader()
+            missing_table = _delta_table_not_found_error()
+            try:
+                return _read_delta_snapshot(table_path, **read_kwargs), None
+            except missing_table as exc:
+                return None, str(exc)
+
+        # Send missing-table text separately: the Rust exception can lose its
+        # Python class identity during Ray's serialization. Keep data on Ray.
+        opts = self._get_task_options()
+        opts["num_returns"] = 2
+        dataset_ref, error_ref = cast(
+            tuple[ray.ObjectRef, ray.ObjectRef],
+            _remote.options(**opts).remote(path, kwargs),
+        )
+        error = ray.get(error_ref)
+        if error is not None:
+            raise _delta_table_not_found_error()(error)
+        return RemoteDatasetProxy(dataset_ref)
+
+    @staticmethod
+    def _map_groups(
+        data: "RemoteDatasetProxy", keys: List[str], fn: Callable[..., Any]
+    ) -> "RemoteDatasetProxy":
+        """Run grouping where the underlying dataset lives."""
+        from feast.infra.ray_shared_utils import RemoteDatasetProxy
+
+        @ray.remote(num_cpus=0)
+        def _remote(
+            dataset: Dataset, group_keys: List[str], udf: Callable[..., Any]
+        ) -> Dataset:
+            return dataset.groupby(group_keys).map_groups(udf, batch_format="pandas")
+
+        return RemoteDatasetProxy(_remote.remote(data._dataset_ref, keys, fn))
 
     def read_csv(self, path: Union[str, List[str]], **kwargs) -> Any:
         """Read CSV files - dispatched via @ray.remote to cluster workers."""

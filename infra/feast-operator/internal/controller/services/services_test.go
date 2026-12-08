@@ -918,13 +918,13 @@ var _ = Describe("Service AppProtocol Configuration", func() {
 
 	It("should set grpc appProtocol on the offline Service port", func() {
 		featureStore.Spec.Services.OfflineStore = &feastdevv1.OfflineStore{
-			Server: &feastdevv1.ServerConfigs{
+			Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 				ContainerConfigs: feastdevv1.ContainerConfigs{
 					DefaultCtrConfigs: feastdevv1.DefaultCtrConfigs{
 						Image: ptr.To("test-image"),
 					},
 				},
-			},
+			}},
 		}
 		Expect(k8sClient.Update(ctx, featureStore)).To(Succeed())
 		Expect(feast.ApplyDefaults()).To(Succeed())

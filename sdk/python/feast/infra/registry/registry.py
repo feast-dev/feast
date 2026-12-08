@@ -11,11 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import functools
 import logging
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse
 
@@ -53,6 +54,7 @@ from feast.permissions.auth_model import AuthConfig, NoAuthConfig
 from feast.permissions.permission import Permission
 from feast.project import Project
 from feast.project_metadata import ProjectMetadata
+from feast.proto_utils import serialize_data_source
 from feast.protos.feast.core.FeatureViewVersion_pb2 import FeatureViewVersionRecord
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
@@ -172,6 +174,25 @@ def get_registry_store_class_from_scheme(registry_path: str):
         return get_registry_store_class_from_type(registry_store_type)
 
 
+def _synchronized_mutation(method):
+    """Serializes a registry mutation with cache refreshes and other mutations.
+
+    Mutations load the cached registry proto, modify it in memory and commit it
+    back to the store. An uncached read (allow_cache=False) reloads the cached
+    proto from the store and would otherwise be able to replace it in between,
+    so that the commit persists the stale proto and the mutation is silently
+    lost. Holding the refresh lock for the whole mutation-to-commit interval
+    prevents that interleaving.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._refresh_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Registry(BaseRegistry):
     def apply_user_metadata(
         self,
@@ -227,7 +248,7 @@ class Registry(BaseRegistry):
             or where it will be created if it does not exist yet.
         """
 
-        self._refresh_lock = Lock()
+        self._refresh_lock = RLock()
         self._auth_config = auth_config
 
         registry_proto = RegistryProto()
@@ -251,6 +272,17 @@ class Registry(BaseRegistry):
             registry_config.serve_features_while_materializing
             if registry_config is not None
             else False
+        )
+
+        self.materialization_intervals_retention_mode = (
+            registry_config.materialization_intervals_retention_mode
+            if registry_config is not None
+            else "keep_all"
+        )
+        self.materialization_intervals_retention_value = (
+            registry_config.materialization_intervals_retention_value
+            if registry_config is not None
+            else None
         )
 
         self.cache_mode = (
@@ -334,6 +366,7 @@ class Registry(BaseRegistry):
         new_registry._registry_store = NoopRegistryStore()
         return new_registry
 
+    @_synchronized_mutation
     def update_infra(self, infra: Infra, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -348,6 +381,7 @@ class Registry(BaseRegistry):
         )
         return Infra.from_proto(registry_proto.infra)
 
+    @_synchronized_mutation
     def apply_entity(self, entity: Entity, project: str, commit: bool = True):
         entity.is_valid()
 
@@ -401,6 +435,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_data_sources(registry_proto, project, tags)
 
+    @_synchronized_mutation
     def apply_data_source(
         self, data_source: DataSource, project: str, commit: bool = True
     ):
@@ -443,6 +478,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_data_source(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -457,6 +493,7 @@ class Registry(BaseRegistry):
                 return
         raise DataSourceNotFoundException(name)
 
+    @_synchronized_mutation
     def apply_feature_service(
         self, feature_service: FeatureService, project: str, commit: bool = True
     ):
@@ -583,6 +620,8 @@ class Registry(BaseRegistry):
         existing_proto.spec.tags.clear()
         existing_proto.spec.tags.update(updated_fv.tags)
         existing_proto.spec.owner = updated_fv.owner
+        if hasattr(existing_proto.spec, "org") and hasattr(updated_fv, "org"):
+            existing_proto.spec.org = getattr(updated_fv, "org") or ""
         if hasattr(existing_proto.spec, "version") and hasattr(updated_fv, "version"):
             existing_proto.spec.version = getattr(updated_fv, "version")
 
@@ -651,6 +690,21 @@ class Registry(BaseRegistry):
         ):
             existing_proto.spec.singleton = getattr(updated_fv, "singleton")
 
+        # StreamFeatureView tiling configuration
+        if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
+            updated_fv, "enable_tiling"
+        ):
+            existing_proto.spec.enable_tiling = updated_fv.enable_tiling
+        if hasattr(existing_proto.spec, "tiling_hop_size") and hasattr(
+            updated_fv, "tiling_hop_size"
+        ):
+            if updated_fv.tiling_hop_size is None:
+                existing_proto.spec.ClearField("tiling_hop_size")
+            else:
+                existing_proto.spec.tiling_hop_size.FromTimedelta(
+                    updated_fv.tiling_hop_size
+                )
+
         # LabelView-specific configuration
         if hasattr(existing_proto.spec, "labeler_field") and hasattr(
             updated_fv, "labeler_field"
@@ -685,6 +739,13 @@ class Registry(BaseRegistry):
             existing_proto.spec.stream_source.CopyFrom(
                 updated_fv.stream_source.to_proto()
             )
+        # LabelViewSpec has a single optional `source` field instead
+        if isinstance(updated_fv, LabelView):
+            source_proto = serialize_data_source(updated_fv.source)
+            if source_proto is not None:
+                existing_proto.spec.source.CopyFrom(source_proto)
+            else:
+                existing_proto.spec.ClearField("source")
 
         # Update or clear version pin
         if hasattr(existing_proto.meta, "current_version_number") and hasattr(
@@ -754,6 +815,7 @@ class Registry(BaseRegistry):
         fv.current_version_number = version_number
         return fv
 
+    @_synchronized_mutation
     def apply_feature_view(
         self,
         feature_view: BaseFeatureView,
@@ -1007,6 +1069,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.get_label_view(registry_proto, name, project)
 
+    @_synchronized_mutation
     def delete_label_view(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1032,6 +1095,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.get_data_source(registry_proto, name, project)
 
+    @_synchronized_mutation
     def apply_materialization(
         self,
         feature_view: Union[FeatureView, OnDemandFeatureView, LabelView],
@@ -1059,8 +1123,11 @@ class Registry(BaseRegistry):
                 existing_feature_view = FeatureView.from_proto(
                     existing_feature_view_proto
                 )
-                existing_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
@@ -1084,8 +1151,11 @@ class Registry(BaseRegistry):
                 existing_stream_feature_view = StreamFeatureView.from_proto(
                     existing_stream_feature_view_proto
                 )
-                existing_stream_feature_view.materialization_intervals.append(
-                    (start_date, end_date)
+                existing_stream_feature_view.add_materialization_interval(
+                    start_date,
+                    end_date,
+                    self.materialization_intervals_retention_mode,
+                    self.materialization_intervals_retention_value,
                 )
                 existing_stream_feature_view.last_updated_timestamp = _utc_now()
                 # Transition state to AVAILABLE_ONLINE after materialization.
@@ -1168,6 +1238,7 @@ class Registry(BaseRegistry):
             registry_proto, name, project
         )
 
+    @_synchronized_mutation
     def delete_feature_service(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1185,6 +1256,7 @@ class Registry(BaseRegistry):
                 return
         raise FeatureServiceNotFoundException(name, project)
 
+    @_synchronized_mutation
     def delete_feature_view(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1253,6 +1325,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_entity(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1271,6 +1344,7 @@ class Registry(BaseRegistry):
 
         raise EntityNotFoundException(name, project)
 
+    @_synchronized_mutation
     def apply_saved_dataset(
         self,
         saved_dataset: SavedDataset,
@@ -1294,15 +1368,25 @@ class Registry(BaseRegistry):
                 existing_saved_dataset_proto.spec.name == saved_dataset_proto.spec.name
                 and existing_saved_dataset_proto.spec.project == project
             ):
+                existing_meta = existing_saved_dataset_proto.meta
                 saved_dataset.created_timestamp = (
-                    existing_saved_dataset_proto.meta.created_timestamp.ToDatetime()
+                    existing_meta.created_timestamp.ToDatetime()
                 )
-                saved_dataset.min_event_timestamp = (
-                    existing_saved_dataset_proto.meta.min_event_timestamp.ToDatetime()
-                )
-                saved_dataset.max_event_timestamp = (
-                    existing_saved_dataset_proto.meta.max_event_timestamp.ToDatetime()
-                )
+                # Reading the dataset filters on this range, so only keep the
+                # stored one if the new dataset does not have its own. It does
+                # when its data was overwritten.
+                if saved_dataset.min_event_timestamp is None and existing_meta.HasField(
+                    "min_event_timestamp"
+                ):
+                    saved_dataset.min_event_timestamp = (
+                        existing_meta.min_event_timestamp.ToDatetime()
+                    )
+                if saved_dataset.max_event_timestamp is None and existing_meta.HasField(
+                    "max_event_timestamp"
+                ):
+                    saved_dataset.max_event_timestamp = (
+                        existing_meta.max_event_timestamp.ToDatetime()
+                    )
                 saved_dataset_proto = saved_dataset.to_proto()
                 saved_dataset_proto.spec.project = project
                 del self.cached_registry_proto.saved_datasets[idx]
@@ -1339,6 +1423,7 @@ class Registry(BaseRegistry):
             collection=collection,
         )
 
+    @_synchronized_mutation
     def delete_saved_dataset(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1356,6 +1441,7 @@ class Registry(BaseRegistry):
                 return
         raise SavedDatasetNotFound(name, project=project)
 
+    @_synchronized_mutation
     def apply_validation_reference(
         self,
         validation_reference: ValidationReference,
@@ -1403,6 +1489,7 @@ class Registry(BaseRegistry):
             registry_proto, project, tags
         )
 
+    @_synchronized_mutation
     def delete_validation_reference(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1427,6 +1514,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_project_metadata(registry_proto, project)
 
+    @_synchronized_mutation
     def commit(self):
         """Commits the state of the registry cache to the remote registry store."""
         if self.cached_registry_proto:
@@ -1502,6 +1590,11 @@ class Registry(BaseRegistry):
 
         Returns: Returns a RegistryProto object which represents the state of the registry
         """
+        # Serve a valid cache without taking _refresh_lock, so that cached reads
+        # do not wait for a refresh stuck on a slow registry download
+        if allow_cache and self.is_cache_valid() and not self._registry_file_changed():
+            return self.cached_registry_proto
+
         with self._refresh_lock:
             # For file-based registries in sync mode, check file modification time
             # to detect changes immediately, not just based on TTL
@@ -1516,7 +1609,6 @@ class Registry(BaseRegistry):
                     current_mtime = self._file_path.stat().st_mtime
                     if self._file_mtime is None or current_mtime > self._file_mtime:
                         file_modified = True
-                        self._file_mtime = current_mtime
                 except (OSError, FileNotFoundError):
                     file_modified = True
 
@@ -1552,6 +1644,16 @@ class Registry(BaseRegistry):
                     pass
 
             return registry_proto
+
+    def _registry_file_changed(self) -> bool:
+        """Checks the sync-mode registry file mtime without updating _file_mtime."""
+        if self.cache_mode != "sync" or self._file_path is None:
+            return False
+        try:
+            current_mtime = self._file_path.stat().st_mtime
+        except OSError:
+            return True
+        return self._file_mtime is None or current_mtime > self._file_mtime
 
     def _check_conflicting_feature_view_names(
         self, feature_view: BaseFeatureView, project: str
@@ -1602,6 +1704,7 @@ class Registry(BaseRegistry):
         )
         return proto_registry_utils.list_permissions(registry_proto, project, tags)
 
+    @_synchronized_mutation
     def apply_permission(
         self, permission: Permission, project: str, commit: bool = True
     ):
@@ -1627,6 +1730,7 @@ class Registry(BaseRegistry):
         if commit:
             self.commit()
 
+    @_synchronized_mutation
     def delete_permission(self, name: str, project: str, commit: bool = True):
         self._prepare_registry_for_changes(project)
         assert self.cached_registry_proto
@@ -1642,6 +1746,7 @@ class Registry(BaseRegistry):
                 return
         raise PermissionNotFoundException(name, project)
 
+    @_synchronized_mutation
     def apply_project(
         self,
         project: Project,
@@ -1681,6 +1786,7 @@ class Registry(BaseRegistry):
             registry_proto=registry_proto, tags=tags
         )
 
+    @_synchronized_mutation
     def delete_project(
         self,
         name: str,

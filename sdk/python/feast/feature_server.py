@@ -74,6 +74,7 @@ from feast.permissions.server.utils import (
     init_security_manager,
     str_to_auth_manager_type,
 )
+from feast.tracing import TracingMiddleware, setup_tracing, tracing_requested
 from feast.vector_store_utils import VectorStoreRegistry, build_vector_store_object
 
 
@@ -527,7 +528,7 @@ def get_app(
     - `/v1/vector_stores/{vector_store_id}/search`: OpenAI-compatible vector search
     - `/push`: Push features to the feature store
     - `/write-to-online-store`: Write to the online store
-    - `/health`: Health check
+    - `/health`: Liveness check (process up; no registry I/O)
     - `/materialize`: Materialize features
     - `/materialize-incremental`: Materialize features incrementally
     - `/chat`: Chat UI
@@ -603,7 +604,16 @@ def get_app(
         if shutting_down:
             return
 
-        store.refresh_registry()
+        # Soft-fail: a remote registry blip must not prevent the online
+        # server from binding (and answering kubelet probes).
+        try:
+            store.refresh_registry()
+        except Exception:
+            logger.warning(
+                "Failed to refresh feature registry during server startup/TTL cycle",
+                exc_info=True,
+            )
+        # VectorStoreRegistry.refresh() already logs and keeps the previous cache.
         vs_registry.refresh()
 
         if registry_ttl_sec:
@@ -632,6 +642,7 @@ def get_app(
         if audit_logger_instance is not None:
             app.state.audit_logger = audit_logger_instance
 
+        app.state.mlflow_tracing = setup_tracing(store)
         await store.initialize()
         async_refresh()
         try:
@@ -655,6 +666,9 @@ def get_app(
         from feast.audit.audit_middleware import AuditLoggingMiddleware
 
         app.add_middleware(AuditLoggingMiddleware)
+
+    if tracing_requested(store):
+        app.add_middleware(TracingMiddleware)
 
     fs_cfg = getattr(store.config, "feature_server", None)
     metrics_cfg = getattr(fs_cfg, "metrics", None)
@@ -1002,11 +1016,12 @@ def get_app(
 
     @app.get("/health")
     async def health():
-        try:
-            store.registry.list_projects(allow_cache=True)
+        # Keep kubelet probes cheap: do not call the registry here.
+        # Remote-registry FeatureStores otherwise fail readiness while
+        # list_projects() is slow or blocked (e.g. registry handler errors).
+        if store is not None:
             return Response(status_code=status.HTTP_200_OK)
-        except Exception:
-            return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     @app.post("/chat")
     async def chat(request: ChatRequest):
@@ -1253,7 +1268,11 @@ def _add_mcp_support_if_enabled(app, store: "feast.FeatureStore", audit_logger=N
                 return
 
             mcp_server = add_mcp_support_to_app(
-                app, store, store.config.feature_server, audit_logger=audit_logger
+                app,
+                store,
+                store.config.feature_server,
+                audit_logger=audit_logger,
+                mlflow_tracing=tracing_requested(store),
             )
 
             if mcp_server:

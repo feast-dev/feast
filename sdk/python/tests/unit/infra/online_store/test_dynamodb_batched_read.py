@@ -240,11 +240,12 @@ async def test_keys_are_packed_across_views_up_to_batch_size(read):
         _drivers(1, 2, 3, 4),
     )
 
-    # 8 keys at 3 per request; the second request mixes both tables.
-    assert [
+    # 8 keys at 3 per request; one request mixes both tables.
+    # Requests run concurrently, so assert sizes/membership, not call order.
+    assert sorted(
         sum(len(table["Keys"]) for table in request.values()) for request in calls
-    ] == [3, 3, 2]
-    assert set(calls[1]) == {"test_aws.fv_a", "test_aws.fv_b"}
+    ) == [2, 3, 3]
+    assert {"test_aws.fv_a", "test_aws.fv_b"} in map(set, calls)
     assert _values(response) == {
         "fv_a__feat": ([1, 2, 3, 4], [FieldStatus.PRESENT] * 4),
         "fv_b__feat": ([-1, -2, -3, -4], [FieldStatus.PRESENT] * 4),

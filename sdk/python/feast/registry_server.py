@@ -18,6 +18,7 @@ from feast.feature_view import FeatureView
 from feast.grpc_error_interceptor import ErrorInterceptor
 from feast.infra.infra_object import Infra
 from feast.infra.registry.base_registry import BaseRegistry
+from feast.infra.registry.registry import Registry
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
@@ -184,6 +185,15 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry = registry
         self.store = store
 
+    def _resolve_commit(self, commit: bool) -> bool:
+        # File/blob Registry queues commit=False mutations in cached_registry_proto,
+        # which any allow_cache=False read (e.g. Delete* handlers or concurrent RPCs)
+        # overwrites from backing storage. Persist each mutation eagerly for Registry
+        # while preserving caller semantics for SQL/Snowflake registries.
+        if isinstance(self.proxied_registry, Registry):
+            return True
+        return commit
+
     _JOB_NAME_TEMPLATES: dict = {
         "featureView": ["feast_apply_feature_view_{name}"],
         "featureService": [
@@ -280,6 +290,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 actions=AuthzedAction.DESCRIBE,
             )
 
+        def with_project(proto, project_name: str):
+            # Python objects never set spec.project; fill it on the fresh proto only.
+            if not proto.spec.project:
+                proto.spec.project = project_name
+            return proto
+
         registry_proto = RegistryProto()
 
         for project in describable(self.proxied_registry.list_projects()):
@@ -289,7 +305,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for entity in describable(
                 self.proxied_registry.list_entities(project=project_name)
             ):
-                registry_proto.entities.append(entity.to_proto())
+                registry_proto.entities.append(
+                    with_project(entity.to_proto(), project_name)
+                )
 
             for data_source in describable(
                 self.proxied_registry.list_data_sources(project=project_name)
@@ -299,36 +317,44 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for feature_view in describable(
                 self.proxied_registry.list_feature_views(project=project_name)
             ):
-                registry_proto.feature_views.append(feature_view.to_proto())
+                registry_proto.feature_views.append(
+                    with_project(feature_view.to_proto(), project_name)
+                )
 
             for stream_feature_view in describable(
                 self.proxied_registry.list_stream_feature_views(project=project_name)
             ):
                 registry_proto.stream_feature_views.append(
-                    stream_feature_view.to_proto()
+                    with_project(stream_feature_view.to_proto(), project_name)
                 )
 
             for on_demand_feature_view in describable(
                 self.proxied_registry.list_on_demand_feature_views(project=project_name)
             ):
                 registry_proto.on_demand_feature_views.append(
-                    on_demand_feature_view.to_proto()
+                    with_project(on_demand_feature_view.to_proto(), project_name)
                 )
 
             for label_view in describable(
                 self.proxied_registry.list_label_views(project=project_name)
             ):
-                registry_proto.label_views.append(label_view.to_proto())
+                registry_proto.label_views.append(
+                    with_project(label_view.to_proto(), project_name)
+                )
 
             for feature_service in describable(
                 self.proxied_registry.list_feature_services(project=project_name)
             ):
-                registry_proto.feature_services.append(feature_service.to_proto())
+                registry_proto.feature_services.append(
+                    with_project(feature_service.to_proto(), project_name)
+                )
 
             for saved_dataset in describable(
                 self.proxied_registry.list_saved_datasets(project=project_name)
             ):
-                registry_proto.saved_datasets.append(saved_dataset.to_proto())
+                registry_proto.saved_datasets.append(
+                    with_project(saved_dataset.to_proto(), project_name)
+                )
 
             for validation_reference in describable(
                 self.proxied_registry.list_validation_references(project=project_name)
@@ -340,7 +366,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for permission in describable(
                 self.proxied_registry.list_permissions(project=project_name)
             ):
-                registry_proto.permissions.append(permission.to_proto())
+                registry_proto.permissions.append(
+                    with_project(permission.to_proto(), project_name)
+                )
 
         # Carry the registry's real last_updated/version_id rather than stamping "now":
         # this proto is rebuilt from individual list calls (for RBAC filtering), but it must
@@ -364,7 +392,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_entity(
             entity=entity,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         self._emit_openlineage_for_objects([entity], request.project)
 
@@ -411,7 +439,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         self.proxied_registry.delete_entity(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         self._delete_openlineage_for_object(request.name, request.project, "entity")
         return Empty()
@@ -430,7 +460,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_data_source(
             data_source=data_source,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         self._emit_openlineage_for_objects([data_source], request.project)
 
@@ -484,7 +514,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         self.proxied_registry.delete_data_source(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         self._delete_openlineage_for_object(request.name, request.project, "dataSource")
         return Empty()
@@ -677,7 +709,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_feature_view(
             feature_view=feature_view,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         self._emit_openlineage_for_objects([feature_view], request.project)
 
@@ -878,7 +910,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_feature_view(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         self._delete_openlineage_for_object(request.name, request.project, fv_type)
         return Empty()
@@ -1015,7 +1049,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_feature_service(
             feature_service=feature_service,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         self._emit_openlineage_for_objects([feature_service], request.project)
 
@@ -1088,7 +1122,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_feature_service(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         self._delete_openlineage_for_object(
             request.name, request.project, "featureService"
@@ -1109,7 +1145,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_saved_dataset(
             saved_dataset=saved_dataset,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         self._emit_openlineage_for_objects([saved_dataset], request.project)
 
@@ -1168,7 +1204,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_saved_dataset(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         self._delete_openlineage_for_object(
             request.name, request.project, "savedDataset"
@@ -1583,7 +1621,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_validation_reference(
             validation_reference=validation_reference,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
 
         return Empty()
@@ -1640,7 +1678,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_validation_reference(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1681,7 +1721,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             end_date=datetime.fromtimestamp(
                 request.end_date.seconds + request.end_date.nanos / 1e9, tz=timezone.utc
             ),
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1695,7 +1735,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.update_infra(
             infra=Infra.from_proto(request.infra),
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1731,7 +1771,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_permission(
             permission=permission,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1780,7 +1820,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_permission(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
 
         return Empty()
@@ -1796,7 +1838,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
         self.proxied_registry.apply_project(
             project=project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1847,7 +1889,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             resource=project,
             actions=[AuthzedAction.DELETE],
         )
-        self.proxied_registry.delete_project(name=request.name, commit=request.commit)
+        self.proxied_registry.delete_project(
+            name=request.name, commit=self._resolve_commit(request.commit)
+        )
 
         return Empty()
 

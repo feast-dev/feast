@@ -253,6 +253,100 @@ def test_update_materialization_intervals():
     )
 
 
+def _fv() -> FeatureView:
+    return FeatureView(
+        name="fv",
+        entities=[Entity(name="entity_1", description="Some entity")],
+        ttl=timedelta(days=1),
+        source=FileSource(path="some path"),
+    )
+
+
+def test_add_materialization_interval_keep_all_is_default():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    # Default mode preserves the historical append-every-run behavior.
+    for i in range(5):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+        )
+    assert len(fv.materialization_intervals) == 5
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 5)
+
+
+def test_add_materialization_interval_coalesce_contiguous():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    # 48 back-to-back 5-minute windows, like incremental materialization.
+    for i in range(48):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+            "coalesce",
+        )
+
+    # Contiguous windows collapse to a single [first_start, last_end] entry.
+    assert len(fv.materialization_intervals) == 1
+    assert fv.materialization_intervals[0][0] == base
+    assert fv.materialization_intervals[0][1] == base + timedelta(minutes=5 * 48)
+    # The materialization cursor is unchanged by coalescing.
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 48)
+
+
+def test_add_materialization_interval_coalesce_keeps_gaps_and_merges_overlap():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    day = timedelta(days=1)
+
+    # Two windows with a gap between them stay separate.
+    fv.add_materialization_interval(base, base + day, "coalesce")
+    fv.add_materialization_interval(base + 3 * day, base + 4 * day, "coalesce")
+    assert len(fv.materialization_intervals) == 2
+
+    # A window overlapping the first extends it rather than adding a row.
+    fv.add_materialization_interval(
+        base + timedelta(hours=12), base + 2 * day, "coalesce"
+    )
+    assert len(fv.materialization_intervals) == 2
+    assert fv.materialization_intervals[0] == (base, base + 2 * day)
+    assert fv.most_recent_end_time == base + 4 * day
+
+
+def test_add_materialization_interval_max_count():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    for i in range(10):
+        fv.add_materialization_interval(
+            base + timedelta(minutes=5 * i),
+            base + timedelta(minutes=5 * (i + 1)),
+            "max_count",
+            3,
+        )
+    # Only the 3 most recent windows are kept, and the cursor is preserved.
+    assert len(fv.materialization_intervals) == 3
+    assert fv.materialization_intervals[-1][1] == base + timedelta(minutes=5 * 10)
+    assert fv.most_recent_end_time == base + timedelta(minutes=5 * 10)
+
+
+def test_add_materialization_interval_max_age_days():
+    fv = _fv()
+    base = make_tzaware(_utc_now())
+    day = timedelta(days=1)
+    # Windows on 10 consecutive days; keep only those within 3 days of the
+    # latest end. End times run base+1d .. base+10d, cutoff = base+10d - 3d.
+    for i in range(10):
+        fv.add_materialization_interval(
+            base + i * day, base + (i + 1) * day, "max_age_days", 3
+        )
+    ends = [interval[1] for interval in fv.materialization_intervals]
+    cutoff = base + 10 * day - 3 * day
+    assert all(end >= cutoff for end in ends)
+    assert fv.most_recent_end_time == base + 10 * day
+    # Ends base+7d, +8d, +9d, +10d satisfy the inclusive cutoff.
+    assert len(fv.materialization_intervals) == 4
+
+
 def test_create_feature_view_with_chained_views():
     file_source = FileSource(name="my-file-source", path="test.parquet")
     sink_source = FileSource(name="my-sink-source", path="sink.parquet")

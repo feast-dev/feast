@@ -608,7 +608,7 @@ type PDBConfig struct {
 // OfflineStore configures the offline store service
 type OfflineStore struct {
 	// Creates a remote offline server container
-	Server      *ServerConfigs           `json:"server,omitempty"`
+	Server      *OfflineServerConfigs    `json:"server,omitempty"`
 	Persistence *OfflineStorePersistence `json:"persistence,omitempty"`
 }
 
@@ -1008,6 +1008,18 @@ type RegistryServerConfigs struct {
 	Mcp *McpConfig `json:"mcp,omitempty"`
 }
 
+// OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+type OfflineServerConfigs struct {
+	ServerConfigs `json:",inline"`
+
+	// EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+	// server's get_historical_features API. The query runs under the offline store's
+	// own credentials and is not restricted to the requested feature views' sources,
+	// so it is disabled by default. When enabled, its use additionally requires an
+	// admin-level (project UPDATE) permission at request time.
+	EnableSqlEntityDf *bool `json:"enableSqlEntityDf,omitempty"`
+}
+
 // CronJobContainerConfigs k8s container settings for the CronJob
 type CronJobContainerConfigs struct {
 	ContainerConfigs `json:",inline"`
@@ -1207,8 +1219,4 @@ type FeatureStoreList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []FeatureStore `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&FeatureStore{}, &FeatureStoreList{})
 }

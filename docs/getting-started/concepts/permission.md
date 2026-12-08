@@ -13,6 +13,8 @@ The permission authorization enforcement is performed when requests are executed
 
 Note that there is no permission enforcement when accessing the Feast API with a local provider.
 
+On the offline feature server, `get_historical_features` enforces the `read_offline` action on every requested feature view. A SQL-string `entity_df` is a privileged capability, because it is executed by the offline store under its own credentials and is not restricted to the requested feature views' sources: it is rejected unless `offline_server.enable_sql_entity_df` is set to `true` in `feature_store.yaml`, and when enabled its use additionally requires an admin-level (project `update`) permission.
+
 ## Concepts
 
 The permission model is based on the following components:

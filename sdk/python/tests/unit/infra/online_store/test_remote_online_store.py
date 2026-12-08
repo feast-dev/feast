@@ -588,6 +588,47 @@ class TestRemoteOnlineStoreGetOnlineFeatures:
             ("user_profile", 0),
         ]
 
+    def test_build_online_response_event_timestamps(self, remote_store):
+        """Event timestamps sent by the feature server must be carried over,
+        so include_event_timestamps works the same as with a local store."""
+        from google.protobuf.timestamp_pb2 import Timestamp
+
+        from feast.feature_server_utils import convert_response_to_dict
+        from feast.protos.feast.serving.ServingService_pb2 import (
+            FieldStatus,
+            GetOnlineFeaturesResponse,
+        )
+
+        server_proto = GetOnlineFeaturesResponse()
+        server_proto.metadata.feature_names.val.extend(["user_id", "score"])
+        timestamps = [
+            [Timestamp(), Timestamp()],
+            [
+                Timestamp(seconds=1767225600, nanos=0),
+                Timestamp(seconds=1767225601, nanos=123456000),
+            ],
+        ]
+        for ts_pair in timestamps:
+            server_proto.results.append(
+                GetOnlineFeaturesResponse.FeatureVector(
+                    values=[ValueProto(), ValueProto()],
+                    statuses=[FieldStatus.PRESENT, FieldStatus.PRESENT],
+                    event_timestamps=ts_pair,
+                )
+            )
+        resp_json = json.loads(json.dumps(convert_response_to_dict(server_proto)))
+
+        result = remote_store._build_online_response_from_json(resp_json)
+
+        for got, expected in zip(result.proto.results, timestamps):
+            assert list(got.event_timestamps) == expected
+        as_dict = result.to_dict(include_event_timestamps=True)
+        assert as_dict["user_id__ts"] == [0, 0]
+        assert as_dict["score__ts"] == [1767225600, 1767225601]
+        df = result.to_df(include_event_timestamps=True)
+        assert len(df) == 2
+        assert list(df["score__ts"]) == [1767225600, 1767225601]
+
     # ── Error handling ────────────────────────────────────────────────
 
     @patch("feast.infra.online_stores.remote.get_remote_online_features")
