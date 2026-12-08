@@ -7,16 +7,24 @@ returned; with auth enabled only ``DESCRIBE``-permitted objects are included.
 """
 
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from google.protobuf.empty_pb2 import Empty
 
-from feast.data_source import DataSource
+from feast.data_source import DataSource, PushSource
 from feast.entity import Entity
 from feast.feast_object import FeastObject
+from feast.feature_service import FeatureService
+from feast.feature_view import FeatureView
+from feast.field import Field
+from feast.infra.offline_stores.file_source import FileSource
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.registry_server import RegistryServer
+from feast.stream_feature_view import StreamFeatureView
+from feast.transformation.python_transformation import PythonTransformation
+from feast.types import Int64
 from feast.value_type import ValueType
 
 # The registry's authentic metadata, returned by _FakeRegistry.proto(). Proto() must carry these
@@ -69,8 +77,6 @@ def _entity(name: str) -> Entity:
 
 
 def _data_source(name: str) -> DataSource:
-    from feast.infra.offline_stores.file_source import FileSource
-
     return FileSource(name=name, path=f"/tmp/{name}.parquet", timestamp_field="ts")
 
 
@@ -130,3 +136,80 @@ def test_proto_empty_registry():
 
     assert len(result.projects) == 0
     assert len(result.entities) == 0
+
+
+def _feature_view(name: str) -> FeatureView:
+    return FeatureView(
+        name=name,
+        entities=[_entity("driver")],
+        schema=[Field(name="f", dtype=Int64)],
+        source=_data_source(f"{name}_src"),
+    )
+
+
+def _on_demand_feature_view(name: str, source: FeatureView) -> OnDemandFeatureView:
+    return OnDemandFeatureView(
+        name=name,
+        sources=[source],
+        schema=[Field(name="g", dtype=Int64)],
+        feature_transformation=PythonTransformation(
+            udf=lambda inputs: {"g": [1]}, udf_string="lambda inputs: {'g': [1]}"
+        ),
+        mode="python",
+    )
+
+
+def _stream_feature_view(name: str) -> StreamFeatureView:
+    return StreamFeatureView(
+        name=name,
+        entities=[_entity("driver")],
+        schema=[Field(name="f", dtype=Int64)],
+        source=PushSource(name=f"{name}_push", batch_source=_data_source(f"{name}_b")),
+    )
+
+
+def test_proto_sets_spec_project_on_every_object_per_project():
+    """Same object names in two projects must each come back under their own project."""
+    projects = ["proj_a", "proj_b"]
+    registry = _FakeRegistry(
+        projects=[Project(name=p) for p in projects],
+        entities_by_project={p: [_entity("driver")] for p in projects},
+        data_sources_by_project={},
+    )
+    fvs = {p: _feature_view("shared_fv") for p in projects}
+    registry.list_feature_views = lambda project, **kw: [fvs[project]]
+    registry.list_stream_feature_views = lambda project, **kw: [
+        _stream_feature_view("shared_sfv")
+    ]
+    registry.list_on_demand_feature_views = lambda project, **kw: [
+        _on_demand_feature_view("shared_odfv", fvs[project])
+    ]
+    registry.list_feature_services = lambda project, **kw: [
+        FeatureService(name="shared_fs", features=[fvs[project]])
+    ]
+
+    result = RegistryServer(registry).Proto(Empty(), context=None)  # type: ignore[arg-type]
+
+    for field in (
+        result.entities,
+        result.feature_views,
+        result.stream_feature_views,
+        result.on_demand_feature_views,
+        result.feature_services,
+    ):
+        assert sorted(o.spec.project for o in field) == projects
+    # Registry-held objects are untouched: a fresh to_proto() still has no project.
+    assert all(fvs[p].to_proto().spec.project == "" for p in projects)
+
+
+def test_proto_keeps_existing_spec_project():
+    """A spec.project already present on the built proto is not overwritten."""
+    registry = _FakeRegistry([Project(name="proj_a")], {}, {})
+    entity = _entity("driver")
+    proto = entity.to_proto()
+    proto.spec.project = "already_set"
+    registry.list_entities = lambda project, **kw: [Mock(to_proto=lambda: proto)]
+
+    result = RegistryServer(registry).Proto(Empty(), context=None)  # type: ignore[arg-type]
+
+    assert [e.spec.project for e in result.entities] == ["already_set"]
