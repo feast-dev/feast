@@ -78,7 +78,13 @@ const compileProductionBundle = async (
         },
       ],
     },
-    plugins: [new webpack.DefinePlugin(definitions)],
+    plugins: [
+      new webpack.DefinePlugin({
+        ...definitions,
+        // Webpack 5.113 injects this when publicPath is unset.
+        "import.meta.env.BASE_URL": JSON.stringify("/"),
+      }),
+    ],
   };
 
   await new Promise<void>((resolve, reject) => {

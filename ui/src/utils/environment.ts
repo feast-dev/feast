@@ -10,7 +10,16 @@ const getDefaultViteEnv = (): ViteEnvLike | undefined => {
       return undefined;
     }
 
-    return import.meta.env as ViteEnvLike;
+    // Static member reads so Vite and webpack can inline each key. Copying
+    // `import.meta.env` and indexing it later is not replaced.
+    return {
+      BASE_URL: import.meta.env.BASE_URL,
+      VITE_PUBLIC_URL: import.meta.env.VITE_PUBLIC_URL,
+      VITE_REACT_APP_FEAST_FEATURE_SERVER_URL: import.meta.env
+        .VITE_REACT_APP_FEAST_FEATURE_SERVER_URL,
+      REACT_APP_FEAST_FEATURE_SERVER_URL: import.meta.env
+        .REACT_APP_FEAST_FEATURE_SERVER_URL,
+    };
   } catch (error) {
     if (isMissingRuntimeEnv(error)) {
       return undefined;
@@ -85,6 +94,21 @@ const readCompileTimeProcessEnv = (envVarName: string): string | undefined => {
   }
 };
 
+const readExplicitViteValue = (
+  envVarName: string,
+  viteEnv: ViteEnvLike | undefined,
+): string | undefined => {
+  if (!viteEnv) {
+    return undefined;
+  }
+
+  if (envVarName === "PUBLIC_URL") {
+    return getStringEnvValue(viteEnv.VITE_PUBLIC_URL);
+  }
+
+  return getStringEnvValue(viteEnv[`VITE_${envVarName}`]);
+};
+
 const readDynamicProcessEnv = (
   envVarName: string,
   processLike: ProcessLike | undefined,
@@ -100,18 +124,32 @@ export function getProcessEnv(
   envVarName: string,
   ...overrides: [ProcessLike?, ViteEnvLike?]
 ): string | undefined {
-  const viteEnv = overrides.length >= 2 ? overrides[1] : getDefaultViteEnv();
-  const viteEnvValue = getViteEnvValue(envVarName, viteEnv);
-  if (viteEnvValue !== undefined) {
-    return viteEnvValue;
+  // Callers and tests pass an explicit env object. An omitted argument uses
+  // the build-time sources below.
+  if (overrides.length >= 2) {
+    const explicitViteValue = getViteEnvValue(envVarName, overrides[1]);
+    if (explicitViteValue !== undefined) {
+      return explicitViteValue;
+    }
   }
 
-  // An explicit process map is for callers and tests. The default path has to
-  // stay on the static reads above so a production bundle with no `process`
-  // global still sees the values DefinePlugin inlined.
   if (overrides.length >= 1) {
     return readDynamicProcessEnv(envVarName, overrides[0]);
   }
 
-  return readCompileTimeProcessEnv(envVarName);
+  const viteEnv = getDefaultViteEnv();
+  // VITE_* is opt-in. Webpack 5.113 also defines import.meta.env.BASE_URL as
+  // "/" when publicPath is unset, and that default must not hide a PUBLIC_URL
+  // that CRA's DefinePlugin inlined.
+  const explicitViteValue = readExplicitViteValue(envVarName, viteEnv);
+  if (explicitViteValue !== undefined) {
+    return explicitViteValue;
+  }
+
+  const compileTimeValue = readCompileTimeProcessEnv(envVarName);
+  if (compileTimeValue !== undefined) {
+    return compileTimeValue;
+  }
+
+  return getViteEnvValue(envVarName, viteEnv);
 }
