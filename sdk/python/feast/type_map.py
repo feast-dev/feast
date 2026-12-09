@@ -917,7 +917,7 @@ def _python_set_to_proto_values(
         return value
 
     converted_values = [convert_set_to_list(v) for v in values]
-    sample = next(filter(_non_empty_value, converted_values), None)
+    sample = next(filter(_non_empty_collection_sample, converted_values), None)
 
     # Bytes to array type conversion
     if isinstance(sample, (bytes, bytearray)):
@@ -1417,13 +1417,11 @@ def _python_value_to_proto_value(
                 )
         return result
 
-    # Get sample for type checking
-    sample = next(filter(_non_empty_value, values), None)
-
     # Dispatch to appropriate converter based on type category
     type_name_lower = feast_value_type.name.lower()
 
     if "list" in type_name_lower:
+        sample = next(filter(_non_empty_collection_sample, values), None)
         return _convert_list_values_to_proto(feast_value_type, values, sample)
 
     if "set" in type_name_lower:
@@ -2042,10 +2040,19 @@ def _non_empty_value(value: Any) -> bool:
     Check that there's enough data we can use for type inference.
     If primitive type - just checking that it's not None
     If iterable - checking that there's some elements (len > 0)
-    String is special case: "" - empty string is considered non empty
+    Empty strings and bytes still provide a scalar type.
     """
     return value is not None and (
-        not isinstance(value, Sized) or len(value) > 0 or isinstance(value, str)
+        not isinstance(value, Sized)
+        or len(value) > 0
+        or isinstance(value, (str, bytes))
+    )
+
+
+def _non_empty_collection_sample(value: Any) -> bool:
+    """Treat bare empty bytes as an empty iterable for typed lists and sets."""
+    return _non_empty_value(value) and not (
+        isinstance(value, bytes) and len(value) == 0
     )
 
 

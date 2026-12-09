@@ -244,6 +244,39 @@ def test_python_values_to_proto_values_binary(value_type):
 
 
 @pytest.mark.parametrize(
+    "value_type",
+    [ValueType.BYTES, ValueType.PDF_BYTES, ValueType.IMAGE_BYTES, ValueType.UNKNOWN],
+)
+@pytest.mark.parametrize("values", [[b""], [b"", None], [None, b""]])
+def test_empty_bytes_round_trip(
+    value_type: ValueType, values: list[bytes | None]
+) -> None:
+    protos = python_values_to_proto_values(values, value_type)
+
+    assert protos == [
+        ProtoValue() if value is None else ProtoValue(bytes_val=value)
+        for value in values
+    ]
+    assert [feast_value_type_to_python_type(proto) for proto in protos] == values
+
+
+@pytest.mark.parametrize(
+    "value_type, value",
+    [
+        (ValueType.MAP, {"payload": b""}),
+        (ValueType.SCALAR_MAP, {1: b""}),
+        (ValueType.STRUCT, {"payload": b""}),
+    ],
+)
+def test_nested_empty_bytes_round_trip(
+    value_type: ValueType, value: dict[str | int, bytes]
+) -> None:
+    [proto] = python_values_to_proto_values([value], value_type)
+
+    assert feast_value_type_to_python_type(proto) == value
+
+
+@pytest.mark.parametrize(
     "values, value_type, expected",
     (
         ([b"[1,2]", None, b"[3]"], ValueType.INT64_LIST, [[1, 2], None, [3]]),
