@@ -2614,3 +2614,151 @@ class TestFeatureFreshnessMultiprocessMode:
 
         assert result.returncode == 0, result.stderr
         assert result.stdout.split() == ["86400.0", "None"]
+
+
+class TestUiAndRegistryMetricsActivation:
+    """Verify metrics server activation in FeatureStore.serve_ui and serve_registry."""
+
+    def test_serve_ui_starts_metrics_when_enabled(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import feast
+        from feast.feature_store import FeatureStore
+
+        mock_store = MagicMock(spec=FeatureStore)
+        mock_store.config = SimpleNamespace(project="proj", feature_server=None)
+        mock_fm = MagicMock()
+        mock_fm.build_metrics_flags.return_value = "flags"
+
+        monkeypatch.delenv("_FEAST_PARENT_METRICS_SERVER", raising=False)
+        monkeypatch.setattr(feast, "metrics", mock_fm, raising=False)
+        with (
+            patch.dict("sys.modules", {"feast.metrics": mock_fm}),
+            patch("feast.feature_store.ui_server.start_server") as mock_ui_start,
+        ):
+            FeatureStore.serve_ui(mock_store, host="0.0.0.0", port=8888, metrics=True)
+
+        mock_fm.start_metrics_server.assert_called_once_with(
+            mock_store, metrics_config="flags"
+        )
+        mock_ui_start.assert_called_once()
+
+    def test_serve_ui_skips_metrics_when_disabled(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import feast
+        from feast.feature_store import FeatureStore
+
+        mock_store = MagicMock(spec=FeatureStore)
+        mock_store.config = SimpleNamespace(project="proj", feature_server=None)
+        mock_fm = MagicMock()
+
+        monkeypatch.delenv("_FEAST_PARENT_METRICS_SERVER", raising=False)
+        monkeypatch.setattr(feast, "metrics", mock_fm, raising=False)
+        with (
+            patch.dict("sys.modules", {"feast.metrics": mock_fm}),
+            patch("feast.feature_store.ui_server.start_server") as mock_ui_start,
+        ):
+            FeatureStore.serve_ui(mock_store, host="0.0.0.0", port=8888, metrics=False)
+
+        mock_fm.start_metrics_server.assert_not_called()
+        mock_ui_start.assert_called_once()
+
+    def test_serve_registry_starts_metrics_when_config_enabled(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import feast
+        from feast.feature_store import FeatureStore
+
+        metrics_cfg = SimpleNamespace(enabled=True)
+        mock_store = MagicMock(spec=FeatureStore)
+        mock_store.config = SimpleNamespace(
+            feature_server=SimpleNamespace(metrics=metrics_cfg)
+        )
+        mock_fm = MagicMock()
+        mock_fm.build_metrics_flags.return_value = "flags"
+        mock_registry_server = MagicMock()
+
+        monkeypatch.delenv("_FEAST_PARENT_METRICS_SERVER", raising=False)
+        monkeypatch.setattr(feast, "metrics", mock_fm, raising=False)
+        monkeypatch.setattr(
+            feast, "registry_server", mock_registry_server, raising=False
+        )
+        with patch.dict(
+            "sys.modules",
+            {
+                "feast.metrics": mock_fm,
+                "feast.registry_server": mock_registry_server,
+            },
+        ):
+            FeatureStore.serve_registry(mock_store, port=6570, metrics=False)
+
+        mock_fm.build_metrics_flags.assert_called_once_with(metrics_cfg)
+        mock_fm.start_metrics_server.assert_called_once_with(
+            mock_store, metrics_config="flags"
+        )
+        mock_registry_server.start_server.assert_called_once()
+
+    def test_serve_registry_skips_metrics_when_started_by_parent(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import feast
+        from feast.feature_store import FeatureStore
+
+        mock_store = MagicMock(spec=FeatureStore)
+        mock_store.config = SimpleNamespace(
+            feature_server=SimpleNamespace(metrics=SimpleNamespace(enabled=True))
+        )
+        mock_fm = MagicMock()
+        mock_registry_server = MagicMock()
+
+        monkeypatch.setenv("_FEAST_PARENT_METRICS_SERVER", "1")
+        monkeypatch.setattr(feast, "metrics", mock_fm, raising=False)
+        monkeypatch.setattr(
+            feast, "registry_server", mock_registry_server, raising=False
+        )
+        with patch.dict(
+            "sys.modules",
+            {
+                "feast.metrics": mock_fm,
+                "feast.registry_server": mock_registry_server,
+            },
+        ):
+            FeatureStore.serve_registry(mock_store, port=6570, metrics=True)
+
+        mock_fm.start_metrics_server.assert_not_called()
+        mock_registry_server.start_server.assert_called_once()
+
+    def test_serve_registry_rest_starts_metrics_when_enabled(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import feast
+        from feast.feature_store import FeatureStore
+
+        mock_store = MagicMock(spec=FeatureStore)
+        mock_store.config = SimpleNamespace(feature_server=None)
+        mock_fm = MagicMock()
+        mock_fm.build_metrics_flags.return_value = "flags"
+        mock_rest_module = MagicMock()
+
+        monkeypatch.delenv("_FEAST_PARENT_METRICS_SERVER", raising=False)
+        monkeypatch.setattr(feast, "metrics", mock_fm, raising=False)
+        with patch.dict(
+            "sys.modules",
+            {
+                "feast.metrics": mock_fm,
+                "feast.api.registry.rest": MagicMock(
+                    rest_registry_server=mock_rest_module
+                ),
+                "feast.api.registry.rest.rest_registry_server": mock_rest_module,
+            },
+        ):
+            FeatureStore.serve_registry(
+                mock_store, port=6572, rest_api=True, host="0.0.0.0", metrics=True
+            )
+
+        mock_fm.start_metrics_server.assert_called_once_with(
+            mock_store, metrics_config="flags"
+        )
+        mock_rest_module.RestRegistryServer.assert_called_once_with(mock_store)
+        mock_rest_module.RestRegistryServer.return_value.start_server.assert_called_once()

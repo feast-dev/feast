@@ -1,5 +1,6 @@
 import logging
 import multiprocessing
+import os
 
 import click
 
@@ -241,6 +242,13 @@ def serve_transformations_command(ctx: click.Context, port: int):
     show_default=True,
     help="Bind address for the REST API Registry Server (ignored for gRPC).",
 )
+@click.option(
+    "--metrics",
+    "-m",
+    is_flag=True,
+    show_default=True,
+    help="Enable the Metrics Server",
+)
 @click.pass_context
 def serve_registry_command(
     ctx: click.Context,
@@ -251,6 +259,7 @@ def serve_registry_command(
     rest_api: bool,
     rest_port: int,
     host: str,
+    metrics: bool = False,
 ):
     """Start Feast Registry server (gRPC by default, REST opt-in)."""
     if (tls_key_path and not tls_cert_path) or (not tls_key_path and tls_cert_path):
@@ -260,8 +269,11 @@ def serve_registry_command(
     store = create_feature_store(ctx)
 
     if grpc and rest_api:
+        from feast.feature_store import _maybe_start_metrics_server
+
         repo_path = store.repo_path
         multiprocessing.set_start_method("spawn", force=True)
+        _maybe_start_metrics_server(store, metrics=metrics)
         servers = [
             multiprocessing.Process(
                 target=_serve_grpc_registry,
@@ -275,14 +287,27 @@ def serve_registry_command(
             ),
         ]
         logging.info("Starting Feast Registry servers (gRPC + REST)...")
-        for p in servers:
-            logging.info(f"Starting {p.name}")
-            p.start()
+        prev_parent_metrics = os.environ.get("_FEAST_PARENT_METRICS_SERVER")
+        os.environ["_FEAST_PARENT_METRICS_SERVER"] = "1"
+        try:
+            for p in servers:
+                logging.info(f"Starting {p.name}")
+                p.start()
+        finally:
+            if prev_parent_metrics is None:
+                os.environ.pop("_FEAST_PARENT_METRICS_SERVER", None)
+            else:
+                os.environ["_FEAST_PARENT_METRICS_SERVER"] = prev_parent_metrics
         for p in servers:
             p.join()
     else:
         if grpc:
-            store.serve_registry(port, tls_key_path, tls_cert_path)
+            store.serve_registry(
+                port,
+                tls_key_path,
+                tls_cert_path,
+                metrics=metrics,
+            )
         else:
             store.serve_registry(
                 port=rest_port,
@@ -290,6 +315,7 @@ def serve_registry_command(
                 tls_cert_path=tls_cert_path,
                 rest_api=rest_api,
                 host=host,
+                metrics=metrics,
             )
 
 
