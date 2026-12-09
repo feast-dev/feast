@@ -4822,9 +4822,10 @@ class FeatureStore:
         )
 
         online_features_response = GetOnlineFeaturesResponse(results=[])
+        read_rows = list(zip(datevals, list_of_feature_dicts))
         utils._populate_response_from_feature_data(
             requested_features=features_to_request,
-            read_rows=list(zip(datevals, list_of_feature_dicts)),
+            read_rows=[read_rows[positions[0]] for positions in idxs],
             indexes=idxs,
             online_features_response=online_features_response,
             full_feature_names=False,
