@@ -91,6 +91,7 @@ jobs:
             export RAY_DISABLE_RUNTIME_ENV_HOOK=1
             export PYTHONDONTWRITEBYTECODE=1
             echo "Applied macOS workarounds for Python ${{ matrix.python-version }}"
+            export PYTEST_UNIT_WORKERS=4
           fi
 
           make test-python-unit
