@@ -51,6 +51,7 @@ class RayReadNode(DAGNode):
         config: RayComputeEngineConfig,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -58,6 +59,7 @@ class RayReadNode(DAGNode):
         self.config = config
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the read operation to load data from the offline store."""
@@ -68,6 +70,7 @@ class RayReadNode(DAGNode):
                 context=context,
                 start_time=self.start_time,
                 end_time=self.end_time,
+                allow_pull_latest=self.allow_pull_latest,
             )
 
             if hasattr(retrieval_job, "to_ray_dataset"):
@@ -590,6 +593,8 @@ class RayDedupNode(DAGNode):
       the online store, which does an UPSERT and therefore naturally keeps the
       last-written value.  This avoids the ``groupby().map_groups()`` full
       shuffle that would otherwise block until every single block was produced.
+      Sequence-mode views keep ``keep`` rows per entity in each block; the
+      online store trims each entity to its max_length after appending.
 
     * **Historical retrieval** (``is_materialization=False``): global
       ``groupby().map_groups()``.  Correctness is required here because the
@@ -603,11 +608,13 @@ class RayDedupNode(DAGNode):
         column_info,
         config: RayComputeEngineConfig,
         is_materialization: bool = False,
+        keep: int = 1,
     ):
         super().__init__(name)
         self.column_info = column_info
         self.config = config
         self.is_materialization = is_materialization
+        self.keep = keep
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the deduplication operation."""
@@ -632,14 +639,27 @@ class RayDedupNode(DAGNode):
                 # a worker per block without interfering with streaming.
                 _join_keys = list(join_keys)
                 _ts_col = timestamp_col
+                _keep = self.keep
 
                 def _dedup_block(block: pd.DataFrame) -> pd.DataFrame:
                     available = [k for k in _join_keys if k in block.columns]
                     if not available:
                         return block
-                    if _ts_col and _ts_col in block.columns:
+                    has_ts = bool(_ts_col) and _ts_col in block.columns
+                    if has_ts:
                         block = block.sort_values(_ts_col, ascending=False)
-                    return block.drop_duplicates(subset=available)
+                    if _keep == 1:
+                        return block.drop_duplicates(subset=available)
+                    if not has_ts:
+                        return block.groupby(available, sort=False, dropna=False).head(
+                            _keep
+                        )
+                    # Dense-rank by event timestamp so duplicate rows of the
+                    # same event share a rank instead of each consuming a slot.
+                    rank = block.groupby(available, sort=False, dropna=False)[
+                        _ts_col
+                    ].rank(method="dense", ascending=False)
+                    return block[rank.to_numpy() <= _keep]
 
                 dataset = dataset.map_batches(_dedup_block, batch_format="pandas")
             else:

@@ -53,8 +53,8 @@ def _make_repo_config(
     return config
 
 
-@patch("feast.infra.compute_engines.spark_application.compute.k8s_config")
-@patch("feast.infra.compute_engines.spark_application.compute.client")
+@patch("feast.infra.compute_engines.operator.compute.k8s_config")
+@patch("feast.infra.compute_engines.operator.compute.client")
 def _make_engine(mock_client, mock_k8s_config, **kwargs):
     """Create engine with mocked K8s client.
 
@@ -132,8 +132,8 @@ def test_accepts_snowflake_registry():
     assert engine is not None
 
 
-@patch("feast.infra.compute_engines.spark_application.compute.k8s_config")
-@patch("feast.infra.compute_engines.spark_application.compute.client")
+@patch("feast.infra.compute_engines.operator.compute.k8s_config")
+@patch("feast.infra.compute_engines.operator.compute.client")
 def test_init_does_not_load_kubeconfig(mock_client, mock_k8s_config):
     """feast apply constructs the engine but never materializes — no kubeconfig needed."""
     from feast.infra.compute_engines.spark_application.compute import (
@@ -248,8 +248,8 @@ def test_state_map_coverage():
 # ── Test 10: Cleanup swallows 404 ──
 
 
-@patch("feast.infra.compute_engines.spark_application.compute.k8s_config")
-@patch("feast.infra.compute_engines.spark_application.compute.client")
+@patch("feast.infra.compute_engines.operator.compute.k8s_config")
+@patch("feast.infra.compute_engines.operator.compute.client")
 def test_cleanup_swallows_404(mock_client, mock_k8s_config):
     from kubernetes.client.exceptions import ApiException
 
@@ -273,9 +273,9 @@ def test_cleanup_swallows_404(mock_client, mock_k8s_config):
 # ── Test 11: Timeout sets error on job (does not raise) ──
 
 
-@patch("feast.infra.compute_engines.spark_application.compute.k8s_config")
-@patch("feast.infra.compute_engines.spark_application.compute.client")
-@patch("feast.infra.compute_engines.spark_application.compute.time")
+@patch("feast.infra.compute_engines.operator.compute.k8s_config")
+@patch("feast.infra.compute_engines.operator.compute.client")
+@patch("feast.infra.compute_engines.operator.compute.time")
 def test_timeout_sets_error(mock_time, mock_client, mock_k8s_config):
     from feast.infra.compute_engines.spark_application.compute import (
         SparkApplicationComputeEngine,
@@ -510,3 +510,26 @@ def test_poll_403_fails_fast_with_hint():
     assert status == MaterializationJobStatus.ERROR
     assert "Role/RoleBinding" in str(job.error())
     mock_api.get_namespaced_custom_object.assert_called_once()
+
+
+# ── Test 19: _build_cr() error does not orphan the ConfigMap ──
+
+
+def test_build_cr_error_does_not_create_configmap():
+    """A local (non-ApiException) error while building the CR must not leave a
+    ConfigMap behind. The CR is built before any cluster object is created, so a
+    build failure propagates without creating — and therefore without leaking —
+    the ConfigMap.
+    """
+    engine = _make_engine()
+    engine._build_cr = MagicMock(side_effect=ValueError("boom"))
+
+    task = MagicMock()
+    task.feature_view.name = "fv_1"
+    task.project = "test"
+
+    with pytest.raises(ValueError, match="boom"):
+        engine.materialize(MagicMock(), [task])
+
+    engine.core_v1.create_namespaced_config_map.assert_not_called()
+    engine.custom_api.create_namespaced_custom_object.assert_not_called()

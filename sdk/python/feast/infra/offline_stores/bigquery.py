@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import tempfile
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -1600,6 +1601,18 @@ def _get_bigquery_client(
     data_source=None,
 ) -> bigquery.Client:
     override = get_connection_config_override(data_source) if data_source else None
+    emulator_host = os.getenv("BIGQUERY_EMULATOR_HOST")
+    if emulator_host:
+        from google.api_core.client_options import ClientOptions
+        from google.auth.credentials import AnonymousCredentials
+
+        return bigquery.Client(
+            project=(override or {}).get("project", project),
+            location=location,
+            credentials=AnonymousCredentials(),
+            client_options=ClientOptions(api_endpoint=emulator_host),
+            client_info=get_http_client_info(),
+        )
     if override and "service_account_json" in override:
         from google.oauth2 import service_account
 
@@ -1680,7 +1693,7 @@ CREATE TEMP TABLE entity_dataframe AS (
             {% if featureview.entities %}
             ,CONCAT(
                 {% for entity in featureview.entities %}
-                    CAST({{entity}} AS STRING),
+                    CAST(LENGTH(CAST({{entity}} AS STRING)) AS STRING), ':', CAST({{entity}} AS STRING),
                 {% endfor %}
                 CAST({{entity_df_event_timestamp_col}} AS STRING)
             ) AS {{featureview.name}}__entity_row_unique_id
@@ -1798,10 +1811,7 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
     Thus we only need to compute the latest timestamp of each feature.
     */
     {{ featureview.name }}__latest AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        {{featureview.name}}__entity_row_unique_id
+    SELECT *
     FROM
     (
         SELECT *,
@@ -1819,20 +1829,12 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
 )
 
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 
-    SELECT base.*
-    FROM {{ featureview.name }}__base as base
-    INNER JOIN {{ featureview.name }}__latest
-    USING(
-        {{featureview.name}}__entity_row_unique_id,
-        event_timestamp
-        {% if featureview.created_timestamp_column %}
-            ,created_timestamp
-        {% endif %}
-    )
+    SELECT * FROM {{ featureview.name }}__latest
 );
 
 

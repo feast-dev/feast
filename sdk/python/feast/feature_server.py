@@ -14,6 +14,7 @@
 
 import asyncio
 import functools
+import gc
 import os
 import sys
 import threading
@@ -73,6 +74,7 @@ from feast.permissions.server.utils import (
     init_security_manager,
     str_to_auth_manager_type,
 )
+from feast.tracing import TracingMiddleware, setup_tracing, tracing_requested
 from feast.vector_store_utils import VectorStoreRegistry, build_vector_store_object
 
 
@@ -526,7 +528,7 @@ def get_app(
     - `/v1/vector_stores/{vector_store_id}/search`: OpenAI-compatible vector search
     - `/push`: Push features to the feature store
     - `/write-to-online-store`: Write to the online store
-    - `/health`: Health check
+    - `/health`: Liveness check (process up; no registry I/O)
     - `/materialize`: Materialize features
     - `/materialize-incremental`: Materialize features incrementally
     - `/chat`: Chat UI
@@ -602,7 +604,16 @@ def get_app(
         if shutting_down:
             return
 
-        store.refresh_registry()
+        # Soft-fail: a remote registry blip must not prevent the online
+        # server from binding (and answering kubelet probes).
+        try:
+            store.refresh_registry()
+        except Exception:
+            logger.warning(
+                "Failed to refresh feature registry during server startup/TTL cycle",
+                exc_info=True,
+            )
+        # VectorStoreRegistry.refresh() already logs and keeps the previous cache.
         vs_registry.refresh()
 
         if registry_ttl_sec:
@@ -631,6 +642,7 @@ def get_app(
         if audit_logger_instance is not None:
             app.state.audit_logger = audit_logger_instance
 
+        app.state.mlflow_tracing = setup_tracing(store)
         await store.initialize()
         async_refresh()
         try:
@@ -654,6 +666,9 @@ def get_app(
         from feast.audit.audit_middleware import AuditLoggingMiddleware
 
         app.add_middleware(AuditLoggingMiddleware)
+
+    if tracing_requested(store):
+        app.add_middleware(TracingMiddleware)
 
     fs_cfg = getattr(store.config, "feature_server", None)
     metrics_cfg = getattr(fs_cfg, "metrics", None)
@@ -826,7 +841,7 @@ def get_app(
     ) -> JSONResponse:
         with feast_metrics.track_request_latency(
             "/v1/vector_stores/{vector_store_id}/search"
-        ):
+        ) as metrics_ctx:
             try:
                 feature_view = vs_registry.resolve(vector_store_id)
                 assert_permissions(
@@ -853,6 +868,7 @@ def get_app(
                     ),
                 )
             except FeatureViewNotFoundException:
+                metrics_ctx.status_code = 404
                 return JSONResponse(
                     status_code=404,
                     content={
@@ -863,6 +879,7 @@ def get_app(
                     },
                 )
             except ValueError as e:
+                metrics_ctx.status_code = 422
                 return JSONResponse(
                     status_code=422,
                     content={
@@ -999,11 +1016,12 @@ def get_app(
 
     @app.get("/health")
     async def health():
-        try:
-            store.registry.list_projects(allow_cache=True)
+        # Keep kubelet probes cheap: do not call the registry here.
+        # Remote-registry FeatureStores otherwise fail readiness while
+        # list_projects() is slow or blocked (e.g. registry handler errors).
+        if store is not None:
             return Response(status_code=status.HTTP_200_OK)
-        except Exception:
-            return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     @app.post("/chat")
     async def chat(request: ChatRequest):
@@ -1026,7 +1044,7 @@ def get_app(
         async_mode: bool = Query(False, alias="async"),
         force: bool = Query(False),
     ):
-        with feast_metrics.track_request_latency("/materialize"):
+        with feast_metrics.track_request_latency("/materialize") as metrics_ctx:
             fv_names = _authorize_materialize_views(
                 store, request.feature_views, version=request.version
             )
@@ -1038,6 +1056,7 @@ def get_app(
                 else:
                     conflict = _check_already_materializing(store, fv_names)
                     if conflict:
+                        metrics_ctx.status_code = conflict.status_code
                         return conflict
 
                 # Reserve MATERIALIZING before 202 so concurrent requests hit 409.
@@ -1085,7 +1104,9 @@ def get_app(
         async_mode: bool = Query(False, alias="async"),
         force: bool = Query(False),
     ):
-        with feast_metrics.track_request_latency("/materialize-incremental"):
+        with feast_metrics.track_request_latency(
+            "/materialize-incremental"
+        ) as metrics_ctx:
             fv_names = _authorize_materialize_views(
                 store, request.feature_views, version=request.version
             )
@@ -1097,6 +1118,7 @@ def get_app(
                 else:
                     conflict = _check_already_materializing(store, fv_names)
                     if conflict:
+                        metrics_ctx.status_code = conflict.status_code
                         return conflict
 
                 _update_fv_state(store, fv_names, FeatureViewState.MATERIALIZING)
@@ -1246,7 +1268,11 @@ def _add_mcp_support_if_enabled(app, store: "feast.FeatureStore", audit_logger=N
                 return
 
             mcp_server = add_mcp_support_to_app(
-                app, store, store.config.feature_server, audit_logger=audit_logger
+                app,
+                store,
+                store.config.feature_server,
+                audit_logger=audit_logger,
+                mlflow_tracing=tracing_requested(store),
             )
 
             if mcp_server:
@@ -1306,6 +1332,21 @@ if sys.platform != "win32":
         feast_metrics.mark_process_dead(worker.pid)
 
 
+def _freeze_gc() -> None:
+    """Move the objects that exist now out of the cyclic garbage collector.
+
+    The registry, feature definitions and protobuf classes are built once and
+    live until the process exits, yet every full collection walks all of them.
+    In a worker that walk blocks the event loop, so the requests waiting on it
+    look like slow online store reads. gc.collect() runs first so no garbage is
+    frozen. Called in the gunicorn master before the workers are forked, so
+    every worker starts frozen, including one restarted by --max-requests.
+    """
+    gc.collect()
+    gc.freeze()
+    logger.info(f"gc.freeze(): {gc.get_freeze_count()} objects frozen")
+
+
 def start_server(
     store: "feast.FeatureStore",
     host: str,
@@ -1320,6 +1361,7 @@ def start_server(
     tls_key_path: str,
     tls_cert_path: str,
     metrics: bool,
+    gc_freeze: bool = False,
 ):
     if (tls_key_path and not tls_cert_path) or (not tls_key_path and tls_cert_path):
         raise ValueError(
@@ -1331,6 +1373,7 @@ def start_server(
 
     metrics_from_config = getattr(metrics_cfg, "enabled", False)
     metrics_active = metrics or metrics_from_config
+    gc_freeze_active = gc_freeze or getattr(fs_cfg, "gc_freeze", False)
     uses_gunicorn = sys.platform != "win32"
     if metrics_active:
         flags = feast_metrics.build_metrics_flags(metrics_cfg)
@@ -1369,13 +1412,18 @@ def start_server(
         if tls_key_path and tls_cert_path:
             options["keyfile"] = tls_key_path
             options["certfile"] = tls_cert_path
-        FeastServeApplication(
+        application = FeastServeApplication(
             store=store, metrics_enabled=metrics_active, **options
-        ).run()
+        )
+        if gc_freeze_active:
+            _freeze_gc()
+        application.run()
     else:
         import uvicorn
 
         app = get_app(store, registry_ttl_sec)
+        if gc_freeze_active:
+            _freeze_gc()
         if tls_key_path and tls_cert_path:
             uvicorn.run(
                 app,

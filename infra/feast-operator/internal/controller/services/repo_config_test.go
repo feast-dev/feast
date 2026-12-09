@@ -488,6 +488,38 @@ var _ = Describe("Repo Config", func() {
 			Expect(repoConfig.FeatureServer.McpTransport).To(Equal(&transport))
 		})
 
+		It("should set offline_server.enable_sql_entity_df when enabled in the offline server config", func() {
+			featureStore := minimalFeatureStore()
+			featureStore.Spec.Services = &feastdevv1.FeatureStoreServices{
+				OfflineStore: &feastdevv1.OfflineStore{
+					Server: &feastdevv1.OfflineServerConfigs{
+						EnableSqlEntityDf: ptr.To(true),
+					},
+				},
+			}
+			ApplyDefaultsToStatus(featureStore)
+
+			repoConfig, err := getServiceRepoConfig(featureStore, emptyMockExtractConfigFromSecret, emptyMockExtractConfigFromConfigMap, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(repoConfig.OfflineServer).NotTo(BeNil())
+			Expect(repoConfig.OfflineServer.EnableSqlEntityDf).NotTo(BeNil())
+			Expect(*repoConfig.OfflineServer.EnableSqlEntityDf).To(BeTrue())
+		})
+
+		It("should omit the offline_server block when enableSqlEntityDf is unset", func() {
+			featureStore := minimalFeatureStore()
+			featureStore.Spec.Services = &feastdevv1.FeatureStoreServices{
+				OfflineStore: &feastdevv1.OfflineStore{
+					Server: &feastdevv1.OfflineServerConfigs{},
+				},
+			}
+			ApplyDefaultsToStatus(featureStore)
+
+			repoConfig, err := getServiceRepoConfig(featureStore, emptyMockExtractConfigFromSecret, emptyMockExtractConfigFromConfigMap, false)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(repoConfig.OfflineServer).To(BeNil())
+		})
+
 		It("should use type local when Mcp is present but Enabled is false", func() {
 			featureStore := minimalFeatureStore()
 
@@ -1258,7 +1290,7 @@ func minimalFeatureStoreWithAllServers() *feastdevv1.FeatureStore {
 	// onlineStore configured by default
 	feast.Spec.Services = &feastdevv1.FeatureStoreServices{
 		OfflineStore: &feastdevv1.OfflineStore{
-			Server: &feastdevv1.ServerConfigs{},
+			Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{}},
 		},
 		Registry: &feastdevv1.Registry{
 			Local: &feastdevv1.LocalRegistryConfig{
@@ -1366,14 +1398,14 @@ var _ = Describe("TLS Certificate Path Configuration", func() {
 					Applied: feastdevv1.FeatureStoreSpec{
 						Services: &feastdevv1.FeatureStoreServices{
 							OfflineStore: &feastdevv1.OfflineStore{
-								Server: &feastdevv1.ServerConfigs{
+								Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 									TLS: &feastdevv1.TlsConfigs{
 										SecretRef: &corev1.LocalObjectReference{Name: "offline-tls"},
 										SecretKeyNames: feastdevv1.SecretKeyNames{
 											TlsCrt: tlsCertKey,
 										},
 									},
-								},
+								}},
 							},
 							OnlineStore: &feastdevv1.OnlineStore{
 								Server: &feastdevv1.ServerConfigs{
@@ -1435,14 +1467,14 @@ var _ = Describe("TLS Certificate Path Configuration", func() {
 					Applied: feastdevv1.FeatureStoreSpec{
 						Services: &feastdevv1.FeatureStoreServices{
 							OfflineStore: &feastdevv1.OfflineStore{
-								Server: &feastdevv1.ServerConfigs{
+								Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 									TLS: &feastdevv1.TlsConfigs{
 										SecretRef: &corev1.LocalObjectReference{Name: "offline-tls"},
 										SecretKeyNames: feastdevv1.SecretKeyNames{
 											TlsCrt: tlsCertKey,
 										},
 									},
-								},
+								}},
 							},
 							OnlineStore: &feastdevv1.OnlineStore{
 								Server: &feastdevv1.ServerConfigs{

@@ -1,8 +1,13 @@
+from datetime import datetime
+from typing import Optional, Union
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 from feast.data_source import DataSource
+from feast.infra.common.materialization_job import MaterializationTask
+from feast.infra.common.retrieval_task import HistoricalRetrievalTask
 from feast.infra.compute_engines.dag.context import ExecutionContext
 from feast.infra.compute_engines.dag.model import DAGFormat
 from feast.infra.compute_engines.dag.node import DAGNode
@@ -287,3 +292,88 @@ def test_get_column_info_preserves_feature_cols_with_no_transformation():
         col_info = builder.get_column_info(view)
 
     assert col_info.feature_cols == ["user_avg_rating", "user_review_count"]
+
+
+def test_get_column_info_uses_batch_source_field_mapping_for_stream_views():
+    """
+    Source read nodes pull from the batch source, also when the view has a
+    push or stream source, so the batch source's field mapping must be used.
+    """
+    builder, view = _make_builder_for_column_info(None)
+    view.batch_source.field_mapping = {"raw_rating": "user_avg_rating"}
+    view.stream_source = MagicMock()
+    view.stream_source.field_mapping = {}
+
+    with patch(
+        "feast.infra.compute_engines.feature_builder._get_column_names",
+        return_value=_MOCK_COLUMN_NAMES,
+    ):
+        col_info = builder.get_column_info(view)
+
+    assert col_info.field_mapping == {"raw_rating": "user_avg_rating"}
+
+
+# ---------------------------------------------------------------------------
+# _can_pull_latest: pulling only the latest feature values for each entity
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "view_kwargs, view_filter, task_type, expected",
+    [
+        ({}, None, "materialization", True),
+        (
+            {"aggregations": [{"function": "sum", "column": "trips"}]},
+            None,
+            "materialization",
+            False,
+        ),
+        (
+            {"feature_transformation": MockTransformation("tf")},
+            None,
+            "materialization",
+            False,
+        ),
+        ({}, "trips > 0", "materialization", False),
+        ({}, None, "materialization_all_rows", False),
+        ({}, None, "historical", False),
+    ],
+    ids=[
+        "no_aggregation_or_transformation",
+        "aggregation",
+        "transformation",
+        "filter",
+        "not_only_latest",
+        "historical",
+    ],
+)
+def test_can_pull_latest(
+    view_kwargs: dict, view_filter: Optional[str], task_type: str, expected: bool
+) -> None:
+    """Pulling only the latest feature values must be allowed only before dedup."""
+    view = MockFeatureView(name="view", source=mock_source, **view_kwargs)
+    view.filter = view_filter
+    start, end = datetime(2026, 11, 29), datetime(2026, 11, 30)
+    task: Union[MaterializationTask, HistoricalRetrievalTask]
+    if task_type == "historical":
+        task = HistoricalRetrievalTask(
+            project="test",
+            entity_df=pd.DataFrame(),
+            feature_view=view,  # type: ignore[arg-type]
+            full_feature_name=False,
+            registry=MagicMock(),
+            start_time=start,
+            end_time=end,
+        )
+    else:
+        task = MaterializationTask(
+            project="test",
+            feature_view=view,  # type: ignore[arg-type]
+            start_time=start,
+            end_time=end,
+            only_latest=task_type == "materialization",
+        )
+    builder = MockFeatureBuilder.__new__(MockFeatureBuilder)
+    builder.task = task
+
+    assert builder._can_pull_latest(view) is expected

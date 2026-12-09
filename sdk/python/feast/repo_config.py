@@ -52,6 +52,7 @@ BATCH_ENGINE_CLASS_FOR_TYPE = {
     "ray.engine": "feast.infra.compute_engines.ray.compute.RayComputeEngine",
     "flink.engine": "feast.infra.compute_engines.flink.compute.FlinkComputeEngine",
     "spark_application": "feast.infra.compute_engines.spark_application.compute.SparkApplicationComputeEngine",
+    "flink_application": "feast.infra.compute_engines.flink_application.compute.FlinkApplicationComputeEngine",
     "trino.engine": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
     "trino": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
 }
@@ -88,6 +89,7 @@ ONLINE_STORE_CLASS_FOR_TYPE = {
     "qdrant": "feast.infra.online_stores.qdrant_online_store.qdrant.QdrantOnlineStore",
     "couchbase.online": "feast.infra.online_stores.couchbase_online_store.couchbase.CouchbaseOnlineStore",
     "milvus": "feast.infra.online_stores.milvus_online_store.milvus.MilvusOnlineStore",
+    "pinecone": "feast.infra.online_stores.pinecone_online_store.pinecone.PineconeOnlineStore",
     "mongodb": "feast.infra.online_stores.mongodb_online_store.MongoDBOnlineStore",
     "hybrid": "feast.infra.online_stores.hybrid_online_store.hybrid_online_store.HybridOnlineStore",
     "chronon": "feast.infra.online_stores.chronon_online_store.chronon.ChrononOnlineStore",
@@ -188,10 +190,12 @@ class RegistryConfig(FeastBaseModel):
      expire. Users can manually refresh the cache by calling feature_store.refresh_registry() """
 
     cache_mode: StrictStr = "sync"
-    """str: Cache mode type. Possible options are 'sync' (immediate refresh after each write operation) and
-     'thread' (asynchronous background refresh at cache_ttl_seconds intervals). In 'sync' mode, registry changes
-     are immediately visible. In 'thread' mode, changes may take up to
-     cache_ttl_seconds to be visible."""
+    """str: Cache mode type. Possible options are 'sync' (immediate refresh after each write operation),
+     'thread' (asynchronous background refresh at cache_ttl_seconds intervals) and 'none' (no in-memory cache).
+     In 'sync' mode, registry changes are immediately visible. In 'thread' mode, changes may take up to
+     cache_ttl_seconds to be visible. In 'none' mode, the registry is not loaded into memory at startup and every
+     read, including reads that allow the cache, queries the registry backend directly; this is only supported by
+     the 'sql' registry."""
 
     s3_additional_kwargs: Optional[Dict[str, str]] = None
     """ Dict[str, str]: Extra arguments to pass to boto3 when writing the registry file to S3. """
@@ -221,6 +225,47 @@ class RegistryConfig(FeastBaseModel):
 
     mcp: Optional[McpRegistryConfig] = None
     """ McpRegistryConfig: MCP (Model Context Protocol) configuration for the registry REST server. """
+
+    materialization_intervals_retention_mode: StrictStr = "keep_all"
+    """ str: How ``FeatureView.materialization_intervals`` is bounded when a
+        materialization run is recorded. ``materialize_incremental`` appends a
+        window on every run, so without bounding this list grows unbounded
+        (tens of thousands of entries after weeks of frequent runs), bloating the
+        serialized registry and slowing every path that deserializes the feature
+        view. Options:
+
+        - ``keep_all`` (default): append every window; behavior unchanged.
+        - ``coalesce``: merge contiguous/overlapping windows (loses per-run
+          granularity but keeps full coverage).
+        - ``max_age_days``: keep only windows whose end is within N days of the
+          latest end (``materialization_intervals_retention_value``).
+        - ``max_count``: keep only the most recent N windows.
+
+        The latest end time is always retained, so incremental materialization
+        resumes from the correct point regardless of mode. For full per-run audit
+        history, use the OpenLineage lineage pages rather than this field. """
+
+    materialization_intervals_retention_value: Optional[StrictInt] = None
+    """ Optional[int]: N for the ``max_age_days`` and ``max_count`` retention
+        modes (days and window count respectively). Ignored for other modes. """
+
+    @model_validator(mode="after")
+    def _validate_materialization_intervals_retention(self):
+        valid_modes = {"keep_all", "coalesce", "max_age_days", "max_count"}
+        mode = self.materialization_intervals_retention_mode
+        if mode not in valid_modes:
+            raise ValueError(
+                "materialization_intervals_retention_mode must be one of "
+                f"{sorted(valid_modes)}, got '{mode}'"
+            )
+        if mode in {"max_age_days", "max_count"}:
+            value = self.materialization_intervals_retention_value
+            if value is None or value <= 0:
+                raise ValueError(
+                    "materialization_intervals_retention_value must be a positive "
+                    f"integer when materialization_intervals_retention_mode is '{mode}'"
+                )
+        return self
 
     @staticmethod
     def _normalize_postgres_scheme(value: str, field_name: str) -> str:
@@ -273,6 +318,22 @@ class RegistryConfig(FeastBaseModel):
                     "by up to `cache_ttl_seconds`, so feature-view state transitions "
                     "(including the exit from `MATERIALIZING`) may be observed stale."
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_on_unsupported_cache_mode_none(self) -> "RegistryConfig":
+        """Warn when ``cache_mode='none'`` is set on a registry that ignores it.
+
+        Only the ``sql`` registry can serve every read from its backend; other
+        registries keep their in-memory cache. This is an advisory warning only.
+        """
+        if self.cache_mode == "none" and self.registry_type != "sql":
+            _logger.warning(
+                "`cache_mode='none'` is set but `registry_type` is "
+                f"'{self.registry_type}'. Only the `sql` registry supports "
+                "disabling the registry cache, so this registry keeps its "
+                "in-memory cache."
+            )
         return self
 
 
@@ -442,6 +503,18 @@ class EmbeddingModelConfig(FeastConfigBaseModel):
     """
 
 
+class OfflineServerConfig(FeastBaseModel):
+    """Configuration for the offline feature server (``feast serve_offline``)."""
+
+    enable_sql_entity_df: StrictBool = False
+    """ bool: Controls whether the offline feature server accepts a SQL-string entity_df
+    from clients in get_historical_features. Such a string is executed by the offline store
+    under its own warehouse credentials and is not constrained to the requested feature
+    views' sources, so it is disabled by default. When enabled, its use additionally
+    requires an admin-level (project UPDATE) permission. Direct (non-server) offline store
+    usage is unaffected. """
+
+
 class RepoConfig(FeastBaseModel):
     """Repo config. Typically loaded from `feature_store.yaml`"""
 
@@ -505,6 +578,9 @@ class RepoConfig(FeastBaseModel):
 
     coerce_tz_aware: Optional[bool] = True
     """ If True, coerces entity_df timestamp columns to be timezone aware (to UTC by default). """
+
+    offline_server: OfflineServerConfig = Field(default_factory=OfflineServerConfig)
+    """ OfflineServerConfig: Offline feature server configuration. """
 
     materialization_config: MaterializationConfig = Field(
         MaterializationConfig(), alias="materialization"
@@ -939,6 +1015,12 @@ def load_repo_config(repo_path: Path, fs_yaml_file: Path) -> RepoConfig:
 
     with open(config_path) as f:
         raw_config = yaml.safe_load(os.path.expandvars(f.read()))
+        if not isinstance(raw_config, dict) or any(
+            not isinstance(key, str) for key in raw_config
+        ):
+            raise FeastConfigError(
+                "Expected a YAML mapping with string keys.", config_path
+            )
         try:
             c = RepoConfig(**raw_config)
             c.repo_path = repo_path

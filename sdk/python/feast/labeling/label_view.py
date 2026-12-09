@@ -219,6 +219,21 @@ class LabelView(BaseFeatureView):
         lv.current_version_number = self.current_version_number
         return lv
 
+    def _schema_or_udf_changed(self, other: BaseFeatureView) -> bool:
+        """Check for LabelView schema changes, including its entity keys."""
+        if super()._schema_or_udf_changed(other):
+            return True
+
+        if not isinstance(other, LabelView):
+            return True
+
+        if sorted(self.entities) != sorted(other.entities):
+            return True
+        if sorted(self.entity_columns) != sorted(other.entity_columns):
+            return True
+
+        return False
+
     def __eq__(self, other):
         if not isinstance(other, LabelView):
             return False

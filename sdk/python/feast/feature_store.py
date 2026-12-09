@@ -96,6 +96,7 @@ from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
 from feast.permissions.permission import Permission
 from feast.project import Project
+from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.serving.ServingService_pb2 import (
     FieldStatus,
     GetOnlineFeaturesResponse,
@@ -115,6 +116,7 @@ from feast.utils import (
     _get_feature_view_vector_field_metadata,
     _utc_now,
 )
+from feast.value_type import ValueType
 from feast.vector_store_utils import feature_view_to_vs_id
 from feast.version_utils import parse_version
 
@@ -1851,6 +1853,9 @@ class FeatureStore:
             lvs_to_delete = [
                 ob for ob in objects_to_delete if isinstance(ob, LabelView)
             ]
+            saved_datasets_to_delete = [
+                ob for ob in objects_to_delete if isinstance(ob, SavedDataset)
+            ]
 
             for data_source in data_sources_to_delete:
                 self.registry.delete_data_source(
@@ -1883,6 +1888,10 @@ class FeatureStore:
             for validation_references in validation_references_to_delete:
                 self.registry.delete_validation_reference(
                     validation_references.name, project=self.project, commit=False
+                )
+            for saved_dataset in saved_datasets_to_delete:
+                self.registry.delete_saved_dataset(
+                    saved_dataset.name, project=self.project, commit=False
                 )
             for permission in permissions_to_delete:
                 self.registry.delete_permission(
@@ -1988,12 +1997,54 @@ class FeatureStore:
 
         entities = self.list_entities()
 
+        # Computed before teardown_infra: building infra objects can open
+        # connections (a SqliteTable creates its database file), which must not
+        # happen once the provider has removed them.
+        remaining_infra = self._infra_remaining_after_teardown(tables)
+
         self._get_provider().teardown_infra(self.project, tables, entities)  # type: ignore[arg-type]
+
+        # Forget the torn-down infra objects, otherwise the next apply diffs
+        # against them and does not re-create the tables. This runs while the
+        # project is still registered, so the file registry does not re-create
+        # it. SQL registries also drop the record in delete_project.
+        self.registry.update_infra(remaining_infra, self.project, commit=True)
 
         for project in self.list_projects():
             self.registry.delete_project(project.name)
 
         self._teardown_openlineage()
+
+    def _infra_remaining_after_teardown(self, tables: List[BaseFeatureView]) -> Infra:
+        """Returns the tracked infra minus the objects that tearing down `tables` removes.
+
+        The file registry keeps a single infra record for every project in it,
+        so it can't simply be cleared: records of other projects' tables must
+        survive, or a later apply of those projects can't reconcile them.
+        """
+        torn_down_views = RegistryProto()
+        for table in tables:
+            if isinstance(table, LabelView):
+                torn_down_views.label_views.append(table.to_proto())
+            elif isinstance(table, StreamFeatureView):
+                torn_down_views.stream_feature_views.append(table.to_proto())
+            else:
+                torn_down_views.feature_views.append(table.to_proto())
+        torn_down = [
+            infra_object.to_infra_object_proto()
+            for infra_object in self._get_provider()
+            .plan_infra(self.config, torn_down_views)
+            .infra_objects
+        ]
+
+        current_infra = self.registry.get_infra(self.project)
+        return Infra(
+            infra_objects=[
+                infra_object
+                for infra_object in current_infra.infra_objects
+                if infra_object.to_infra_object_proto() not in torn_down
+            ]
+        )
 
     def _teardown_openlineage(self):
         """Clean up OpenLineage data for this project's namespace during teardown."""
@@ -2087,7 +2138,7 @@ class FeatureStore:
             )
 
         if entity_df is None and end_date is None:
-            end_date = datetime.now()
+            end_date = datetime.now(tz=_timezone.utc)
 
         _feature_refs = utils._get_features(
             self.registry, self.project, features, allow_cache=True
@@ -2404,8 +2455,9 @@ class FeatureStore:
     ):
         """Helper to materialize a single OnDemandFeatureView."""
         if not feature_view.source_feature_view_projections:
-            print(
-                f"[WARNING] ODFV {feature_view.name} materialization: No source feature views found."
+            _logger.warning(
+                "ODFV %s materialization: No source feature views found.",
+                feature_view.name,
             )
             return
         start_date = utils.make_tzaware(start_date)
@@ -2432,20 +2484,27 @@ class FeatureStore:
         all_join_keys = {key for key in all_join_keys if key}
 
         if not all_join_keys:
-            print(
-                f"[WARNING] ODFV {feature_view.name} materialization: No join keys found in source views. Cannot create entity_df. Skipping."
+            _logger.warning(
+                "ODFV %s materialization: No join keys found in source views. "
+                "Cannot create entity_df. Skipping.",
+                feature_view.name,
             )
             return
 
         if len(entity_timestamp_col_names) > 1:
-            print(
-                f"[WARNING] ODFV {feature_view.name} materialization: Found multiple timestamp columns in sources ({entity_timestamp_col_names}). This is not supported. Skipping."
+            _logger.warning(
+                "ODFV %s materialization: Found multiple timestamp columns in "
+                "sources (%s). This is not supported. Skipping.",
+                feature_view.name,
+                entity_timestamp_col_names,
             )
             return
 
         if not entity_timestamp_col_names:
-            print(
-                f"[WARNING] ODFV {feature_view.name} materialization: No batch sources with timestamp columns found for sources. Skipping."
+            _logger.warning(
+                "ODFV %s materialization: No batch sources with timestamp "
+                "columns found for sources. Skipping.",
+                feature_view.name,
             )
             return
 
@@ -2474,8 +2533,10 @@ class FeatureStore:
                 all_source_dfs.append(df)
 
         if not all_source_dfs:
-            print(
-                f"No source data found for ODFV {feature_view.name} in the given time range. Skipping materialization."
+            _logger.warning(
+                "No source data found for ODFV %s in the given time range. "
+                "Skipping materialization.",
+                feature_view.name,
             )
             return
 
@@ -3183,6 +3244,7 @@ class FeatureStore:
         self,
         feature_service_name: Optional[str] = None,
         batch_size: int = 1000,
+        entity_keys: Optional[List[EntityKey]] = None,
     ) -> int:
         """Pre-compute feature vectors for one or all FeatureServices.
 
@@ -3192,6 +3254,9 @@ class FeatureStore:
         blob per entity via :meth:`OnlineStore.write_precomputed_vector`.
 
         Works with **all** online store backends (Redis, DynamoDB, PostgreSQL, etc.).
+
+        When ``entity_keys`` is given, only those entities are rebuilt and the store
+        is not scanned, so a push can refresh exactly the rows it wrote.
 
         Returns the total number of entity vectors written.
         """
@@ -3240,53 +3305,56 @@ class FeatureStore:
             # For stores that support native scanning (like Redis), we try the
             # native scan; for others, we use the materialized entity list.
             entity_key_protos: List[EntityKey] = []
-            try:
-                from feast.infra.online_stores.redis import RedisOnlineStore
+            if entity_keys is not None:
+                entity_key_protos = list(entity_keys)
+            else:
+                try:
+                    from feast.infra.online_stores.redis import RedisOnlineStore
 
-                if isinstance(online_store, RedisOnlineStore):
-                    from feast.infra.key_encoding_utils import (
-                        deserialize_entity_key,
-                    )
-                    from feast.infra.online_stores.helpers import _redis_key_prefix
+                    if isinstance(online_store, RedisOnlineStore):
+                        from feast.infra.key_encoding_utils import (
+                            deserialize_entity_key,
+                        )
+                        from feast.infra.online_stores.helpers import _redis_key_prefix
 
-                    join_keys = (
-                        list(primary_fv.join_keys)
-                        if hasattr(primary_fv, "join_keys")
-                        else []
-                    )  # type: ignore[union-attr]
-                    client = online_store._get_client(  # type: ignore[attr-defined]
-                        self.config.online_store
+                        join_keys = (
+                            list(primary_fv.join_keys)
+                            if hasattr(primary_fv, "join_keys")
+                            else []
+                        )  # type: ignore[union-attr]
+                        client = online_store._get_client(  # type: ignore[attr-defined]
+                            self.config.online_store
+                        )
+                        scan_prefix = _redis_key_prefix(join_keys)
+                        project_bytes = self.config.project.encode("utf-8")
+                        seen_keys: set = set()
+                        raw_keys: List[bytes] = []
+                        for key in client.scan_iter(
+                            b"".join([scan_prefix, b"*", project_bytes])
+                        ):
+                            if key not in seen_keys:
+                                seen_keys.add(key)
+                                raw_keys.append(key)
+                        proj_len = len(project_bytes)
+                        for rk in raw_keys:
+                            try:
+                                ek = deserialize_entity_key(
+                                    rk[:-proj_len],
+                                    self.config.entity_key_serialization_version,
+                                )
+                                if set(ek.join_keys) == set(join_keys):
+                                    entity_key_protos.append(ek)
+                            except (ValueError, Exception):
+                                continue
+                    else:
+                        raise NotImplementedError
+                except (ImportError, NotImplementedError):
+                    _logger.warning(
+                        "Entity scanning not supported for '%s' — "
+                        "precompute requires a store that supports entity scanning",
+                        type(online_store).__name__,
                     )
-                    scan_prefix = _redis_key_prefix(join_keys)
-                    project_bytes = self.config.project.encode("utf-8")
-                    seen_keys: set = set()
-                    raw_keys: List[bytes] = []
-                    for key in client.scan_iter(
-                        b"".join([scan_prefix, b"*", project_bytes])
-                    ):
-                        if key not in seen_keys:
-                            seen_keys.add(key)
-                            raw_keys.append(key)
-                    proj_len = len(project_bytes)
-                    for rk in raw_keys:
-                        try:
-                            ek = deserialize_entity_key(
-                                rk[:-proj_len],
-                                self.config.entity_key_serialization_version,
-                            )
-                            if set(ek.join_keys) == set(join_keys):
-                                entity_key_protos.append(ek)
-                        except (ValueError, Exception):
-                            continue
-                else:
-                    raise NotImplementedError
-            except (ImportError, NotImplementedError):
-                _logger.warning(
-                    "Entity scanning not supported for '%s' — "
-                    "precompute requires a store that supports entity scanning",
-                    type(online_store).__name__,
-                )
-                continue
+                    continue
 
             if not entity_key_protos:
                 continue
@@ -3338,10 +3406,13 @@ class FeatureStore:
                     now_ts.FromDatetime(datetime.now(tz=_timezone.utc))
 
                     vector = PrecomputedFeatureVector(
-                        feature_names=feature_names,
+                        feature_names=[]
+                        if svc.precompute_omit_names
+                        else feature_names,
                         values=values,
                         fv_timestamps=fv_timestamps,
                         precomputed_at=now_ts,
+                        schema_fingerprint=svc.precompute_schema_fingerprint(),
                     )
 
                     online_store.write_precomputed_vector(
@@ -3399,9 +3470,16 @@ class FeatureStore:
         if not affected:
             return
 
+        fv = self.registry.get_any_feature_view(
+            feature_view_name, self.project, allow_cache=True
+        )
+        entity_keys = _entity_keys_from_dataframe(fv, df)
+        if not entity_keys:
+            return
+
         for svc in affected:
             try:
-                self.precompute_feature_service(svc.name)
+                self.precompute_feature_service(svc.name, entity_keys=entity_keys)
             except Exception:
                 _logger.warning(
                     "Failed to precompute vectors for service '%s' after push",
@@ -3975,7 +4053,7 @@ class FeatureStore:
         if reorder_columns:
             df = df.reindex(columns=source_columns)
 
-        table = pa.Table.from_pandas(df)
+        table = pa.Table.from_pandas(df, preserve_index=False)
         provider.ingest_df_to_offline_store(feature_view, table)
 
     def get_online_features(
@@ -4778,6 +4856,7 @@ class FeatureStore:
         tls_key_path: str = "",
         tls_cert_path: str = "",
         registry_ttl_sec: int = 60,
+        gc_freeze: bool = False,
     ) -> None:
         """Start the feature consumption server locally on a given port."""
         type_ = type_.lower()
@@ -4800,6 +4879,7 @@ class FeatureStore:
             tls_key_path=tls_key_path,
             tls_cert_path=tls_cert_path,
             registry_ttl_sec=registry_ttl_sec,
+            gc_freeze=gc_freeze,
         )
 
     def get_feature_server_endpoint(self) -> Optional[str]:
@@ -5210,3 +5290,39 @@ def _validate_data_sources(
                             UserWarning,
                             stacklevel=2,
                         )
+
+
+def _entity_keys_from_dataframe(feature_view: Any, df: pd.DataFrame) -> List[EntityKey]:
+    """Distinct entity keys present in ``df`` for ``feature_view``'s join keys."""
+    from feast.type_map import python_values_to_proto_values
+
+    join_keys = list(getattr(feature_view, "join_keys", []) or [])
+    if not join_keys:
+        return []
+
+    # Ingestion renames the pushed columns with batch_source.field_mapping
+    # before it builds entity keys, so a pushed frame may name a join key by
+    # its source column. Map the frame the same way before looking for them.
+    field_mapping = getattr(
+        getattr(feature_view, "batch_source", None), "field_mapping", None
+    )
+    if isinstance(field_mapping, dict) and field_mapping:
+        df = df.rename(columns=field_mapping)
+
+    if any(k not in df.columns for k in join_keys):
+        return []
+    value_types = {
+        field.name: field.dtype.to_value_type()
+        for field in getattr(feature_view, "entity_columns", [])
+    }
+    unique = df[join_keys].drop_duplicates()
+    columns = {
+        k: python_values_to_proto_values(
+            unique[k].tolist(), value_types.get(k, ValueType.UNKNOWN)
+        )
+        for k in join_keys
+    }
+    return [
+        EntityKey(join_keys=join_keys, entity_values=[columns[k][i] for k in join_keys])
+        for i in range(len(unique))
+    ]

@@ -49,6 +49,26 @@ feature_server:
   offline_push_batching_batch_interval_seconds: 5 # Maximum time rows may remain buffered before a forced flush.
 ```
 
+### offline_server
+
+The `offline_server` block configures the offline feature server (`feast
+serve_offline`). This section is optional and only applies when running the
+offline server.
+
+```yaml
+offline_server:
+  enable_sql_entity_df: false # Allow clients to pass a SQL-string entity_df to get_historical_features.
+```
+
+* **enable_sql_entity_df** — When `false` (the default), the offline server
+  rejects a SQL-string `entity_df` in `get_historical_features`. Such a query is
+  executed by the offline store under its own credentials and is not restricted
+  to the requested feature views' sources, so it is treated as a privileged
+  capability. When set to `true`, a SQL-string `entity_df` is accepted, and its
+  use additionally requires an admin-level (project `UPDATE`) permission at
+  request time. This setting only affects the offline server; direct (in-process)
+  offline store usage is unaffected.
+
 ### registry
 
 The `registry` field can be a simple path string or an object with additional
@@ -69,6 +89,8 @@ registry:
 | `schema_mode` | string | `auto` | SQL registry only. `auto`: create tables on startup; `verify`: check tables exist, error if missing; `skip`: no DDL or verification. See [SQL Registry docs](registries/sql.md#schema-management-schema_mode). |
 | `mcp.enabled` | bool | `false` | Enable MCP (Model Context Protocol) on the REST registry server |
 | `serve_features_while_materializing` | bool | `false` | Keep serving a feature view's last-materialized values while it is in the `MATERIALIZING` state, instead of rejecting online requests during materialization |
+| `materialization_intervals_retention_mode` | string | `keep_all` | How `FeatureView.materialization_intervals` is bounded when a materialize run is recorded. `keep_all`: append every run; `coalesce`: merge contiguous/overlapping windows; `max_age_days`: keep windows within N days of the latest end; `max_count`: keep the most recent N windows. See below. |
+| `materialization_intervals_retention_value` | int | — | N for `max_age_days` (days) and `max_count` (window count). Required and must be positive for those two modes; ignored otherwise. |
 
 When `serve_features_while_materializing` is `true`, online serving continues for a
 feature view while `feast materialize` runs against a shared registry (which
@@ -80,6 +102,36 @@ online data (e.g. `CREATED`, `GENERATED`) remain gated.
 When `registry.mcp.enabled` is `true`, the REST registry server exposes registry
 metadata (entities, feature views, feature services) as MCP tool endpoints for
 LLM agents. Requires `feast[mcp]` to be installed.
+
+#### Materialization interval retention
+
+Each `materialize`/`materialize-incremental` run appends a window to the feature
+view's `materialization_intervals`. With frequent incremental runs this list grows
+unbounded (tens of thousands of entries after weeks of 5-minute runs), which bloats
+the serialized registry and slows the first `get_online_features` call after every
+registry refresh, since the feature view is re-parsed from the registry proto.
+`materialization_intervals_retention_mode` bounds that growth on write:
+
+```yaml
+registry:
+  registry_type: sql
+  path: postgresql+psycopg://feast:feast@localhost:5432/feast #pragma: allowlist secret
+  materialization_intervals_retention_mode: max_age_days
+  materialization_intervals_retention_value: 30
+```
+
+- `keep_all` (default): no change in behavior — every run is retained.
+- `coalesce`: merge contiguous/overlapping windows (for gap-free incremental
+  materialization this collapses to a single entry).
+- `max_age_days`: keep only windows whose end is within `value` days of the latest end.
+- `max_count`: keep only the most recent `value` windows.
+
+Every mode preserves the latest end time, so `materialize-incremental` resumes from
+the correct point regardless of mode and never re-materializes already-materialized
+data. Retention is applied only when a materialize run is recorded, never on registry
+reads or refreshes. Because the non-default modes drop or merge per-run entries, use
+the OpenLineage lineage pages for full per-run materialization history rather than
+this field.
 
 ## Providers
 

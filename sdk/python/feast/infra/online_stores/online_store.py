@@ -103,6 +103,58 @@ class OnlineStore(ABC):
             f"Online store {self.__class__.__name__} does not support online write batch async"
         )
 
+    def online_append(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """
+        Appends rows without overwriting earlier values for the same entity key.
+
+        Called instead of online_write_batch when the feature view's online_config
+        sets write_mode="append". Tz-naive timestamps are treated as UTC.
+
+        Args:
+            config: The config for the current feature store.
+            table: The feature view the rows belong to.
+            data: Rows as (entity key, feature values, event timestamp,
+                created timestamp or None).
+            progress: Called with the number of rows written, to show progress.
+        """
+        raise NotImplementedError(
+            f"Online store {self.__class__.__name__} does not support online append"
+        )
+
+    async def online_append_async(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        data: List[
+            Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+        ],
+        progress: Optional[Callable[[int], Any]] = None,
+    ) -> None:
+        """
+        Appends rows without overwriting earlier values for the same entity key Asynchronously.
+
+        Called instead of online_write_batch when the feature view's online_config
+        sets write_mode="append". Tz-naive timestamps are treated as UTC.
+
+        Args:
+            config: The config for the current feature store.
+            table: The feature view the rows belong to.
+            data: Rows as (entity key, feature values, event timestamp,
+                created timestamp or None).
+            progress: Called with the number of rows written, to show progress.
+        """
+        raise NotImplementedError(
+            f"Online store {self.__class__.__name__} does not support online append async"
+        )
+
     @abstractmethod
     def online_read(
         self,
@@ -241,6 +293,7 @@ class OnlineStore(ABC):
                 grouped_refs,
                 registry,
                 project,
+                feature_service=features,
             )
             if not precomputed_ok:
                 raise RuntimeError(
@@ -269,13 +322,20 @@ class OnlineStore(ABC):
         feature_types = self._build_feature_types(grouped_refs)
 
         if requested_on_demand_feature_views:
-            utils._augment_response_with_on_demand_transforms(
+            odfv_output_names = utils._augment_response_with_on_demand_transforms(
                 online_features_response,
                 feature_refs,
                 requested_on_demand_feature_views,
                 full_feature_names,
                 feature_types=feature_types,
             )
+            # The stored types describe the transformation inputs. An on demand
+            # output that reuses an input's name replaces it, so its type no longer applies.
+            feature_types = {
+                name: value_type
+                for name, value_type in feature_types.items()
+                if name not in odfv_output_names
+            }
 
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names
@@ -527,6 +587,7 @@ class OnlineStore(ABC):
                 grouped_refs,
                 registry,
                 project,
+                feature_service=features,
             )
             if not precomputed_ok:
                 raise RuntimeError(
@@ -555,13 +616,20 @@ class OnlineStore(ABC):
         feature_types = self._build_feature_types(grouped_refs)
 
         if requested_on_demand_feature_views:
-            utils._augment_response_with_on_demand_transforms(
+            odfv_output_names = utils._augment_response_with_on_demand_transforms(
                 online_features_response,
                 feature_refs,
                 requested_on_demand_feature_views,
                 full_feature_names,
                 feature_types=feature_types,
             )
+            # The stored types describe the transformation inputs. An on demand
+            # output that reuses an input's name replaces it, so its type no longer applies.
+            feature_types = {
+                name: value_type
+                for name, value_type in feature_types.items()
+                if name not in odfv_output_names
+            }
 
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names
@@ -612,6 +680,7 @@ class OnlineStore(ABC):
         grouped_refs: List,
         registry: BaseRegistry,
         project: str,
+        feature_service: Optional[Any] = None,
     ) -> bool:
         """Build the response from pre-computed vectors.
 
@@ -662,27 +731,65 @@ class OnlineStore(ABC):
         reorder_map: Optional[List[int]] = None
         vectors: List[PrecomputedFeatureVector] = []
 
+        # A nameless vector is validated by fingerprint and takes its names, in
+        # stored order, from the FeatureService it was built for.
+        service_names: Optional[List[str]] = None
+        service_fingerprint: Optional[str] = None
+        if feature_service is not None and hasattr(
+            feature_service, "precompute_schema_fingerprint"
+        ):
+            service_names = feature_service.precompute_feature_names()
+            service_fingerprint = feature_service.precompute_schema_fingerprint()
+
         for blob in blobs:
             vec = PrecomputedFeatureVector()
             vec.ParseFromString(blob)  # type: ignore[arg-type]
             vectors.append(vec)
 
+            stored_names = list(vec.feature_names)
+            if not stored_names:
+                if (
+                    service_names is None
+                    or vec.schema_fingerprint != service_fingerprint
+                ):
+                    logger.warning(
+                        "Pre-computed vector fingerprint mismatch at index %d: stored=%s, expected=%s",
+                        len(vectors) - 1,
+                        vec.schema_fingerprint,
+                        service_fingerprint,
+                    )
+                    return False
+                stored_names = service_names
+
             if first_stored_names is None:
-                first_stored_names = list(vec.feature_names)
-                if set(first_stored_names) != expected_set:
+                first_stored_names = stored_names
+                # Vectors always store "<fv>__<feature>"; the caller's expected
+                # names are bare unless full_feature_names was requested.
+                comparable_names = (
+                    first_stored_names
+                    if full_feature_names
+                    else [n.split("__", 1)[-1] for n in first_stored_names]
+                )
+                if set(comparable_names) != expected_set:
                     logger.warning(
                         "Pre-computed vector schema mismatch: stored=%s, expected=%s",
                         first_stored_names,
                         expected_feature_names,
                     )
                     return False
-                if first_stored_names != expected_feature_names:
-                    name_to_idx = {n: i for i, n in enumerate(first_stored_names)}
+                if comparable_names != expected_feature_names:
+                    name_to_idx = {n: i for i, n in enumerate(comparable_names)}
                     reorder_map = [name_to_idx[n] for n in expected_feature_names]
+                feat_fv_names = [
+                    first_stored_names[reorder_map[i] if reorder_map else i].split(
+                        "__", 1
+                    )[0]
+                    for i in range(n_features)
+                ]
             else:
                 if (
-                    len(vec.feature_names) != n_features
-                    or list(vec.feature_names) != first_stored_names
+                    len(stored_names) != n_features
+                    or stored_names != first_stored_names
                 ):
                     logger.warning(
                         "Pre-computed vector schema varies across entities at index %d",

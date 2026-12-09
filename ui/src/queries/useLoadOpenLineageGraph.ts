@@ -117,6 +117,7 @@ const useLoadOpenLineageEvents = (
   namespace?: string,
   jobName?: string,
   limit: number = 100,
+  offset: number = 0,
 ) => {
   const registryUrl = useContext(RegistryPathContext);
   const { fetchOptions } = useDataMode();
@@ -125,16 +126,17 @@ const useLoadOpenLineageEvents = (
   if (namespace) params.set("namespace", namespace);
   if (jobName) params.set("job_name", jobName);
   params.set("limit", limit.toString());
+  params.set("offset", offset.toString());
 
   return useQuery<{ events: OpenLineageEvent[]; total: number }>(
-    ["openlineage-events", namespace, jobName, limit],
+    ["openlineage-events", namespace, jobName, limit, offset],
     () =>
       restFetch(
         registryUrl,
         `/lineage/openlineage/events?${params.toString()}`,
         fetchOptions,
       ),
-    { enabled: !!registryUrl },
+    { enabled: !!registryUrl, keepPreviousData: true },
   );
 };
 
@@ -165,19 +167,35 @@ export interface OpenLineageJob {
   facets_json?: string | null;
 }
 
-const useLoadOpenLineageJobs = () => {
+const useLoadOpenLineageJobs = (options?: {
+  limit?: number;
+  offset?: number;
+  search?: string;
+}) => {
   const registryUrl = useContext(RegistryPathContext);
   const { fetchOptions } = useDataMode();
 
-  return useQuery<{ jobs: OpenLineageJob[] }>(
-    ["openlineage-jobs"],
+  const params = new URLSearchParams();
+  params.set("limit", String(options?.limit ?? 50));
+  params.set("offset", String(options?.offset ?? 0));
+  if (options?.search) {
+    params.set("search", options.search);
+  }
+
+  return useQuery<{ jobs: OpenLineageJob[]; total: number }>(
+    [
+      "openlineage-jobs",
+      options?.limit,
+      options?.offset,
+      options?.search ?? "",
+    ],
     () =>
-      restFetch<{ jobs: OpenLineageJob[] }>(
+      restFetch<{ jobs: OpenLineageJob[]; total: number }>(
         registryUrl,
-        "/lineage/openlineage/jobs",
+        `/lineage/openlineage/jobs?${params.toString()}`,
         fetchOptions,
       ),
-    { enabled: !!registryUrl },
+    { enabled: !!registryUrl, keepPreviousData: true },
   );
 };
 
