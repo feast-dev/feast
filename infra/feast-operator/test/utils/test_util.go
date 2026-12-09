@@ -31,11 +31,24 @@ const (
 	listCommand              = "list"
 )
 
+const featureStoreReadyPollInterval = 5 * time.Second
+
 // dynamically checks if all conditions of custom resource featurestore are in "Ready" state.
 func checkIfFeatureStoreCustomResourceConditionsInReady(featureStoreName, namespace string) error {
-	// Wait 10 seconds to lets the feature store status update
-	time.Sleep(1 * time.Minute)
+	deadline := time.Now().Add(Timeout)
+	for {
+		err := featureStoreCustomResourceConditionsReady(featureStoreName, namespace)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for FeatureStore=%s to be ready: %w", Timeout, featureStoreName, err)
+		}
+		time.Sleep(featureStoreReadyPollInterval)
+	}
+}
 
+func featureStoreCustomResourceConditionsReady(featureStoreName, namespace string) error {
 	cmd := exec.Command("kubectl", "get", FeatureStoreResourceName, featureStoreName, "-n", namespace, "-o", "json")
 
 	var out bytes.Buffer
@@ -52,6 +65,10 @@ func checkIfFeatureStoreCustomResourceConditionsInReady(featureStoreName, namesp
 	var resource feastdevv1.FeatureStore
 	if err := json.Unmarshal(out.Bytes(), &resource); err != nil {
 		return fmt.Errorf("failed to parse the resource JSON. Error: %v", err)
+	}
+
+	if len(resource.Status.Conditions) == 0 {
+		return fmt.Errorf(" FeatureStore=%s has no status conditions yet", featureStoreName)
 	}
 
 	// Validate all conditions
