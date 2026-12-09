@@ -51,3 +51,24 @@ def test_help_advertises_cors_flag():
     result = CliRunner().invoke(ui, ["--help"])
     assert "--cors-allowed-origins" in result.output
     assert "FEAST_UI_CORS_ALLOWED_ORIGINS" in result.output
+
+
+def test_help_advertises_metrics_flag():
+    result = CliRunner().invoke(ui, ["--help"])
+    assert "--metrics" in result.output
+    assert "-m" in result.output
+
+
+def test_metrics_defaults_to_false(mocker):
+    store = _run(mocker, [])
+    assert store.serve_ui.call_args.kwargs["metrics"] is False
+
+
+def test_metrics_flag_forwards_true(mocker):
+    store = _run(mocker, ["--metrics"])
+    assert store.serve_ui.call_args.kwargs["metrics"] is True
+
+
+def test_metrics_short_flag_forwards_true(mocker):
+    store = _run(mocker, ["-m"])
+    assert store.serve_ui.call_args.kwargs["metrics"] is True
