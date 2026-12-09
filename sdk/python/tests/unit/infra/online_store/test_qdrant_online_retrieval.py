@@ -3,17 +3,21 @@
 # ruff: noqa: E402
 
 import base64
-from datetime import datetime
+import uuid
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 pytest.importorskip("qdrant_client")
 
+from qdrant_client import QdrantClient, models  # noqa: E402
+
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig  # noqa: E402
 from feast.filter_models import ComparisonFilter, CompoundFilter
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.qdrant_online_store.qdrant import (  # noqa: E402
+    QdrantFilterTranslator,
     QdrantOnlineStore,
     QdrantOnlineStoreConfig,
     _decode_feature_value,
@@ -22,6 +26,7 @@ from feast.infra.online_stores.qdrant_online_store.qdrant import (  # noqa: E402
 )
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList as FloatListProto
+from feast.protos.feast.types.Value_pb2 import Int64List as Int64ListProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.types import Array, Float32, Int64, String
 from feast.value_type import ValueType
@@ -222,31 +227,435 @@ def test_retrieve_online_documents_v2_dense_search_joins_features():
     assert query_kwargs["query"] == [0.1, 0.2, 0.3]
 
 
+def _field_condition(key: str, **kwargs) -> models.FieldCondition:
+    return models.FieldCondition(key=f"features.{key}", **kwargs)
+
+
+FIELD_TYPES = {
+    "category": ValueType.STRING,
+    "tags": ValueType.STRING_LIST,
+    "doc_uuid": ValueType.UUID,
+    "year": ValueType.INT64,
+    "published": ValueType.UNIX_TIMESTAMP,
+    "price": ValueType.DOUBLE,
+    "score": ValueType.FLOAT,
+    "in_stock": ValueType.BOOL,
+    "embedding": ValueType.FLOAT_LIST,
+}
+
+
 @pytest.mark.parametrize(
-    "filters",
+    ("filters", "expected"),
     [
-        ComparisonFilter(type="eq", key="text_field", value="hello"),
-        CompoundFilter(
-            type="and",
-            filters=[ComparisonFilter(type="eq", key="text_field", value="hello")],
+        (
+            ComparisonFilter(type="eq", key="category", value="news"),
+            models.Filter(
+                must=[
+                    _field_condition("category", match=models.MatchValue(value="news"))
+                ]
+            ),
         ),
+        (
+            ComparisonFilter(
+                type="eq",
+                key="doc_uuid",
+                value=uuid.UUID("12345678-1234-5678-1234-567812345678"),
+            ),
+            models.Filter(
+                must=[
+                    _field_condition(
+                        "doc_uuid",
+                        match=models.MatchValue(
+                            value="12345678-1234-5678-1234-567812345678"
+                        ),
+                    )
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="in_stock", value=True),
+            models.Filter(
+                must=[_field_condition("in_stock", match=models.MatchValue(value=True))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="price", value=9),
+            models.Filter(
+                must=[_field_condition("price", range=models.Range(gte=9.0, lte=9.0))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="score", value=0.1),
+            models.Filter(
+                must=[
+                    _field_condition(
+                        "score",
+                        range=models.Range(
+                            gte=0.10000000149011612, lte=0.10000000149011612
+                        ),
+                    )
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="year", value=2024.0),
+            models.Filter(
+                must=[
+                    _field_condition("year", range=models.Range(gte=2024.0, lte=2024.0))
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="year", value=2024.5),
+            models.Filter(
+                must=[
+                    _field_condition("year", range=models.Range(gte=2024.5, lte=2024.5))
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="ne", key="year", value=2024),
+            models.Filter(
+                must_not=[_field_condition("year", match=models.MatchValue(value=2024))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="gte", key="price", value=10),
+            models.Filter(
+                must=[_field_condition("price", range=models.Range(gte=10.0))]
+            ),
+        ),
+        (
+            ComparisonFilter(
+                type="lt", key="published", value=datetime(2024, 1, 1, tzinfo=UTC)
+            ),
+            models.Filter(
+                must=[_field_condition("published", range=models.Range(lt=1704067200))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="lt", key="published", value=datetime(2024, 1, 1)),
+            models.Filter(
+                must=[_field_condition("published", range=models.Range(lt=1704067200))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="eq", key="tags", value="sale"),
+            models.Filter(
+                must=[_field_condition("tags", match=models.MatchValue(value="sale"))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="in", key="category", value=["news", "sports"]),
+            models.Filter(
+                must=[
+                    _field_condition(
+                        "category", match=models.MatchAny(any=["news", "sports"])
+                    )
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="in", key="category", value=[]),
+            models.Filter(
+                must=[_field_condition("category", match=models.MatchAny(any=[]))]
+            ),
+        ),
+        (
+            ComparisonFilter(type="nin", key="year", value=[2023, 2024]),
+            models.Filter(
+                must_not=[
+                    _field_condition("year", match=models.MatchAny(any=[2023, 2024]))
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="in", key="price", value=[1.5, 2]),
+            models.Filter(
+                should=[
+                    _field_condition("price", range=models.Range(gte=1.5, lte=1.5)),
+                    _field_condition("price", range=models.Range(gte=2.0, lte=2.0)),
+                ]
+            ),
+        ),
+        (
+            ComparisonFilter(type="in", key="in_stock", value=[True]),
+            models.Filter(
+                should=[
+                    _field_condition("in_stock", match=models.MatchValue(value=True))
+                ]
+            ),
+        ),
+        (
+            CompoundFilter(
+                type="and",
+                filters=[
+                    ComparisonFilter(type="eq", key="category", value="news"),
+                    CompoundFilter(
+                        type="or",
+                        filters=[
+                            ComparisonFilter(type="gt", key="year", value=2020),
+                            ComparisonFilter(type="eq", key="in_stock", value=True),
+                        ],
+                    ),
+                ],
+            ),
+            models.Filter(
+                must=[
+                    _field_condition("category", match=models.MatchValue(value="news")),
+                    models.Filter(
+                        should=[
+                            _field_condition("year", range=models.Range(gt=2020)),
+                            _field_condition(
+                                "in_stock", match=models.MatchValue(value=True)
+                            ),
+                        ]
+                    ),
+                ]
+            ),
+        ),
+        (
+            CompoundFilter(
+                type="and",
+                filters=[
+                    CompoundFilter(type="or", filters=[]),
+                    ComparisonFilter(type="eq", key="year", value=2024),
+                ],
+            ),
+            models.Filter(
+                must=[_field_condition("year", match=models.MatchValue(value=2024))]
+            ),
+        ),
+        (CompoundFilter(type="or", filters=[]), None),
+        (None, None),
     ],
 )
-def test_retrieve_online_documents_v2_rejects_metadata_filters(
-    filters: ComparisonFilter | CompoundFilter,
-) -> None:
+def test_filter_translator_builds_qdrant_filter(filters, expected) -> None:
+    assert QdrantFilterTranslator(FIELD_TYPES).translate(filters) == expected
+
+
+@pytest.mark.parametrize(
+    ("filters", "message"),
+    [
+        (ComparisonFilter(type="eq", key="missing", value="x"), "not a feature"),
+        (ComparisonFilter(type="eq", key="embedding", value=1.0), "cannot be filtered"),
+        (ComparisonFilter(type="in", key="category", value="news"), "list value"),
+        (ComparisonFilter(type="gt", key="category", value="news"), "numeric"),
+        (ComparisonFilter(type="gt", key="in_stock", value=True), "numeric"),
+        (ComparisonFilter(type="eq", key="category", value=5), "does not match"),
+        (ComparisonFilter(type="eq", key="category", value=None), "does not match"),
+        (ComparisonFilter(type="eq", key="year", value="2024"), "does not match"),
+        (ComparisonFilter(type="eq", key="year", value=True), "does not match"),
+        (ComparisonFilter(type="eq", key="in_stock", value=1), "does not match"),
+        (ComparisonFilter(type="eq", key="price", value=datetime(2024, 1, 1)), "type"),
+        (ComparisonFilter(type="in", key="year", value=[1, "2"]), "does not match"),
+    ],
+)
+def test_filter_translator_rejects_invalid_filters(filters, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        QdrantFilterTranslator(FIELD_TYPES).translate(filters)
+
+
+def _document_field_types():
+    return {"text_field": ValueType.STRING, "item_id": ValueType.INT64}
+
+
+def _empty_search_client() -> MagicMock:
+    mock_client = MagicMock()
+    mock_client.query_points.return_value = MagicMock(points=[])
+    return mock_client
+
+
+def test_retrieve_online_documents_v2_dense_search_applies_filters() -> None:
     store = QdrantOnlineStore()
-    with patch.object(store, "_get_client") as get_client:
-        with pytest.raises(NotImplementedError, match="Metadata filtering.*Qdrant"):
-            store.retrieve_online_documents_v2(
-                config=_make_repo_config(),
-                table=_make_document_fv(),
-                requested_features=["text_field"],
-                embedding=[0.1, 0.2, 0.3],
-                top_k=1,
-                filters=filters,
-            )
-    get_client.assert_not_called()
+    mock_client = _empty_search_client()
+    filters = ComparisonFilter(type="eq", key="text_field", value="hello")
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.retrieve_online_documents_v2(
+            config=_make_repo_config(),
+            table=_make_document_fv(),
+            requested_features=["text_field"],
+            embedding=[0.1, 0.2, 0.3],
+            top_k=1,
+            filters=filters,
+        )
+
+    query_filter = mock_client.query_points.call_args.kwargs["query_filter"]
+    assert query_filter == models.Filter(
+        must=[
+            models.FieldCondition(
+                key="feature_name", match=models.MatchValue(value="embedding")
+            ),
+            QdrantFilterTranslator(_document_field_types()).translate(filters),
+        ]
+    )
+
+
+def test_retrieve_online_documents_v2_text_search_applies_filters() -> None:
+    store = QdrantOnlineStore()
+    mock_client = _empty_search_client()
+    filters = ComparisonFilter(type="eq", key="text_field", value="hello")
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.retrieve_online_documents_v2(
+            config=_make_repo_config(text_search_enabled=True),
+            table=_make_document_fv(),
+            requested_features=["text_field"],
+            embedding=None,
+            top_k=1,
+            query_string="hello",
+            filters=filters,
+        )
+
+    query_kwargs = mock_client.query_points.call_args.kwargs
+    assert query_kwargs["query_filter"] == QdrantFilterTranslator(
+        _document_field_types()
+    ).translate(filters)
+
+
+def test_retrieve_online_documents_v2_hybrid_search_applies_filters() -> None:
+    store = QdrantOnlineStore()
+    mock_client = _empty_search_client()
+    filters = ComparisonFilter(type="eq", key="text_field", value="hello")
+    metadata_filter = QdrantFilterTranslator(_document_field_types()).translate(filters)
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.retrieve_online_documents_v2(
+            config=_make_repo_config(text_search_enabled=True),
+            table=_make_document_fv(),
+            requested_features=["text_field"],
+            embedding=[0.1, 0.2, 0.3],
+            top_k=1,
+            query_string="hello",
+            filters=filters,
+        )
+
+    dense_prefetch, sparse_prefetch = mock_client.query_points.call_args.kwargs[
+        "prefetch"
+    ]
+    assert metadata_filter in dense_prefetch.filter.must
+    assert sparse_prefetch.filter == metadata_filter
+
+
+def test_online_write_batch_adds_filter_payload_to_vector_points() -> None:
+    config = _make_repo_config()
+    table = _make_document_fv()
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+    values = {
+        "embedding": ValueProto(float_list_val=FloatListProto(val=[0.1, 0.2, 0.3])),
+        "text_field": ValueProto(string_val="hello"),
+    }
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.online_write_batch(
+            config,
+            table,
+            [(_entity_key(7), values, datetime(2024, 1, 1), None)],
+            progress=None,
+        )
+
+    points = mock_client.upload_points.call_args.kwargs["points"]
+    payloads = {point.payload["feature_name"]: point.payload for point in points}
+    assert payloads["embedding"]["features"] == {"item_id": 7, "text_field": "hello"}
+    assert "features" not in payloads["text_field"]
+    mock_client.retrieve.assert_not_called()
+    mock_client.batch_update_points.assert_not_called()
+
+
+def _filtered_item_ids(store, config, table, category: str) -> list:
+    results = store.retrieve_online_documents_v2(
+        config=config,
+        table=table,
+        requested_features=["category"],
+        embedding=[0.1, 0.2, 0.3],
+        top_k=5,
+        filters=ComparisonFilter(type="eq", key="category", value=category),
+    )
+    return [entity.entity_values[0].int64_val for _, entity, _ in results]
+
+
+def test_filter_payload_follows_feature_updates() -> None:
+    config = _make_repo_config()
+    item = Entity(name="item_id", join_keys=["item_id"], value_type=ValueType.INT64)
+    table = FeatureView(
+        name="documents",
+        entities=[item],
+        schema=[
+            Field(
+                name="embedding",
+                dtype=Array(Float32),
+                vector_index=True,
+                vector_length=3,
+            ),
+            Field(name="category", dtype=String),
+        ],
+        source=FileSource(path="fake.parquet", timestamp_field="event_timestamp"),
+    )
+    store = QdrantOnlineStore()
+    embedding = ValueProto(float_list_val=FloatListProto(val=[0.1, 0.2, 0.3]))
+
+    def write(item_id: int, values: dict, day: int) -> None:
+        store.online_write_batch(
+            config,
+            table,
+            [(_entity_key(item_id), values, datetime(2024, 1, day), None)],
+            progress=None,
+        )
+
+    with patch.object(store, "_get_client", return_value=QdrantClient(":memory:")):
+        store.create_collection(config, table)
+        write(
+            1, {"embedding": embedding, "category": ValueProto(string_val="public")}, 1
+        )
+        write(1, {"category": ValueProto(string_val="private")}, 2)
+        write(2, {"category": ValueProto(string_val="public")}, 1)
+        write(2, {"embedding": embedding}, 2)
+
+        assert _filtered_item_ids(store, config, table, "public") == [2]
+        assert _filtered_item_ids(store, config, table, "private") == [1]
+
+
+def test_create_collection_adds_payload_indexes() -> None:
+    config = _make_repo_config(payload_indexes=["text_field"])
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.create_collection(config, _make_document_fv())
+
+    indexes = {
+        call.kwargs["field_name"]: call.kwargs["field_schema"]
+        for call in mock_client.create_payload_index.call_args_list
+    }
+    assert indexes["features.text_field"] == models.PayloadSchemaType.KEYWORD
+
+
+def test_create_collection_skips_payload_indexes_the_feature_view_lacks() -> None:
+    config = _make_repo_config(payload_indexes=["text_field", "missing"])
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.create_collection(config, _make_document_fv())
+
+    indexed = [
+        call.kwargs["field_name"]
+        for call in mock_client.create_payload_index.call_args_list
+    ]
+    assert indexed == ["entity_key", "feature_name", "features.text_field"]
+
+
+def test_create_collection_rejects_payload_index_on_unfilterable_feature() -> None:
+    config = _make_repo_config(payload_indexes=["embedding"])
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        with pytest.raises(ValueError, match="cannot be filtered"):
+            store.create_collection(config, _make_document_fv())
+    mock_client.create_collection.assert_not_called()
 
 
 def test_retrieve_online_documents_v2_requires_text_search_for_query_string():
@@ -402,7 +811,31 @@ def test_online_write_batch_uses_document_for_sparse_vectors():
     assert sparse_vector.model == "Qdrant/bm25"
 
 
-def test_fetch_features_by_entity_keys_groups_points():
+def test_online_write_batch_uploads_document_points_separately():
+    config = _make_repo_config(text_search_enabled=True)
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+    values = {
+        "embedding": ValueProto(float_list_val=FloatListProto(val=[0.1, 0.2, 0.3])),
+        "text_field": ValueProto(string_val="hello"),
+    }
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.online_write_batch(
+            config,
+            _make_document_fv(),
+            [(_entity_key(1), values, datetime(2024, 1, 1), None)],
+            progress=None,
+        )
+
+    uploads = [
+        [point.payload["feature_name"] for point in call.kwargs["points"]]
+        for call in mock_client.upload_points.call_args_list
+    ]
+    assert uploads == [["embedding"], ["text_field"]]
+
+
+def test_scroll_entity_features_groups_points():
     store = QdrantOnlineStore()
     entity_key_bin = serialize_entity_key(
         _entity_key(3), entity_key_serialization_version=3
@@ -421,12 +854,189 @@ def test_fetch_features_by_entity_keys_groups_points():
     mock_client = MagicMock()
     mock_client.scroll.return_value = ([point], None)
 
-    features = store._fetch_features_by_entity_keys(
+    rows = store._scroll_entity_features(
         mock_client,
         "documents",
         [entity_key_bin],
         ["text_field"],
     )
 
-    assert entity_key_bin in features
-    assert features[entity_key_bin]["text_field"].string_val == "chunk"
+    assert entity_key_bin in rows
+    assert rows[entity_key_bin][1]["text_field"].string_val == "chunk"
+
+
+def test_update_creates_only_missing_collections() -> None:
+    config = _make_repo_config()
+    store = QdrantOnlineStore()
+    existing = _make_document_fv()
+    missing = FeatureView(
+        name="new_documents",
+        entities=[Entity(name="item_id", join_keys=["item_id"])],
+        schema=existing.schema,
+        source=existing.batch_source,
+    )
+    mock_client = MagicMock()
+    mock_client.collection_exists.side_effect = lambda collection_name: (
+        collection_name == "documents"
+    )
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.update(config, [], [existing, missing], [], [], partial=False)
+
+    created = [
+        call.kwargs["collection_name"]
+        for call in mock_client.create_collection.call_args_list
+    ]
+    assert created == ["new_documents"]
+
+
+def test_online_read_returns_rows_in_entity_key_order() -> None:
+    config = _make_repo_config()
+    store = QdrantOnlineStore()
+    found_key = serialize_entity_key(_entity_key(1), entity_key_serialization_version=3)
+    encoded_key = base64.b64encode(found_key).decode("ascii")
+    text_proto = ValueProto(string_val="hello")
+
+    def point(feature_name: str, timestamp: str) -> MagicMock:
+        record = MagicMock()
+        record.payload = {
+            "entity_key": encoded_key,
+            "feature_name": feature_name,
+            "feature_value": base64.b64encode(text_proto.SerializeToString()).decode(
+                "ascii"
+            ),
+            "timestamp": timestamp,
+        }
+        return record
+
+    mock_client = MagicMock()
+    mock_client.scroll.return_value = (
+        [
+            point("text_field", "2024-01-01T12:00:00"),
+            point("embedding", "2024-01-02T12:00:00"),
+        ],
+        None,
+    )
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        results = store.online_read(
+            config,
+            _make_document_fv(),
+            [_entity_key(2), _entity_key(1)],
+            requested_features=["text_field", "embedding"],
+        )
+
+    assert results[0] == (None, None)
+    timestamp, features = results[1]
+    assert timestamp == datetime(2024, 1, 2, 12, 0, 0)
+    assert features is not None
+    assert features["text_field"].string_val == "hello"
+    assert set(features) == {"text_field", "embedding"}
+    scroll_kwargs = mock_client.scroll.call_args.kwargs
+    assert scroll_kwargs["collection_name"] == "documents"
+
+
+def test_online_write_batch_uses_stable_point_ids_and_latest_rows() -> None:
+    config = _make_repo_config()
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+    newer = {"text_field": ValueProto(string_val="newer")}
+    older = {"text_field": ValueProto(string_val="older")}
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.online_write_batch(
+            config,
+            _make_document_fv(),
+            [
+                (_entity_key(1), newer, datetime(2024, 1, 2), None),
+                (_entity_key(1), older, datetime(2024, 1, 1), None),
+            ],
+            progress=None,
+        )
+        first_points = mock_client.upload_points.call_args.kwargs["points"]
+        store.online_write_batch(
+            config,
+            _make_document_fv(),
+            [(_entity_key(1), older, datetime(2024, 1, 1), None)],
+            progress=None,
+        )
+        second_points = mock_client.upload_points.call_args.kwargs["points"]
+
+    assert len(first_points) == 1
+    assert _decode_feature_value(
+        first_points[0].payload["feature_value"]
+    ).string_val == ("newer")
+    assert first_points[0].id == second_points[0].id
+
+
+def test_online_write_batch_uses_only_the_vector_index_feature_as_vector() -> None:
+    config = _make_repo_config()
+    item = Entity(name="item_id", join_keys=["item_id"], value_type=ValueType.INT64)
+    table = FeatureView(
+        name="documents",
+        entities=[item],
+        schema=[
+            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+            Field(name="scores", dtype=Array(Float32)),
+            Field(name="tag_ids", dtype=Array(Int64)),
+            Field(name="item_id", dtype=Int64),
+        ],
+        source=FileSource(path="fake.parquet", timestamp_field="event_timestamp"),
+    )
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+    values = {
+        "embedding": ValueProto(float_list_val=FloatListProto(val=[0.5, 0.5])),
+        "scores": ValueProto(float_list_val=FloatListProto(val=[0.1, 0.9])),
+        "tag_ids": ValueProto(int64_list_val=Int64ListProto(val=[3, 4])),
+    }
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.online_write_batch(
+            config,
+            table,
+            [(_entity_key(1), values, datetime(2024, 1, 1), None)],
+            progress=None,
+        )
+
+    points = mock_client.upload_points.call_args.kwargs["points"]
+    vectors = {point.payload["feature_name"]: point.vector for point in points}
+    assert vectors == {"embedding": {"": [0.5, 0.5]}, "scores": {}, "tag_ids": {}}
+
+
+def test_online_write_batch_reports_progress() -> None:
+    store = QdrantOnlineStore()
+    progress = MagicMock()
+    rows = [
+        (
+            _entity_key(i),
+            {"text_field": ValueProto(string_val="x")},
+            datetime(2024, 1, 1),
+            None,
+        )
+        for i in range(3)
+    ]
+
+    with patch.object(store, "_get_client", return_value=MagicMock()):
+        store.online_write_batch(
+            _make_repo_config(), _make_document_fv(), rows, progress=progress
+        )
+
+    progress.assert_called_once_with(3)
+
+
+def test_update_adds_payload_indexes_to_existing_collections() -> None:
+    config = _make_repo_config(payload_indexes=["text_field"])
+    store = QdrantOnlineStore()
+    mock_client = MagicMock()
+    mock_client.collection_exists.return_value = True
+
+    with patch.object(store, "_get_client", return_value=mock_client):
+        store.update(config, [], [_make_document_fv()], [], [], partial=False)
+
+    mock_client.create_collection.assert_not_called()
+    mock_client.create_payload_index.assert_called_once_with(
+        collection_name="documents",
+        field_name="features.text_field",
+        field_schema=models.PayloadSchemaType.KEYWORD,
+    )
