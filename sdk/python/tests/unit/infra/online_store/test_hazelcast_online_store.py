@@ -150,3 +150,32 @@ def test_online_read_stays_aligned_with_missing_and_repeated_entities(
     assert result[1] == (None, None)
     assert result[2][1] == {"trips": ValueProto(int64_val=30)}
     assert result[3][1] == {"trips": ValueProto(int64_val=10)}
+
+
+def test_online_read_reports_the_latest_feature_timestamp(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    # "rating" was materialized first, "trips" later.
+    later = datetime(2024, 1, 2, 8, 0, tzinfo=timezone.utc)
+    _write(store, config, table, [(1, {"rating": 4}, TS)])
+    _write(store, config, table, [(1, {"trips": 10}, later)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(int64_val=4),
+    }
+    assert read_ts == later
+
+
+def test_online_read_with_no_entities_skips_the_lookup(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    fake_map = store._get_client(config.online_store).get_map("unused")
+    fake_map.get_all = MagicMock(wraps=fake_map.get_all)
+
+    assert store.online_read(config, table, [], requested_features=["trips"]) == []
+    fake_map.get_all.assert_not_called()

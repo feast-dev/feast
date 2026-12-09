@@ -229,11 +229,16 @@ class HazelcastOnlineStore(OnlineStore):
         hz_keys = list(
             dict.fromkeys(k for keys in feature_keys_per_entity for k in keys)
         )
-        # get_all only returns the keys that exist in the map.
-        data = {
-            key: value.loads()
-            for key, value in fv_map.get_all(hz_keys).result().items()
-        }
+        # get_all only returns the keys that exist in the map. Skip the round
+        # trip when there is nothing to look up.
+        data = (
+            {
+                key: value.loads()
+                for key, value in fv_map.get_all(hz_keys).result().items()
+            }
+            if hz_keys
+            else {}
+        )
 
         for feature_keys in feature_keys_per_entity:
             # A feature can be missing for an entity that has others, e.g. one
@@ -243,12 +248,15 @@ class HazelcastOnlineStore(OnlineStore):
                 entries.append((None, None))
                 continue
             entry = {}
-            event_ts = None
             for row in rows:
                 value = ValueProto()
                 value.ParseFromString(base64.b64decode(row[D_FEATURE_VALUE]))
                 entry[row[D_FEATURE_NAME]] = value
-                event_ts = datetime.fromtimestamp(row[D_EVENT_TS], tz=timezone.utc)
+            # Features can be materialized at different times; report the
+            # most recent one rather than whichever row happens to come last.
+            event_ts = datetime.fromtimestamp(
+                max(row[D_EVENT_TS] for row in rows), tz=timezone.utc
+            )
             entries.append((event_ts, entry))
         return entries
 
