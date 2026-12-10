@@ -140,7 +140,6 @@ class LocalJoinNode(LocalNode):
     def initialize_incremental(
         self, context: ExecutionContext, primary_keys: tuple[str, ...]
     ) -> None:
-        self.validate_incremental(context)
         output = context.node_outputs[self.name]
         output.assert_format(DAGFormat.ARROW)
         input_names = (self.inputs[0].name, self.inputs[1].name)
