@@ -2865,6 +2865,11 @@ spec:
                             description: DualStack binds the server to the IPv6 wildcard
                               address instead of 0.0.0.
                             type: boolean
+                          enableSqlEntityDf:
+                            description: |-
+                              EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                              server's get_historical_features API.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -10329,6 +10334,11 @@ spec:
                                 description: DualStack binds the server to the IPv6
                                   wildcard address instead of 0.0.0.
                                 type: boolean
+                              enableSqlEntityDf:
+                                description: |-
+                                  EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                                  server's get_historical_features API.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -16066,6 +16076,11 @@ spec:
                       server:
                         description: Creates a remote offline server container
                         properties:
+                          enableSqlEntityDf:
+                            description: |-
+                              EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                              server's get_historical_features API.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -20743,6 +20758,11 @@ spec:
                           server:
                             description: Creates a remote offline server container
                             properties:
+                              enableSqlEntityDf:
+                                description: |-
+                                  EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                                  server's get_historical_features API.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -25057,14 +25077,14 @@ spec:
         - /manager
         env:
         - name: RELATED_IMAGE_FEATURE_SERVER
-          value: quay.io/feastdev/feature-server:0.68.0
+          value: quay.io/feastdev/feature-server:0.69.0
         - name: RELATED_IMAGE_CRON_JOB
           value: registry.k8s.io/kubectl:v1.35.9
         - name: GOMEMLIMIT
           value: 230MiB
         - name: OIDC_ISSUER_URL
           value: ""
-        image: quay.io/feastdev/feast-operator:0.68.0
+        image: quay.io/feastdev/feast-operator:0.69.0
         livenessProbe:
           httpGet:
             path: /healthz

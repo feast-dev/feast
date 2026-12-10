@@ -15,13 +15,14 @@ from feast.errors import ConflictingFeatureViewNames
 from feast.feature_view import FeatureView
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.registry.registry import Registry
+from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.repo_config import RegistryConfig
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.pandas_transformation import PandasTransformation
-from feast.types import Float32, Float64
+from feast.types import Float32, Float64, String
 from feast.utils import _utc_now, make_tzaware
 from feast.value_type import ValueType
 
@@ -243,6 +244,117 @@ def test_cross_project_name_does_not_conflict_batch_vs_stream(file_registry):
     file_registry.apply_feature_view(stream_view, "project_b")
 
 
+@pytest.mark.parametrize("with_udf", [False, True])
+def test_reapply_unchanged_stream_feature_view_is_metadata_only(
+    file_registry, with_udf
+):
+    """Re-applying an unchanged StreamFeatureView must not create a new version,
+    and a metadata-only update must still store the tiling configuration."""
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    _, push_source = _make_sources()
+
+    def udf(df):
+        return df
+
+    def versions():
+        return [
+            v["version"]
+            for v in file_registry.list_feature_view_versions(
+                "driver_sfv", "test_project"
+            )
+        ]
+
+    def make_view(**kwargs):
+        udf_kwargs = {"udf": udf, "udf_string": "udf source"} if with_udf else {}
+        return StreamFeatureView(
+            name="driver_sfv",
+            source=push_source,
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            timestamp_field="event_timestamp",
+            **udf_kwargs,
+            **kwargs,
+        )
+
+    view = make_view()
+    file_registry.apply_feature_view(view, "test_project")
+    assert not view._schema_or_udf_changed(
+        StreamFeatureView.from_proto(view.to_proto())
+    )
+
+    file_registry.apply_feature_view(make_view(), "test_project")
+    file_registry.apply_feature_view(make_view(), "test_project")
+    assert versions() == ["v0"]
+
+    file_registry.apply_feature_view(
+        make_view(enable_tiling=True, tiling_hop_size=timedelta(minutes=1)),
+        "test_project",
+    )
+    assert versions() == ["v0"]
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert stored.enable_tiling
+    assert stored.tiling_hop_size == timedelta(minutes=1)
+
+    file_registry.apply_feature_view(make_view(), "test_project")
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert not stored.enable_tiling
+    assert stored.tiling_hop_size is None
+
+
+@pytest.mark.parametrize("change", ["constant", "default", "closure"])
+def test_reapply_stream_feature_view_stores_udf_change_without_source(
+    file_registry, change
+):
+    """With no udf_string, a UDF change that bytecode alone misses is stored as a
+    new version, while re-applying the same UDF stays metadata-only."""
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    _, push_source = _make_sources()
+
+    def with_default(offset):
+        def udf(df, offset=offset):
+            return df + offset
+
+        return udf
+
+    def with_closure(offset):
+        return lambda df: df + offset
+
+    old_udf, new_udf = {
+        "constant": (lambda df: df + 1, lambda df: df + 2),
+        "default": (with_default(1), with_default(2)),
+        "closure": (with_closure(1), with_closure(2)),
+    }[change]
+
+    def versions():
+        return [
+            v["version"]
+            for v in file_registry.list_feature_view_versions(
+                "driver_sfv", "test_project"
+            )
+        ]
+
+    def make_view(udf):
+        return StreamFeatureView(
+            name="driver_sfv",
+            source=push_source,
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            timestamp_field="event_timestamp",
+            udf=udf,
+        )
+
+    file_registry.apply_feature_view(make_view(old_udf), "test_project")
+    file_registry.apply_feature_view(make_view(old_udf), "test_project")
+    assert versions() == ["v0"]
+
+    file_registry.apply_feature_view(make_view(new_udf), "test_project")
+    assert versions() == ["v0", "v1"]
+    stored = file_registry.get_stream_feature_view("driver_sfv", "test_project")
+    assert stored.udf(10) == 12
+
+
 def test_cached_read_does_not_wait_for_in_progress_refresh(
     file_registry: Registry,
 ) -> None:
@@ -340,6 +452,28 @@ def test_cached_read_waits_for_reload_of_modified_local_file(
     assert [p.name for p in results["concurrent"]] == ["written_project"]
 
 
+def test_reapply_label_view_stores_changed_entities(file_registry):
+    """Re-applying a LabelView keyed by a different entity must store the new keys."""
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    customer = Entity(name="customer", join_keys=["customer_id"])
+    file_registry.apply_entity(driver, "test_project")
+    file_registry.apply_entity(customer, "test_project")
+
+    def make_view(entity):
+        return LabelView(
+            name="fraud_labels",
+            entities=[entity],
+            schema=[Field(name="is_fraud", dtype=String)],
+        )
+
+    file_registry.apply_feature_view(make_view(driver), "test_project")
+    file_registry.apply_feature_view(make_view(customer), "test_project")
+
+    stored = file_registry.get_label_view("fraud_labels", "test_project")
+    assert stored.entities == ["customer"]
+    assert stored.join_keys == ["customer_id"]
+
+
 def test_reapply_feature_views_stores_changed_org(file_registry):
     """Re-applying a feature view with only a new org must store the new org."""
     entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
@@ -388,3 +522,52 @@ def test_reapply_feature_views_stores_changed_org(file_registry):
     assert feature_view.org == "search"
     assert stream_view.org == "search"
     assert on_demand_view.org == "search"
+
+
+@pytest.mark.parametrize(
+    "first_track_metrics, second_track_metrics",
+    [(True, True), (False, True), (True, False)],
+)
+def test_reapply_on_demand_feature_view_keeps_track_metrics(
+    file_registry, first_track_metrics, second_track_metrics
+):
+    """Re-applying an OnDemandFeatureView must store its track_metrics setting.
+
+    track_metrics is kept in the proto as an internal tag, so the metadata-only
+    update path, which replaces the stored tags, must not drop it.
+    """
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    file_source, _ = _make_sources()
+    feature_view = FeatureView(
+        name="driver_stats",
+        entities=[entity],
+        ttl=timedelta(days=1),
+        schema=[Field(name="conv_rate", dtype=Float32)],
+        source=file_source,
+    )
+    file_registry.apply_feature_view(feature_view, "test_project")
+
+    def udf(features_df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"conv_rate_plus_one": features_df["conv_rate"] + 1})
+
+    def make_view(track_metrics):
+        return OnDemandFeatureView(
+            name="driver_odfv",
+            sources=[feature_view],
+            schema=[Field(name="conv_rate_plus_one", dtype=Float64)],
+            feature_transformation=PandasTransformation(udf, "udf source"),
+            tags={"team": "ads"},
+            track_metrics=track_metrics,
+        )
+
+    file_registry.apply_feature_view(make_view(first_track_metrics), "test_project")
+    file_registry.apply_feature_view(make_view(second_track_metrics), "test_project")
+
+    on_demand_view = file_registry.get_on_demand_feature_view(
+        "driver_odfv", "test_project"
+    )
+    assert on_demand_view.track_metrics is second_track_metrics
+    assert on_demand_view.tags == {"team": "ads"}
+    # The re-apply is metadata-only, so no new version is recorded.
+    assert on_demand_view.current_version_number is None

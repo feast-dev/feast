@@ -16,11 +16,13 @@ import contextlib
 import itertools
 import json
 import logging
+import time
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import (
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -72,6 +74,14 @@ logger = logging.getLogger(__name__)
 # peak memory grow with the number of views. Past the limit the generic path is used
 # instead, which reads and releases a single view at a time.
 MAX_BATCHED_RESULT_ROWS = 2048
+
+# BatchGetItem can answer only part of a request. It lists the keys it did not read
+# in UnprocessedKeys, for example when the table is throttled or when the response
+# would pass 16 MB, and the request still succeeds. Those keys are sent again after a
+# pause that doubles each time, up to this many requests in total.
+MAX_BATCH_GET_ATTEMPTS = 10
+BATCH_GET_RETRY_BASE_DELAY_SECONDS = 0.05
+BATCH_GET_RETRY_MAX_DELAY_SECONDS = 2.0
 
 
 class _BatchedRead(NamedTuple):
@@ -623,7 +633,9 @@ class DynamoDBOnlineStore(OnlineStore):
             batch_entity_ids = self._to_resource_batch_get_payload(
                 online_config, table_name, batches[0], requested_features
             )
-            response = dynamodb_resource.batch_get_item(RequestItems=batch_entity_ids)
+            response = _batch_get_item_all(
+                dynamodb_resource.batch_get_item, batch_entity_ids
+            )
             return self._process_batch_get_response(table_name, response, batches[0])
 
         # Execute batch requests in parallel for multiple batches
@@ -639,7 +651,7 @@ class DynamoDBOnlineStore(OnlineStore):
             batch_entity_ids = self._to_client_batch_get_payload(
                 online_config, table_name, batch, requested_features
             )
-            return dynamodb_client.batch_get_item(RequestItems=batch_entity_ids)
+            return _batch_get_item_all(dynamodb_client.batch_get_item, batch_entity_ids)
 
         # Use ThreadPoolExecutor for parallel I/O
         max_workers = min(len(batches), online_config.max_read_workers)
@@ -733,9 +745,7 @@ class DynamoDBOnlineStore(OnlineStore):
         )
         response_batches = await asyncio.gather(
             *[
-                client.batch_get_item(
-                    RequestItems=entity_id_batch,
-                )
+                _batch_get_item_all_async(client.batch_get_item, entity_id_batch)
                 for entity_id_batch in entity_id_batches
             ]
         )
@@ -796,7 +806,9 @@ class DynamoDBOnlineStore(OnlineStore):
         )
 
         def fetch_batch(batch_request_items: Dict[str, Any]) -> Dict[str, Any]:
-            return dynamodb_client.batch_get_item(RequestItems=batch_request_items)
+            return _batch_get_item_all(
+                dynamodb_client.batch_get_item, batch_request_items
+            )
 
         if len(request_items) <= 1:
             responses = [fetch_batch(items) for items in request_items]
@@ -860,7 +872,7 @@ class DynamoDBOnlineStore(OnlineStore):
         )
         responses = await asyncio.gather(
             *[
-                client.batch_get_item(RequestItems=batch_request_items)
+                _batch_get_item_all_async(client.batch_get_item, batch_request_items)
                 for batch_request_items in request_items
             ]
         )
@@ -1532,6 +1544,71 @@ class DynamoDBOnlineStore(OnlineStore):
 
 
 # Global async client functions removed - now using instance methods
+
+
+def _batch_get_retry_delay(attempt: int) -> float:
+    """Seconds to wait before sending unprocessed keys again on the given attempt."""
+    return min(
+        BATCH_GET_RETRY_BASE_DELAY_SECONDS * 2 ** (attempt - 1),
+        BATCH_GET_RETRY_MAX_DELAY_SECONDS,
+    )
+
+
+def _add_batch_get_items(
+    items: Dict[str, List[Any]], response: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Add the items of one BatchGetItem response to ``items`` and return its UnprocessedKeys."""
+    for table_name, table_items in response.get("Responses", {}).items():
+        items[table_name].extend(table_items)
+    return response.get("UnprocessedKeys") or {}
+
+
+def _unprocessed_keys_error(pending: Dict[str, Any]) -> RuntimeError:
+    count = sum(len(request.get("Keys", [])) for request in pending.values())
+    return RuntimeError(
+        f"DynamoDB BatchGetItem still left {count} key(s) unprocessed after "
+        f"{MAX_BATCH_GET_ATTEMPTS} attempts, in table(s) {sorted(pending)}. "
+        "The table may be throttled."
+    )
+
+
+def _batch_get_item_all(
+    batch_get_item: Callable[..., Dict[str, Any]], request_items: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Call BatchGetItem until every requested key has been read.
+
+    Keys returned in UnprocessedKeys are requested again, and the items of every
+    call are merged into one response, so a key missing from ``Responses`` really
+    is missing from the table. Raises if keys are still unprocessed after
+    :data:`MAX_BATCH_GET_ATTEMPTS` requests.
+    """
+    items: Dict[str, List[Any]] = defaultdict(list)
+    pending = request_items
+    for attempt in range(MAX_BATCH_GET_ATTEMPTS):
+        if attempt:
+            time.sleep(_batch_get_retry_delay(attempt))
+        pending = _add_batch_get_items(items, batch_get_item(RequestItems=pending))
+        if not pending:
+            return {"Responses": dict(items)}
+    raise _unprocessed_keys_error(pending)
+
+
+async def _batch_get_item_all_async(
+    batch_get_item: Callable[..., Awaitable[Dict[str, Any]]],
+    request_items: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Async version of :func:`_batch_get_item_all`."""
+    items: Dict[str, List[Any]] = defaultdict(list)
+    pending = request_items
+    for attempt in range(MAX_BATCH_GET_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(_batch_get_retry_delay(attempt))
+        pending = _add_batch_get_items(
+            items, await batch_get_item(RequestItems=pending)
+        )
+        if not pending:
+            return {"Responses": dict(items)}
+    raise _unprocessed_keys_error(pending)
 
 
 def _initialize_dynamodb_client(

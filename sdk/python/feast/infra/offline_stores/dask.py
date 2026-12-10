@@ -28,7 +28,7 @@ import pyarrow.parquet as pq
 import pytz
 from pandas.api.types import is_integer_dtype, is_unsigned_integer_dtype
 
-from feast.data_format import DeltaFormat, ParquetFormat
+from feast.data_format import DeltaFormat
 from feast.data_source import DataSource
 from feast.errors import (
     FeastJoinKeysDuringMaterialization,
@@ -36,6 +36,10 @@ from feast.errors import (
 )
 from feast.feature_logging import LoggingConfig, LoggingSource
 from feast.feature_view import DUMMY_ENTITY_ID, DUMMY_ENTITY_VAL, FeatureView
+from feast.infra.offline_stores.delta_utils import (
+    get_delta_storage_options,
+    is_delta_file_source,
+)
 from feast.infra.offline_stores.file_source import (
     FileLoggingDestination,
     FileSource,
@@ -1144,38 +1148,15 @@ def _get_entity_df_event_timestamp_range(
 
 
 def _is_delta_source(data_source: FileSource) -> bool:
-    file_format = data_source.file_format
-    if isinstance(file_format, DeltaFormat):
-        return True
-    if file_format is None or isinstance(file_format, ParquetFormat):
-        return False
-    raise NotImplementedError(
-        f"The Dask offline store cannot read file source '{data_source.name}' "
-        f"with file format {type(file_format).__name__}; only Parquet and Delta "
-        "are supported."
-    )
+    return is_delta_file_source(data_source, "Dask offline store")
 
 
 def _read_delta_table(data_source: FileSource, path: str) -> "DeltaTable":
     from deltalake import DeltaTable
 
-    credentials = data_source.resolve_credentials() or {}
-    storage_options = {
-        key: credentials[key]
-        for key in (
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-            "AWS_DEFAULT_REGION",
-        )
-        if credentials.get(key)
-    }
-    endpoint = data_source.file_options.s3_endpoint_override
-    if endpoint:
-        storage_options["AWS_ENDPOINT_URL"] = str(endpoint)
-        if str(endpoint).startswith("http://"):
-            storage_options["AWS_ALLOW_HTTP"] = "true"
-    return DeltaTable(path, storage_options=storage_options or None)
+    return DeltaTable(
+        path, storage_options=get_delta_storage_options(data_source) or None
+    )
 
 
 def _delta_pandas_dtype(

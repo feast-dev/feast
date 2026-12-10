@@ -99,13 +99,13 @@ func TestGetInitContainerImage(t *testing.T) {
 			Services: &feastdevv1.FeatureStoreServices{
 				InitImage: ptr.To(customInit),
 				OfflineStore: &feastdevv1.OfflineStore{
-					Server: &feastdevv1.ServerConfigs{
+					Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 						ContainerConfigs: feastdevv1.ContainerConfigs{
 							DefaultCtrConfigs: feastdevv1.DefaultCtrConfigs{
 								Image: ptr.To("quay.io/org/offline:v1"),
 							},
 						},
-					},
+					}},
 				},
 				OnlineStore: &feastdevv1.OnlineStore{
 					Server: &feastdevv1.ServerConfigs{

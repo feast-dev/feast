@@ -52,6 +52,7 @@ BATCH_ENGINE_CLASS_FOR_TYPE = {
     "ray.engine": "feast.infra.compute_engines.ray.compute.RayComputeEngine",
     "flink.engine": "feast.infra.compute_engines.flink.compute.FlinkComputeEngine",
     "spark_application": "feast.infra.compute_engines.spark_application.compute.SparkApplicationComputeEngine",
+    "flink_application": "feast.infra.compute_engines.flink_application.compute.FlinkApplicationComputeEngine",
     "trino.engine": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
     "trino": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
 }
@@ -502,6 +503,18 @@ class EmbeddingModelConfig(FeastConfigBaseModel):
     """
 
 
+class OfflineServerConfig(FeastBaseModel):
+    """Configuration for the offline feature server (``feast serve_offline``)."""
+
+    enable_sql_entity_df: StrictBool = False
+    """ bool: Controls whether the offline feature server accepts a SQL-string entity_df
+    from clients in get_historical_features. Such a string is executed by the offline store
+    under its own warehouse credentials and is not constrained to the requested feature
+    views' sources, so it is disabled by default. When enabled, its use additionally
+    requires an admin-level (project UPDATE) permission. Direct (non-server) offline store
+    usage is unaffected. """
+
+
 class RepoConfig(FeastBaseModel):
     """Repo config. Typically loaded from `feature_store.yaml`"""
 
@@ -565,6 +578,9 @@ class RepoConfig(FeastBaseModel):
 
     coerce_tz_aware: Optional[bool] = True
     """ If True, coerces entity_df timestamp columns to be timezone aware (to UTC by default). """
+
+    offline_server: OfflineServerConfig = Field(default_factory=OfflineServerConfig)
+    """ OfflineServerConfig: Offline feature server configuration. """
 
     materialization_config: MaterializationConfig = Field(
         MaterializationConfig(), alias="materialization"
@@ -999,6 +1015,12 @@ def load_repo_config(repo_path: Path, fs_yaml_file: Path) -> RepoConfig:
 
     with open(config_path) as f:
         raw_config = yaml.safe_load(os.path.expandvars(f.read()))
+        if not isinstance(raw_config, dict) or any(
+            not isinstance(key, str) for key in raw_config
+        ):
+            raise FeastConfigError(
+                "Expected a YAML mapping with string keys.", config_path
+            )
         try:
             c = RepoConfig(**raw_config)
             c.repo_path = repo_path

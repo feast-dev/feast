@@ -689,6 +689,25 @@ class Registry(BaseRegistry):
             updated_fv, "singleton"
         ):
             existing_proto.spec.singleton = getattr(updated_fv, "singleton")
+        # track_metrics is stored as an internal tag, which the tags update
+        # above has cleared.
+        if isinstance(updated_fv, OnDemandFeatureView) and updated_fv.track_metrics:
+            existing_proto.spec.tags[OnDemandFeatureView._TRACK_METRICS_TAG] = "true"
+
+        # StreamFeatureView tiling configuration
+        if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
+            updated_fv, "enable_tiling"
+        ):
+            existing_proto.spec.enable_tiling = updated_fv.enable_tiling
+        if hasattr(existing_proto.spec, "tiling_hop_size") and hasattr(
+            updated_fv, "tiling_hop_size"
+        ):
+            if updated_fv.tiling_hop_size is None:
+                existing_proto.spec.ClearField("tiling_hop_size")
+            else:
+                existing_proto.spec.tiling_hop_size.FromTimedelta(
+                    updated_fv.tiling_hop_size
+                )
 
         # LabelView-specific configuration
         if hasattr(existing_proto.spec, "labeler_field") and hasattr(

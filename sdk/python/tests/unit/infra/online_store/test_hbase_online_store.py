@@ -1,0 +1,140 @@
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+pytest.importorskip("happybase", reason="happybase not installed")
+
+from feast.infra.online_stores.hbase_online_store.hbase import (  # noqa: E402
+    HbaseOnlineStore,
+    HbaseOnlineStoreConfig,
+)
+from feast.protos.feast.types.EntityKey_pb2 import (  # noqa: E402
+    EntityKey as EntityKeyProto,
+)
+from feast.protos.feast.types.Value_pb2 import Value as ValueProto  # noqa: E402
+from feast.repo_config import RepoConfig  # noqa: E402
+
+
+class _FakeBatch:
+    def __init__(self, table: Dict[bytes, Dict[bytes, bytes]]):
+        self._table = table
+
+    def put(self, row_key: bytes, data: Dict[str, bytes]) -> None:
+        row = self._table.setdefault(row_key, {})
+        for column, value in data.items():
+            row[column.encode("utf-8")] = value
+
+    def send(self) -> None:
+        pass
+
+
+class _FakeHBaseConnector:
+    """Mimics HBaseConnector on top of an in-memory dict.
+
+    Like the HBase Thrift server, ``rows`` only returns the rows that exist,
+    so a lookup for a missing key produces no entry at all.
+    """
+
+    tables: Dict[str, Dict[bytes, Dict[bytes, bytes]]] = {}
+
+    def __init__(self, pool=None):
+        pass
+
+    def batch(self, table_name: str) -> _FakeBatch:
+        return _FakeBatch(self.tables.setdefault(table_name, {}))
+
+    def rows(
+        self, table_name: str, row_keys: List[bytes]
+    ) -> List[Tuple[bytes, Dict[bytes, bytes]]]:
+        table = self.tables.get(table_name, {})
+        return [(key, dict(table[key])) for key in row_keys if key in table]
+
+
+@pytest.fixture
+def config() -> RepoConfig:
+    return RepoConfig(
+        registry="dummy_registry.db",
+        project="test_project",
+        provider="local",
+        entity_key_serialization_version=3,
+        online_store=HbaseOnlineStoreConfig(host="localhost", port="9090"),
+    )
+
+
+@pytest.fixture
+def table() -> MagicMock:
+    table = MagicMock()
+    table.name = "driver_stats"
+    return table
+
+
+@pytest.fixture
+def store():
+    _FakeHBaseConnector.tables = {}
+    store = HbaseOnlineStore()
+    with (
+        patch.object(store, "_get_conn", return_value=MagicMock()),
+        patch(
+            "feast.infra.online_stores.hbase_online_store.hbase.HBaseConnector",
+            _FakeHBaseConnector,
+        ),
+    ):
+        yield store
+
+
+def _entity_key(driver_id: int) -> EntityKeyProto:
+    return EntityKeyProto(
+        join_keys=["driver_id"], entity_values=[ValueProto(int64_val=driver_id)]
+    )
+
+
+def _write(
+    store: HbaseOnlineStore,
+    config: RepoConfig,
+    table: MagicMock,
+    rows: List[Tuple[int, int, datetime]],
+) -> None:
+    data: List[
+        Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+    ] = [
+        (_entity_key(driver_id), {"trips": ValueProto(int64_val=trips)}, ts, None)
+        for driver_id, trips, ts in rows
+    ]
+    store.online_write_batch(config, table, data, None)
+
+
+def test_online_read_keeps_results_aligned_with_missing_entities(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    ts = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    _write(store, config, table, [(1, 10, ts), (3, 30, ts)])
+
+    result = store.online_read(
+        config,
+        table,
+        [_entity_key(1), _entity_key(2), _entity_key(3)],
+        requested_features=["trips"],
+    )
+
+    # One result per requested entity key, in request order, with
+    # (None, None) for the key that has no row.
+    assert len(result) == 3
+    assert result[0][1] == {"trips": ValueProto(int64_val=10)}
+    assert result[1] == (None, None)
+    assert result[2][1] == {"trips": ValueProto(int64_val=30)}
+
+
+def test_online_read_returns_event_timestamp(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    ts = datetime(2024, 1, 1, 12, 30, tzinfo=timezone.utc)
+    _write(store, config, table, [(1, 10, ts)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+
+    assert values == {"trips": ValueProto(int64_val=10)}
+    assert read_ts == ts

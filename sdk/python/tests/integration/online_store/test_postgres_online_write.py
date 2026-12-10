@@ -6,6 +6,7 @@ Run with: pytest --integration sdk/python/tests/integration/online_store/test_po
 import shutil
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pytest
 
 from feast import Entity, FeatureView
@@ -100,6 +101,23 @@ class TestPostgresOnlineWrite:
     def _write(self, *rows):
         self.store.online_write_batch(self.config, self.fv, list(rows), None)
 
+    def _drop_store_connections(self):
+        # Like a server restart or failover: the server ends the store's
+        # sessions, and the store only finds out on its next query.
+        online_store = self.config.online_store
+        with psycopg.connect(
+            host=online_store.host,
+            port=online_store.port,
+            user=online_store.user,
+            password=online_store.password,
+            dbname=online_store.database,
+            autocommit=True,
+        ) as admin:
+            admin.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+
     def _read(self):
         event_ts, values = self.store.online_read(
             self.config, self.fv, [_entity_key()], ["trips_today"]
@@ -141,3 +159,30 @@ class TestPostgresOnlineWrite:
         self._write(_row(NOW - timedelta(hours=5), 2))
 
         assert self._read() == (NOW - timedelta(hours=5), 2)
+
+    def test_reconnects_after_the_server_drops_the_connection(self):
+        self._write(_row(NOW, 2))
+        self._drop_store_connections()
+
+        # The query that runs into the dropped connection still fails...
+        with pytest.raises(psycopg.OperationalError):
+            self._read()
+        # ...but the store opens a new connection for the next one.
+        assert self._read() == (NOW, 2)
+
+    async def test_async_reconnects_after_the_server_drops_the_connection(self):
+        self._write(_row(NOW, 2))
+
+        async def read():
+            result = await self.store.online_read_async(
+                self.config, self.fv, [_entity_key()], ["trips_today"]
+            )
+            event_ts, values = result[0]
+            return event_ts, values["trips_today"].int64_val
+
+        assert await read() == (NOW, 2)
+        self._drop_store_connections()
+
+        with pytest.raises(psycopg.OperationalError):
+            await read()
+        assert await read() == (NOW, 2)
