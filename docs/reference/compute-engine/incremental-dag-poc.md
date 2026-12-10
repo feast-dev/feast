@@ -124,6 +124,14 @@ and sink writes.
 
 ## Architecture gaps
 
+The reusable join conformance cases live in
+`sdk/python/tests/unit/infra/compute_engines/conformance/join_contract.py`.
+An engine can run them by subclassing `JoinConformance` and providing a
+`join_adapter` fixture that builds a two-stage join from the supplied seed and
+exposes `apply(ChangeSet)` and `rows()`. The suite compares output and emitted
+deltas with a separate batch oracle; its replay starts from a fresh seed and
+does not test durable checkpoint recovery.
+
 Production support requires decisions and implementation for:
 
 1. durable row identity distinct from entity join keys;
