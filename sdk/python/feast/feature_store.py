@@ -66,6 +66,8 @@ from feast.errors import (
     DataFrameSerializationError,
     DataSourceRepeatNamesException,
     FeatureViewNotFoundException,
+    ProjectNotFoundException,
+    ProjectObjectNotFoundException,
     PushSourceNotFoundException,
     RequestDataNotFoundInEntityDfException,
 )
@@ -2010,8 +2012,10 @@ class FeatureStore:
         # it. SQL registries also drop the record in delete_project.
         self.registry.update_infra(remaining_infra, self.project, commit=True)
 
-        for project in self.list_projects():
-            self.registry.delete_project(project.name)
+        try:
+            self.registry.delete_project(self.project)
+        except (ProjectNotFoundException, ProjectObjectNotFoundException):
+            pass
 
         self._teardown_openlineage()
 
