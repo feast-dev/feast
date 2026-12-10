@@ -280,6 +280,54 @@ def test_mixed_micro_batch_matches_batch():
     assert_single_join_matches_batch(plan, execution_context)
 
 
+def test_change_stream_replay_and_failed_batch_match_batch_at_each_step():
+    events = [
+        ChangeSet(
+            "left",
+            (
+                ChangeRecord.insert(
+                    {"left_id": 3, "entity_id": 20, "left_value": "new"}
+                ),
+            ),
+        ),
+        ChangeSet(
+            "right",
+            (
+                ChangeRecord.update(
+                    {"right_id": 200, "entity_id": 20, "right_value": "y"},
+                    {"right_id": 200, "entity_id": 20, "right_value": "changed"},
+                ),
+            ),
+        ),
+        ChangeSet(
+            "left",
+            (ChangeRecord.delete({"left_id": 1, "entity_id": 10, "left_value": "a"}),),
+        ),
+    ]
+    for _ in range(2):
+        plan, execution_context = single_join_plan()
+        for event in events:
+            plan.execute_incremental(execution_context, {event.source: event})
+            assert_single_join_matches_batch(plan, execution_context)
+        before = plan.incremental_result(execution_context).clone()
+        with pytest.raises(ValueError, match="unknown primary key"):
+            plan.execute_incremental(
+                execution_context,
+                {
+                    "left": ChangeSet(
+                        "left",
+                        (
+                            ChangeRecord.delete(
+                                {"left_id": 999, "entity_id": 10, "left_value": "x"}
+                            ),
+                        ),
+                    )
+                },
+            )
+        assert plan.incremental_result(execution_context) == before
+        assert_single_join_matches_batch(plan, execution_context)
+
+
 def chained_plan():
     customers = TableNode(
         "customers",
@@ -369,6 +417,44 @@ def test_chained_join_propagates_changes_from_every_source(source, record):
 def test_rejects_unsupported_join_mode():
     with pytest.raises(ValueError, match="only supports inner joins"):
         single_join_plan(how="left")
+
+
+def test_unsupported_join_is_rejected_before_source_execution():
+    source = TableNode("source", [{"id": 1}])
+    other = TableNode("other", [{"id": 1}])
+    join = LocalJoinNode(
+        "join",
+        ColumnInfo(["id"], [], "ts", None),
+        PandasBackend(),
+        inputs=[source, other],
+        how="left",
+    )
+    execution_context = context()
+    with pytest.raises(ValueError, match="only supports inner joins"):
+        ExecutionPlan([source, other, join]).initialize_incremental(
+            execution_context, {"source": ("id",), "other": ("id",), "join": ("id",)}
+        )
+    assert execution_context.node_outputs == {}
+
+
+def test_null_join_key_change_is_rejected_atomically():
+    plan, execution_context = single_join_plan()
+    before = execution_context.node_states["left"].clone()
+    with pytest.raises(ValueError, match="Null.*key"):
+        plan.execute_incremental(
+            execution_context,
+            {
+                "left": ChangeSet(
+                    "left",
+                    (
+                        ChangeRecord.insert(
+                            {"left_id": 3, "entity_id": None, "left_value": "x"}
+                        ),
+                    ),
+                )
+            },
+        )
+    assert execution_context.node_states["left"] == before
 
 
 def test_rejects_missing_join_key_without_mutating_state():

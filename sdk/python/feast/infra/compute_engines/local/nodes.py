@@ -123,9 +123,8 @@ class LocalJoinNode(LocalNode):
         result = self.backend.to_arrow(joined_df)
         return ArrowTableValue(result)
 
-    def initialize_incremental(
-        self, context: ExecutionContext, primary_keys: tuple[str, ...]
-    ) -> None:
+    def validate_incremental(self, context: ExecutionContext) -> None:
+        super().validate_incremental(context)
         if len(self.inputs) != 2:
             raise ValueError(
                 f"Incremental join '{self.name}' requires exactly two inputs"
@@ -138,6 +137,10 @@ class LocalJoinNode(LocalNode):
             raise ValueError(
                 f"Incremental join '{self.name}' does not support an entity dataframe"
             )
+
+    def initialize_incremental(
+        self, context: ExecutionContext, primary_keys: tuple[str, ...]
+    ) -> None:
         output = context.node_outputs[self.name]
         output.assert_format(DAGFormat.ARROW)
         input_names = (self.inputs[0].name, self.inputs[1].name)
