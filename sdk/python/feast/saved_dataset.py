@@ -12,6 +12,9 @@ from feast.dqm.profilers.profiler import Profile, Profiler
 from feast.importer import import_class
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
 from feast.protos.feast.core.SavedDataset_pb2 import SavedDataset as SavedDatasetProto
+from feast.protos.feast.core.SavedDataset_pb2 import (
+    SavedDatasetColumn as SavedDatasetColumnProto,
+)
 from feast.protos.feast.core.SavedDataset_pb2 import SavedDatasetMeta, SavedDatasetSpec
 from feast.protos.feast.core.SavedDataset_pb2 import (
     SavedDatasetStorage as SavedDatasetStorageProto,
@@ -165,6 +168,89 @@ class SavedDatasetStorage(metaclass=_StorageRegistry):
             )
 
 
+# Tag keys historically used by writers before first-class proto fields
+# existed. from_proto lifts these when the proto field is empty so older
+# rows remain readable without a data rewrite.
+_TAG_ASSET_TYPE = "asset_type"
+_TAG_FORMAT = "format"
+_TAG_UUID = "uuid"
+_TAG_LABELS = "_labels"
+
+
+def _labels_from_tags(tags: Dict[str, str]) -> List[str]:
+    """Lift labels from legacy tags[\"_labels\"] JSON list, if present."""
+    raw = tags.get(_TAG_LABELS)
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, str) and item]
+
+
+class SavedDatasetColumn:
+    """Schema column definition for a SavedDataset.
+
+    Mirrors OpenAPI ``SchemaField`` (name, type, description, nullable).
+    """
+
+    name: str
+    type: str
+    description: str
+    nullable: bool
+
+    def __init__(
+        self,
+        name: str,
+        type: str,
+        description: str = "",
+        nullable: bool = True,
+    ):
+        self.name = name
+        self.type = type
+        self.description = description
+        self.nullable = nullable
+
+    def __eq__(self, other):
+        if not isinstance(other, SavedDatasetColumn):
+            return False
+        return (
+            self.name == other.name
+            and self.type == other.type
+            and self.description == other.description
+            and self.nullable == other.nullable
+        )
+
+    def __hash__(self):
+        return hash((self.name, self.type, self.description, self.nullable))
+
+    @staticmethod
+    def from_proto(column_proto: SavedDatasetColumnProto) -> "SavedDatasetColumn":
+        # Proto3 scalar bool defaults to false when unset; OpenAPI SchemaField
+        # defaults nullable to true. optional + HasField preserves explicit false.
+        if column_proto.HasField("nullable"):
+            nullable = column_proto.nullable
+        else:
+            nullable = True
+        return SavedDatasetColumn(
+            name=column_proto.name,
+            type=column_proto.type,
+            description=column_proto.description,
+            nullable=nullable,
+        )
+
+    def to_proto(self) -> SavedDatasetColumnProto:
+        return SavedDatasetColumnProto(
+            name=self.name,
+            type=self.type,
+            description=self.description,
+            nullable=self.nullable,
+        )
+
+
 class SavedDataset:
     name: str
     features: List[str]
@@ -176,6 +262,14 @@ class SavedDataset:
     namespace: str = ""
     collection: str = ""
     description: str = ""
+    columns: List[SavedDatasetColumn]
+    # Catalog-oriented fields (optional; empty = classic retrieval dataset).
+    asset_type: str = ""
+    format: str = ""
+    metadata_location: str = ""
+    uuid: str = ""
+    display_name: str = ""
+    labels: List[str]
 
     created_timestamp: Optional[datetime] = None
     last_updated_timestamp: Optional[datetime] = None
@@ -197,6 +291,13 @@ class SavedDataset:
         namespace: str = "",
         collection: str = "",
         description: str = "",
+        columns: Optional[List[SavedDatasetColumn]] = None,
+        asset_type: str = "",
+        format: str = "",
+        metadata_location: str = "",
+        uuid: str = "",
+        display_name: str = "",
+        labels: Optional[List[str]] = None,
     ):
         self.name = name
         self.features = features
@@ -208,8 +309,20 @@ class SavedDataset:
         self.namespace = namespace
         self.collection = collection
         self.description = description
+        self.columns = columns or []
+        self.asset_type = asset_type
+        self.format = format
+        self.metadata_location = metadata_location
+        self.uuid = uuid
+        self.display_name = display_name
+        self.labels = list(labels or [])
 
         self._retrieval_job = None
+
+    @property
+    def effective_display_name(self) -> str:
+        """UI/display name: explicit display_name, else registry ``name``."""
+        return self.display_name or self.name
 
     def __repr__(self):
         items = (f"{k} = {v}" for k, v in self.__dict__.items())
@@ -236,6 +349,13 @@ class SavedDataset:
             or self.namespace != other.namespace
             or self.collection != other.collection
             or self.description != other.description
+            or self.columns != other.columns
+            or self.asset_type != other.asset_type
+            or self.format != other.format
+            or self.metadata_location != other.metadata_location
+            or self.uuid != other.uuid
+            or self.display_name != other.display_name
+            or self.labels != other.labels
         ):
             return False
 
@@ -249,16 +369,36 @@ class SavedDataset:
         Args:
             saved_dataset_proto: A protobuf representation of a SavedDataset.
         """
+        tags = dict(saved_dataset_proto.spec.tags.items())
+        # Lift catalog fields from tags when proto fields are empty so rows
+        # written before first-class fields (or by tag-only writers) still load.
+        asset_type = saved_dataset_proto.spec.asset_type or tags.get(
+            _TAG_ASSET_TYPE, ""
+        )
+        fmt = saved_dataset_proto.spec.format or tags.get(_TAG_FORMAT, "")
+        asset_uuid = saved_dataset_proto.spec.uuid or tags.get(_TAG_UUID, "")
+        labels = list(saved_dataset_proto.spec.labels) or _labels_from_tags(tags)
+
         ds = SavedDataset(
             name=saved_dataset_proto.spec.name,
             features=list(saved_dataset_proto.spec.features),
             join_keys=list(saved_dataset_proto.spec.join_keys),
             full_feature_names=saved_dataset_proto.spec.full_feature_names,
             storage=SavedDatasetStorage.from_proto(saved_dataset_proto.spec.storage),
-            tags=dict(saved_dataset_proto.spec.tags.items()),
+            tags=tags,
             namespace=saved_dataset_proto.spec.namespace,
             collection=saved_dataset_proto.spec.collection,
             description=saved_dataset_proto.spec.description,
+            columns=[
+                SavedDatasetColumn.from_proto(column)
+                for column in saved_dataset_proto.spec.columns
+            ],
+            asset_type=asset_type,
+            format=fmt,
+            metadata_location=saved_dataset_proto.spec.metadata_location,
+            uuid=asset_uuid,
+            display_name=saved_dataset_proto.spec.display_name,
+            labels=labels,
         )
 
         if saved_dataset_proto.spec.feature_service_name:
@@ -310,6 +450,13 @@ class SavedDataset:
             namespace=self.namespace,
             collection=self.collection,
             description=self.description,
+            columns=[column.to_proto() for column in self.columns],
+            asset_type=self.asset_type,
+            format=self.format,
+            metadata_location=self.metadata_location,
+            uuid=self.uuid,
+            display_name=self.display_name,
+            labels=list(self.labels),
         )
         if self.feature_service_name:
             spec.feature_service_name = self.feature_service_name

@@ -62,10 +62,40 @@ message SavedDatasetSpec {
   // Description of the saved dataset.
   string description = 11;
 
-  // Optional schema column definitions for data-registry assets.
+  // Optional schema column definitions for SavedDatasets that register
+  // tabular schema metadata alongside the dataset.
   // Used to map Iceberg REST / OpenAPI SchemaField (name/type/description/nullable).
   // Empty means no schema was provided at registration time.
   repeated SavedDatasetColumn columns = 12;
+
+  // Optional asset kind for catalog-scale SavedDatasets.
+  // Empty string means a classic feature-retrieval SavedDataset.
+  // Common values: "table", "volume", "feature_retrieval" (explicit).
+  // Backward compatible: older protos omit this field (reads as "").
+  string asset_type = 13;
+
+  // Optional storage / table format for catalog filtering (e.g. "iceberg",
+  // "parquet", "csv"). Empty when unset. Prefer this over tags["format"].
+  string format = 14;
+
+  // Optional pointer to authoritative table metadata (e.g. Iceberg
+  // metadata.json URI). Empty when unset. Distinct from storage URI when
+  // the data files and metadata file differ.
+  string metadata_location = 15;
+
+  // Optional stable asset identity (UUID string). Empty when unset.
+  // Prefer this for rename/move; saved_dataset_name may be display- or
+  // hierarchy-scoped. Older rows may only have tags["uuid"].
+  string uuid = 16;
+
+  // Optional human-readable name when `name` is a registry key / scoped id.
+  // Empty means callers should use `name` as the display name. Prefer setting
+  // namespace/collection fields instead of encoding hierarchy into `name`.
+  string display_name = 17;
+
+  // Optional catalog labels (normalized into saved_dataset_labels in SQL).
+  // Older writers may only store JSON in tags["_labels"]; from_proto lifts that.
+  repeated string labels = 18;
 }
 
 message SavedDatasetColumn {

@@ -5190,6 +5190,8 @@ class FeatureStore:
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         """
         Retrieves the list of saved datasets from the registry.
@@ -5199,6 +5201,8 @@ class FeatureStore:
             tags: Filter by tags.
             namespace: Filter by logical namespace grouping.
             collection: Filter by collection sub-grouping within namespace.
+            asset_type: Filter by catalog asset type (e.g. table, volume).
+            format: Filter by storage/table format (e.g. iceberg, parquet).
 
         Returns:
             A list of saved datasets.
@@ -5209,6 +5213,8 @@ class FeatureStore:
             tags=tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     async def initialize(self) -> None:

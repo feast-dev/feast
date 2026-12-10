@@ -93,9 +93,39 @@ registry:
 
 | Value | Behavior |
 |---|---|
-| `auto` (default) | Creates tables if they don't exist. Current behavior, no breaking change. |
-| `verify` | Skips DDL. Checks that all expected tables exist on startup; raises an error listing missing tables if any are absent. When a separate `read_path` is configured, the read replica is also verified — a lagging replica (e.g. mid-migration) will block startup. Note: this is a table-level check only — it does not verify individual columns. A schema created by an older Feast version (missing newer columns) will pass verification but may fail at query time. |
-| `skip` | Skips both creation and verification. Use when schema is managed entirely outside Feast (e.g. by a migration tool). |
+| `auto` (default) | Creates tables if they don't exist. Also runs an additive migration on existing `saved_datasets` tables to add denormalized catalog columns (`namespace`, `collection`, `asset_type`, `format`, `metadata_location`, `asset_uuid`) and related indexes, then backfills SQL values from the proto (and legacy tags) **once** (tracked in `feast_metadata`). Reopening a migrated registry does not rewrite classic empty catalog rows. |
+| `verify` | Skips DDL. Checks that all expected tables **and** SavedDataset catalog columns/indexes exist on startup; raises if any are absent. When a separate `read_path` is configured, the read replica is also verified. |
+| `skip` | Skips both creation and verification. Use when schema is managed entirely outside Feast (e.g. by a migration tool). Catalog-column presence is still resolved at init: if missing, get/list/apply use a legacy column projection and list filters fall back to proto-side filtering. |
+
+### SavedDataset catalog columns
+
+`saved_datasets` includes denormalized catalog fields so list filters can use SQL `WHERE` instead of scanning every proto. Proto fields remain the source of truth inside `saved_dataset_proto`. Classic feature-retrieval SavedDatasets leave catalog fields empty (`""`) and stay fully supported.
+
+| Proto / SDK field | SQL column | Purpose |
+|---|---|---|
+| `namespace`, `collection` | same | Hierarchy filters |
+| `asset_type` | `asset_type` | Distinguish table/volume/retrieval assets |
+| `format` | `format` | e.g. iceberg, parquet |
+| `metadata_location` | `metadata_location` | Authoritative metadata pointer (e.g. Iceberg metadata.json) |
+| `uuid` | `asset_uuid` | Stable identity across rename/move |
+| `display_name` | (proto only) | UI name when `name` is a registry key / legacy scoped id |
+| `labels` | `saved_dataset_labels` table | Normalized searchable labels |
+
+Additional catalog tables (created by `create_all` / `feast registry create-schema`, additive and backward compatible):
+
+| Table | Purpose |
+|---|---|
+| `catalog_collections` | First-class collections (empty collections without Project tags) |
+| `saved_dataset_labels` | Normalized labels for filter-by-label |
+
+Preferred catalog identity: set `namespace` + `collection` + short `name` (or uuid-based key) + `display_name`; avoid encoding `ns/collection/name` into `saved_dataset_name` (still VARCHAR(255)). Legacy scoped names keep working; `apply_saved_dataset` derives `display_name` from the last path segment when missing.
+
+Supported ways to add the catalog schema on an existing database:
+
+1. `schema_mode: auto` (adds columns on registry startup), or
+2. `feast registry create-schema` (DDL user; also adds columns on existing tables)
+
+Do not hand-write `ALTER TABLE` for this migration — use one of the paths above so dialects and backfill stay consistent. Older rows that only stored `asset_type` / `format` / `uuid` in tags are lifted into first-class proto fields on read and backfilled into SQL when empty.
 
 ### Pre-creating the schema
 
@@ -105,12 +135,12 @@ When using `verify` or `skip` mode, run the following CLI command with a user th
 feast registry create-schema
 ```
 
-This reads `feature_store.yaml`, connects to the configured database, and creates all required tables. It is safe to run multiple times — existing tables are not modified.
+This reads `feature_store.yaml`, connects to the configured database, creates all required tables, and runs the additive SavedDataset catalog migration on existing `saved_datasets` tables (`create_all` alone does not `ALTER`). It is safe to run multiple times.
 
 There are some things to note about how the SQL registry works:
 - When `schema_mode` is `auto` (the default), the Registry ensures the tables needed to store data exist, and creates them if they do not.
-- Upon tearing down the feast project, the registry deletes all rows from the registry tables (it does not drop the tables themselves). This runs regardless of `schema_mode` and requires only DML (`DELETE`) privileges, not DDL.
-- The schema for how data is laid out in tables can be found in the table definitions in [`sdk/python/feast/infra/registry/sql.py`](https://github.com/feast-dev/feast/blob/master/sdk/python/feast/infra/registry/sql.py). It is intentionally simple, storing the serialized protobuf versions of each Feast object keyed by its name.
+- Upon tearing down the feast project (`FeatureStore.teardown()` → `delete_project()`, or `SqlRegistry.teardown()`), the registry deletes rows from the registry tables including `catalog_collections` and `saved_dataset_labels` (it does not drop the tables themselves). Project deletion is scoped by `project_id`. This runs regardless of `schema_mode` and requires only DML (`DELETE`) privileges, not DDL.
+- The schema for how data is laid out in tables can be found in the table definitions in [`sdk/python/feast/infra/registry/sql.py`](https://github.com/feast-dev/feast/blob/master/sdk/python/feast/infra/registry/sql.py). Objects are stored as serialized protos keyed by name, with optional denormalized columns on `saved_datasets` for scalable catalog filters.
 
 ## Registry cache (`cache_mode`)
 
