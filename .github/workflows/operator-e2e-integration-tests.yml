@@ -33,10 +33,31 @@ jobs:
 
     env:
       KIND_CLUSTER: "operator-e2e-cluster"
+      IMAGE_BUILD_DIR: /tmp/feast-image-builds
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Start image builds
+        run: |
+          mkdir -p "$IMAGE_BUILD_DIR"
+          cd infra/feast-operator
+          set -m
+          (
+            set +e
+            make docker-build IMG=localhost/feast-operator:v0.0.1
+            echo $? > "$IMAGE_BUILD_DIR/operator.rc.tmp"
+            mv "$IMAGE_BUILD_DIR/operator.rc.tmp" "$IMAGE_BUILD_DIR/operator.rc"
+          ) > "$IMAGE_BUILD_DIR/operator.log" 2>&1 < /dev/null &
+          echo $! > "$IMAGE_BUILD_DIR/operator.pid"
+          (
+            set +e
+            make feast-ci-dev-docker-img
+            echo $? > "$IMAGE_BUILD_DIR/feast.rc.tmp"
+            mv "$IMAGE_BUILD_DIR/feast.rc.tmp" "$IMAGE_BUILD_DIR/feast.rc"
+          ) > "$IMAGE_BUILD_DIR/feast.log" 2>&1 < /dev/null &
+          echo $! > "$IMAGE_BUILD_DIR/feast.pid"
 
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -71,7 +92,91 @@ jobs:
           kubectl config use-context kind-$KIND_CLUSTER
           echo "kind context is switched to cluster kind-$KIND_CLUSTER"
 
+      - name: Wait for image builds
+        timeout-minutes: 20
+        run: |
+          wait_minutes=18
+          running() {
+            local stat
+            stat=$(ps -o stat= -p "$(cat "$IMAGE_BUILD_DIR/$1.pid")") || return 1
+            [[ $stat != *Z* ]]
+          }
+          group_alive() {
+            ps -A -o pgid=,stat= | awk -v g="$(cat "$IMAGE_BUILD_DIR/$1.pid")" \
+              '$1 == g && $2 !~ /Z/ { found = 1 } END { exit !found }'
+          }
+          exit_code() {
+            cat "$IMAGE_BUILD_DIR/$1.rc" 2>/dev/null || true
+          }
+          stop_build() {
+            local pid i
+            pid=$(cat "$IMAGE_BUILD_DIR/$1.pid")
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            for ((i = 0; i < 10; i++)); do
+              group_alive "$1" || running "$1" || return 0
+              sleep 1
+            done
+            echo "The $1 image build did not stop after SIGTERM, sending SIGKILL"
+            kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+          }
+
+          deadline=$((SECONDS + wait_minutes * 60))
+          timed_out=0
+          while true; do
+            waiting=0
+            build_failed=0
+            for image in operator feast; do
+              if running "$image"; then
+                waiting=1
+              elif [ "$(exit_code "$image")" != "0" ]; then
+                build_failed=1
+              fi
+            done
+            if [ "$build_failed" = 1 ] || [ "$waiting" = 0 ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              timed_out=1
+              break
+            fi
+            sleep 5
+          done
+
+          declare -A stopped=()
+          for image in operator feast; do
+            if running "$image"; then
+              stopped[$image]=1
+            fi
+            if [ -n "${stopped[$image]:-}" ] || group_alive "$image"; then
+              stop_build "$image"
+            fi
+          done
+
+          failed=0
+          for image in operator feast; do
+            echo "::group::$image image build log"
+            cat "$IMAGE_BUILD_DIR/$image.log"
+            echo "::endgroup::"
+            rc=$(exit_code "$image")
+            if [ "$rc" = "0" ]; then
+              continue
+            elif [ -n "$rc" ]; then
+              echo "::error::The $image image build failed with exit code $rc"
+            elif [ -z "${stopped[$image]:-}" ]; then
+              echo "::error::The $image image build ended before it wrote its exit code"
+            elif [ "$timed_out" = 1 ]; then
+              echo "::error::The $image image build was still running after this step waited $wait_minutes minutes, so it was stopped"
+            else
+              echo "Stopped the $image image build because the other build did not succeed"
+              continue
+            fi
+            failed=1
+          done
+          exit "$failed"
+
       - name: Run E2E tests
+        env:
+          E2E_IMAGES_PREBUILT: "true"
         run: |
           # Run the e2e tests
           cd infra/feast-operator/
@@ -80,6 +185,9 @@ jobs:
       - name: Clean up docker images
         if: always()
         run: |
+          for pid_file in "$IMAGE_BUILD_DIR"/*.pid; do
+            [ -s "$pid_file" ] && kill -KILL -- "-$(cat "$pid_file")" 2>/dev/null || true
+          done
           docker images --format '{{.Repository}}:{{.Tag}}' | grep 'feast' | xargs -r docker rmi -f
           docker system prune -a -f
 
