@@ -75,14 +75,26 @@ def test_rest_only_forwards_metrics_flag(mocker):
 
 
 def test_grpc_and_rest_starts_metrics_once_in_parent(mocker):
+    import os
+
     mock_process_cls = mocker.patch("feast.cli.serve.multiprocessing.Process")
+    observed_env = []
+    mock_process_cls.return_value.start.side_effect = lambda: observed_env.append(
+        os.environ.get("_FEAST_PARENT_METRICS_SERVER")
+    )
     mocker.patch("feast.cli.serve.multiprocessing.set_start_method")
-    mock_start_metrics = mocker.patch("feast.feature_store._maybe_start_metrics_server")
+    mock_start_metrics = mocker.patch(
+        "feast.feature_store._maybe_start_metrics_server", return_value=True
+    )
     mock_store = MagicMock(repo_path="/tmp/repo")
     mocker.patch("feast.cli.serve.create_feature_store", return_value=mock_store)
 
     result = CliRunner().invoke(serve_registry_command, ["--rest-api", "--metrics"])
 
     assert result.exit_code == 0, result.output
-    mock_start_metrics.assert_called_once_with(mock_store, metrics=True)
+    mock_start_metrics.assert_called_once_with(
+        mock_store, metrics=True, start_monitors=False
+    )
     assert mock_process_cls.call_count == 2
+    assert observed_env == ["1", "1"]
+    assert "_FEAST_PARENT_METRICS_SERVER" not in os.environ

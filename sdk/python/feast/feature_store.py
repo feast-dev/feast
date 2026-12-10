@@ -150,18 +150,43 @@ def _get_track_materialization():
     return _track_materialization
 
 
-def _maybe_start_metrics_server(store: "FeatureStore", metrics: bool) -> None:
-    """Start the Prometheus metrics server when enabled via CLI or config."""
-    if os.environ.get("_FEAST_PARENT_METRICS_SERVER") == "1":
-        return
+def _maybe_start_metrics_server(
+    store: "FeatureStore",
+    metrics: bool,
+    start_monitors: bool = True,
+) -> bool:
+    """Start the Prometheus metrics server or worker monitors when enabled.
+
+    When ``_FEAST_PARENT_METRICS_SERVER=1``, the parent process already owns
+    the shared metrics HTTP listener, so this child initializes its metric
+    flags and per-process monitors without binding port 8000 again.
+    """
     fs_cfg = getattr(store.config, "feature_server", None)
     metrics_cfg = getattr(fs_cfg, "metrics", None)
     metrics_from_config = getattr(metrics_cfg, "enabled", False) is True
+
+    if os.environ.get("_FEAST_PARENT_METRICS_SERVER") == "1":
+        from feast import metrics as feast_metrics
+
+        flags = feast_metrics.build_metrics_flags(metrics_cfg)
+        feast_metrics.configure_metrics(flags)
+        feast_metrics.init_worker_monitoring()
+        feast_metrics.init_worker_freshness_monitoring(store)
+        return True
+
     if metrics or metrics_from_config:
         from feast import metrics as feast_metrics
 
         flags = feast_metrics.build_metrics_flags(metrics_cfg)
-        feast_metrics.start_metrics_server(store, metrics_config=flags)
+        feast_metrics.start_metrics_server(
+            store,
+            metrics_config=flags,
+            start_resource_monitoring=start_monitors,
+            start_freshness_monitoring=start_monitors,
+        )
+        return True
+
+    return False
 
 
 warnings.simplefilter("once", DeprecationWarning)
