@@ -124,9 +124,9 @@ and sink writes.
 
 ## Architecture gaps
 
-The reusable join conformance cases live in
-`sdk/python/tests/unit/infra/compute_engines/conformance/join_contract.py`.
-An engine can run them by subclassing `JoinConformance` and providing a
+The reusable incremental join contract tests live in
+`sdk/python/tests/unit/infra/compute_engines/contract/join_contract.py`.
+An engine can run them by subclassing `IncrementalJoinContract` and providing a
 `join_adapter` fixture that builds a two-stage join from the supplied seed and
 exposes `apply(ChangeSet)` and `rows()`. The suite compares output and emitted
 deltas with a separate batch oracle; its replay starts from a fresh seed and

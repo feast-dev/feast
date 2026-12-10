@@ -11,7 +11,9 @@ from feast.infra.compute_engines.dag.node import DAGNode
 from feast.infra.compute_engines.dag.plan import ExecutionPlan
 from feast.infra.compute_engines.local.arrow_table_value import ArrowTableValue
 from feast.infra.compute_engines.local.nodes import LocalJoinNode
-from tests.unit.infra.compute_engines.conformance.join_contract import JoinConformance
+from tests.unit.infra.compute_engines.contract.join_contract import (
+    IncrementalJoinContract,
+)
 
 
 class Source(DAGNode):
@@ -67,7 +69,7 @@ class LocalAdapter:
         )
 
 
-class TestLocalJoinConformance(JoinConformance):
+class TestLocalIncrementalJoinContract(IncrementalJoinContract):
     @pytest.fixture
     def join_adapter(self):
         return LocalAdapter

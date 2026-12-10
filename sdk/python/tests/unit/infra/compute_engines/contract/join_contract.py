@@ -48,7 +48,7 @@ def apply_output_delta(rows, changes):
     )
 
 
-class JoinConformance:
+class IncrementalJoinContract:
     """Subclass and provide a fixture `join_adapter(initial)` for an engine.
 
     Adapter methods: apply(ChangeSet) -> ChangeSet, rows() -> list of dicts.
