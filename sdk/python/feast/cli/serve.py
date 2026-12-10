@@ -273,7 +273,11 @@ def serve_registry_command(
 
         repo_path = store.repo_path
         multiprocessing.set_start_method("spawn", force=True)
-        _maybe_start_metrics_server(store, metrics=metrics)
+        metrics_started = _maybe_start_metrics_server(
+            store,
+            metrics=metrics,
+            start_monitors=False,
+        )
         servers = [
             multiprocessing.Process(
                 target=_serve_grpc_registry,
@@ -288,7 +292,8 @@ def serve_registry_command(
         ]
         logging.info("Starting Feast Registry servers (gRPC + REST)...")
         prev_parent_metrics = os.environ.get("_FEAST_PARENT_METRICS_SERVER")
-        os.environ["_FEAST_PARENT_METRICS_SERVER"] = "1"
+        if metrics_started:
+            os.environ["_FEAST_PARENT_METRICS_SERVER"] = "1"
         try:
             for p in servers:
                 logging.info(f"Starting {p.name}")

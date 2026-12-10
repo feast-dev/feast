@@ -2616,6 +2616,27 @@ class TestFeatureFreshnessMultiprocessMode:
         assert result.stdout.split() == ["86400.0", "None"]
 
 
+def _spawn_registry_metrics_probe(result_queue):
+    """Run inside a freshly spawned process to verify worker metrics init."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    import feast.metrics as fm
+    from feast.feature_store import _maybe_start_metrics_server
+
+    mock_store = MagicMock()
+    mock_store.config = SimpleNamespace(feature_server=None)
+    mock_store.list_feature_views.return_value = []
+
+    before = (fm._config.enabled, fm._config.resource, fm._config.freshness)
+    with patch.object(fm, "start_metrics_server") as mock_listener:
+        _maybe_start_metrics_server(mock_store, metrics=False)
+        after = (fm._config.enabled, fm._config.resource, fm._config.freshness)
+        listener_calls = mock_listener.call_count
+
+    result_queue.put((before, after, listener_calls))
+
+
 class TestUiAndRegistryMetricsActivation:
     """Verify metrics server activation in FeatureStore.serve_ui and serve_registry."""
 
@@ -2639,7 +2660,10 @@ class TestUiAndRegistryMetricsActivation:
             FeatureStore.serve_ui(mock_store, host="0.0.0.0", port=8888, metrics=True)
 
         mock_fm.start_metrics_server.assert_called_once_with(
-            mock_store, metrics_config="flags"
+            mock_store,
+            metrics_config="flags",
+            start_resource_monitoring=True,
+            start_freshness_monitoring=True,
         )
         mock_ui_start.assert_called_once()
 
@@ -2695,11 +2719,16 @@ class TestUiAndRegistryMetricsActivation:
 
         mock_fm.build_metrics_flags.assert_called_once_with(metrics_cfg)
         mock_fm.start_metrics_server.assert_called_once_with(
-            mock_store, metrics_config="flags"
+            mock_store,
+            metrics_config="flags",
+            start_resource_monitoring=True,
+            start_freshness_monitoring=True,
         )
         mock_registry_server.start_server.assert_called_once()
 
-    def test_serve_registry_skips_metrics_when_started_by_parent(self, monkeypatch):
+    def test_serve_registry_initializes_worker_metrics_when_started_by_parent(
+        self, monkeypatch
+    ):
         from types import SimpleNamespace
 
         import feast
@@ -2710,6 +2739,7 @@ class TestUiAndRegistryMetricsActivation:
             feature_server=SimpleNamespace(metrics=SimpleNamespace(enabled=True))
         )
         mock_fm = MagicMock()
+        mock_fm.build_metrics_flags.return_value = "flags"
         mock_registry_server = MagicMock()
 
         monkeypatch.setenv("_FEAST_PARENT_METRICS_SERVER", "1")
@@ -2727,7 +2757,30 @@ class TestUiAndRegistryMetricsActivation:
             FeatureStore.serve_registry(mock_store, port=6570, metrics=True)
 
         mock_fm.start_metrics_server.assert_not_called()
+        mock_fm.configure_metrics.assert_called_once_with("flags")
+        mock_fm.init_worker_monitoring.assert_called_once_with()
+        mock_fm.init_worker_freshness_monitoring.assert_called_once_with(mock_store)
         mock_registry_server.start_server.assert_called_once()
+
+    def test_spawned_registry_child_initializes_metrics_without_starting_listener(
+        self, monkeypatch, tmp_path
+    ):
+        import multiprocessing
+
+        monkeypatch.setenv("_FEAST_PARENT_METRICS_SERVER", "1")
+        monkeypatch.setenv("PROMETHEUS_MULTIPROCESS_DIR", str(tmp_path))
+
+        ctx = multiprocessing.get_context("spawn")
+        result_queue = ctx.Queue()
+        proc = ctx.Process(target=_spawn_registry_metrics_probe, args=(result_queue,))
+        proc.start()
+        proc.join(timeout=30)
+
+        assert proc.exitcode == 0
+        before, after, listener_calls = result_queue.get(timeout=5)
+        assert before == (False, False, False)
+        assert after == (True, True, True)
+        assert listener_calls == 0
 
     def test_serve_registry_rest_starts_metrics_when_enabled(self, monkeypatch):
         from types import SimpleNamespace
@@ -2758,7 +2811,10 @@ class TestUiAndRegistryMetricsActivation:
             )
 
         mock_fm.start_metrics_server.assert_called_once_with(
-            mock_store, metrics_config="flags"
+            mock_store,
+            metrics_config="flags",
+            start_resource_monitoring=True,
+            start_freshness_monitoring=True,
         )
         mock_rest_module.RestRegistryServer.assert_called_once_with(mock_store)
         mock_rest_module.RestRegistryServer.return_value.start_server.assert_called_once()
