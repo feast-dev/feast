@@ -1,5 +1,5 @@
 import logging
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -59,6 +59,15 @@ class ComputeTransientRequest(BaseModel):
     feature_names: Optional[List[str]] = None
     start_date: Optional[str] = None
     end_date: Optional[str] = None
+
+
+class ComputeConsistencyRequest(BaseModel):
+    project: str
+    feature_service_name: str
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    sample_rate: float = 1.0
+    tolerance: float = 1e-6
 
 
 def get_monitoring_router(grpc_handler, store=None):
@@ -395,6 +404,75 @@ def get_monitoring_router(grpc_handler, store=None):
                 end_date=end_d,
             )
             return result
+
+    # ------------------------------------------------------------------ #
+    #  Online/offline consistency (training/serving skew)
+    # ------------------------------------------------------------------ #
+
+    @router.post("/monitoring/consistency", tags=["Monitoring"])
+    async def compute_consistency(
+        request: ComputeConsistencyRequest, http_request: Request
+    ):
+        """Measure online/offline feature consistency for a feature service.
+
+        Replays the feature service's serving logs through the offline store
+        (point-in-time correct) and compares the recomputed offline values
+        against the values served online, returning a per-feature and overall
+        consistency score. Results are returned directly and NOT persisted.
+
+        Requires the feature service to have logging configured. Unlike the
+        data-quality endpoints, this does not require ``data_quality_monitoring``
+        to be enabled.
+        """
+        store = _get_store()
+        project = resolve_project(request.project, http_request)
+        with scoped_project(project):
+            # This endpoint returns actual online-served and offline-recomputed
+            # feature values (plus entity keys), not just metadata, so it must
+            # require data-read permission on both stores -- matching how the
+            # feature server gates feature-service serving (READ_ONLINE) and the
+            # offline server gates offline reads (READ_OFFLINE). DESCRIBE alone
+            # would let a metadata-only principal extract feature data.
+            assert_feature_service(
+                store, project, request.feature_service_name, AuthzedAction.READ_OFFLINE
+            )
+            assert_feature_service(
+                store, project, request.feature_service_name, AuthzedAction.READ_ONLINE
+            )
+
+            from feast.monitoring.consistency_service import ConsistencyService
+
+            def _to_datetime(value: Optional[str]) -> Optional[datetime]:
+                if not value:
+                    return None
+                return datetime.combine(date.fromisoformat(value), datetime.min.time())
+
+            try:
+                return ConsistencyService(store).compute_consistency(
+                    feature_service_name=request.feature_service_name,
+                    project=project,
+                    start_date=_to_datetime(request.start_date),
+                    end_date=_to_datetime(request.end_date),
+                    sample_rate=request.sample_rate,
+                    rel_tol=request.tolerance,
+                    abs_tol=request.tolerance,
+                )
+            except FeastPermissionError:
+                # Let authorization failures surface as 403, not a masked 500.
+                raise
+            except Exception:
+                # Don't leak internal error detail (paths, schema, SQL) to the
+                # client; log it server-side and return a generic message.
+                logger.exception(
+                    "Consistency computation failed for feature service '%s' "
+                    "in project '%s'",
+                    request.feature_service_name,
+                    project,
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail="Failed to measure consistency. Check server logs for details.",
+                )
 
     # ------------------------------------------------------------------ #
     #  Read endpoints

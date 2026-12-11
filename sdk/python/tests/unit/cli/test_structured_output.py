@@ -80,6 +80,68 @@ def test_discovery_without_store(tmp_path: Path) -> None:
     assert command_inventory(cli) == command_inventory(cli)
 
 
+def test_monitor_consistency_structured_output(tmp_path: Path) -> None:
+    fake_result = {
+        "status": "success",
+        "feature_service": "driver_activity",
+        "project": "demo",
+        "rows_compared": 5,
+        "sample_rate": 1.0,
+        "features": {
+            "driver_hourly_stats__conv_rate": {
+                "match_rate": 0.75,
+                "mismatches": 1,
+                "null_divergence": 1,
+                "comparable": 4,
+            }
+        },
+        "overall_consistency_score": 0.875,
+        "total_null_divergence": 2,
+        "uncompared_features": [],
+        "duration_ms": 12,
+    }
+    with (
+        patch("feast.cli.monitor.create_feature_store"),
+        patch(
+            "feast.monitoring.consistency_service.ConsistencyService"
+        ) as consistency_service,
+    ):
+        consistency_service.return_value.compute_consistency.return_value = fake_result
+        result = CliRunner().invoke(
+            cli,
+            [
+                "--output",
+                "json",
+                "-c",
+                str(tmp_path),
+                "monitor",
+                "consistency",
+                "-s",
+                "driver_activity",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["schema_version"] == "1"
+    assert payload["status"] == "success"
+    assert payload["command"] == "feast monitor consistency"
+    assert payload["error"] is None
+    assert payload["data"]["overall_consistency_score"] == 0.875
+    conv = payload["data"]["features"]["driver_hourly_stats__conv_rate"]
+    assert conv["match_rate"] == 0.75
+
+
+def test_monitor_consistency_advertises_structured_output() -> None:
+    entry = next(
+        c
+        for c in command_inventory(cli)["commands"]
+        if c["command"] == "feast monitor consistency"
+    )
+    assert entry["capabilities"]["effect"] == "read"
+    assert entry["capabilities"]["structured_output"] is True
+    assert entry["capabilities"]["output_formats"] == ["json", "yaml"]
+
+
 @pytest.mark.parametrize(
     "args",
     [
