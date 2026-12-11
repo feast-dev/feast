@@ -32,6 +32,16 @@ from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStor
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.infra.registry.registry import Registry
 from feast.online_response import OnlineResponse
+from feast.permissions.action import AuthzedAction
+from feast.permissions.permission import Permission
+from feast.permissions.policy import RoleBasedPolicy
+from feast.permissions.security_manager import (
+    SecurityManager,
+    no_security_manager,
+    set_security_manager,
+)
+from feast.permissions.server.rest import inject_user_details
+from feast.permissions.user import User
 from feast.protos.feast.serving.ServingService_pb2 import (
     FeatureList,
     FieldStatus,
@@ -1018,3 +1028,77 @@ def test_remote_online_store_update_creates_table_on_server(tmp_path):
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
     assert "test_feature_server_driver_trips" in tables
+
+
+def test_remote_online_store_delete_uses_registered_tags(tmp_path):
+    store = _build_push_feature_store(tmp_path)
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    team_b_view = FeatureView(
+        name="team_b_trips",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="trips", dtype=Int64), Field(name="driver_id", dtype=Int64)],
+        online=True,
+        source=FileSource(
+            path=str(tmp_path / "trips.parquet"), timestamp_field="event_timestamp"
+        ),
+        tags={"team": "b"},
+    )
+    store.apply([driver, team_b_view])
+    forged = team_b_view.__copy__()
+    forged.tags = {"team": "a"}
+
+    team_a_delete = Permission(
+        name="team_a_delete",
+        types=[FeatureView],
+        required_tags={"team": "a"},
+        policy=RoleBasedPolicy(roles=["team-a"]),
+        actions=[AuthzedAction.DELETE],
+    )
+    sm = SecurityManager(
+        project=store.project,
+        registry=MagicMock(list_permissions=MagicMock(return_value=[team_a_delete])),
+    )
+    app = get_app(store)
+
+    async def as_team_a_user():
+        sm.set_current_user(User("team-a-user", ["team-a"]))
+
+    app.dependency_overrides[inject_user_details] = as_team_a_user
+    client = TestClient(app, raise_server_exceptions=False)
+    client_config = RepoConfig(
+        project=store.project,
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        online_store=RemoteOnlineStoreConfig(path="http://localhost:6566"),
+        entity_key_serialization_version=3,
+    )
+
+    set_security_manager(sm)
+    try:
+        with (
+            patch(
+                "feast.infra.online_stores.remote.post_remote_online_store_update",
+                side_effect=lambda config, req_body: client.post(
+                    "/update-online-store", json=req_body
+                ),
+            ),
+            pytest.raises(RuntimeError, match="403"),
+        ):
+            RemoteOnlineStore().update(
+                config=client_config,
+                tables_to_delete=[forged],
+                tables_to_keep=[],
+                entities_to_delete=[],
+                entities_to_keep=[],
+                partial=False,
+            )
+    finally:
+        no_security_manager()
+
+    with sqlite3.connect(tmp_path / "online.db") as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert "test_feature_server_team_b_trips" in tables
