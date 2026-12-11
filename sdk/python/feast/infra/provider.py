@@ -218,7 +218,7 @@ class Provider(ABC):
 
         Args:
             feature_view: The feature view to which the dataframe corresponds.
-            df: The dataframe to be persisted.
+            df: The dataframe to be persisted, with the column names of the batch source.
         """
         pass
 

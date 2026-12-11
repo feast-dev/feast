@@ -11,7 +11,7 @@ from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
-from feast.data_source import KafkaSource, PushSource
+from feast.data_source import KafkaSource, PushMode, PushSource
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -32,7 +32,16 @@ from feast.repo_contents import RepoContents
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import stream_feature_view
 from feast.transformation.pandas_transformation import PandasTransformation
-from feast.types import Array, Bytes, Float32, Int64, String, ValueType, from_value_type
+from feast.types import (
+    Array,
+    Bytes,
+    Float32,
+    Float64,
+    Int64,
+    String,
+    ValueType,
+    from_value_type,
+)
 from tests.universal.feature_repos.universal.feature_views import TAGS
 from tests.utils.cli_repo_creator import CliRunner, get_example_repo
 from tests.utils.data_source_test_creator import prep_file_source
@@ -1022,13 +1031,17 @@ def _sqlite_tables(path) -> set:
 
 
 def _sqlite_store_config(
-    tmp_path, project: str, online_store: str = "online_store.db"
+    tmp_path,
+    project: str,
+    online_store: str = "online_store.db",
+    offline_store: str = "dask",
 ) -> RepoConfig:
     return RepoConfig(
         registry=str(tmp_path / "registry.db"),
         project=project,
         provider="local",
         online_store=SqliteOnlineStoreConfig(path=str(tmp_path / online_store)),
+        offline_store={"type": offline_store},
         entity_key_serialization_version=3,
     )
 
@@ -1170,6 +1183,66 @@ def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None
         entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
     ).to_dict()
     assert online["score"] == pytest.approx([0.5, 0.7])
+
+
+@pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
+def test_push_to_offline_store_with_batch_field_mapping(
+    tmp_path, offline_store: str
+) -> None:
+    """Offline writes go to the batch source, so the pushed rows must keep the
+    source column names and be mapped only when they are read back."""
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    path = tmp_path / "driver_scores.parquet"
+    pd.DataFrame(
+        {
+            "driver_id": [1],
+            "raw_score": [0.5],
+            "event_timestamp": [now - timedelta(hours=2)],
+        }
+    ).to_parquet(path)
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    scores = FileSource(
+        name="driver_scores",
+        path=str(path),
+        timestamp_field="event_timestamp",
+        field_mapping={"raw_score": "score"},
+    )
+    scores_push = PushSource(name="driver_scores_push", batch_source=scores)
+    driver_scores = FeatureView(
+        name="driver_scores",
+        entities=[driver],
+        schema=[Field(name="score", dtype=Float64)],
+        source=scores_push,
+        ttl=timedelta(days=1),
+    )
+
+    store = FeatureStore(
+        config=_sqlite_store_config(
+            tmp_path, "push_offline_field_mapping", offline_store=offline_store
+        )
+    )
+    store.apply([driver, scores, scores_push, driver_scores])
+    store.push(
+        "driver_scores_push",
+        pd.DataFrame(
+            {
+                "driver_id": [1],
+                "raw_score": [0.9],
+                "event_timestamp": [now - timedelta(hours=1)],
+            }
+        ),
+        to=PushMode.ONLINE_AND_OFFLINE,
+    )
+
+    written = pd.read_parquet(path)
+    assert list(written.columns) == ["driver_id", "raw_score", "event_timestamp"]
+    assert sorted(written["raw_score"]) == [0.5, 0.9]
+
+    historical = store.get_historical_features(
+        entity_df=pd.DataFrame({"driver_id": [1], "event_timestamp": [now]}),
+        features=["driver_scores:score"],
+    ).to_df()
+    assert historical["score"].tolist() == [0.9]
 
 
 def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
