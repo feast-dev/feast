@@ -52,7 +52,7 @@ class InfraDiff:
                         f"Tearing down {infra_object_diff.name}"
                     )
                 infra_object.teardown()
-            elif infra_object_diff.transition_type in [
+            if infra_object_diff.transition_type in [
                 TransitionType.CREATE,
                 TransitionType.UPDATE,
             ]:
