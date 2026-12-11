@@ -325,10 +325,14 @@ class SqliteOnlineStore(OnlineStore):
         update_set = ", ".join(
             f"{c} = excluded.{c}" for c in columns if c not in pk_cols
         )
+        # Only replace a stored row with one at least as new, so a late or
+        # backfilled write cannot roll the entity back to an older value.
+        tbl = _quote_id(table_name)
         upsert_sql = (
-            f"INSERT INTO {_quote_id(table_name)} ({col_csv}) "
+            f"INSERT INTO {tbl} ({col_csv}) "
             f"VALUES ({placeholders}) "
-            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
+            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set} "
+            f"WHERE {tbl}.event_ts IS NULL OR excluded.event_ts >= {tbl}.event_ts;"
         )
 
         with conn:
