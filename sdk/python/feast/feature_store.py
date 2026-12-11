@@ -1822,7 +1822,6 @@ class FeatureStore:
         sfvs_to_delete = []
         permissions_to_delete = []
         if not partial:
-            # Delete all registry objects that should not exist.
             entities_to_delete = [
                 ob for ob in objects_to_delete if isinstance(ob, Entity)
             ]
@@ -1859,6 +1858,34 @@ class FeatureStore:
                 ob for ob in objects_to_delete if isinstance(ob, SavedDataset)
             ]
 
+        tables_to_delete: List[FeatureView] = (
+            views_to_delete + sfvs_to_delete + lvs_to_delete  # type: ignore
+            if not partial
+            else []
+        )
+        tables_to_keep: List[
+            Union[FeatureView, StreamFeatureView, OnDemandFeatureView, LabelView]
+        ] = (
+            views_to_update
+            + sfvs_to_update
+            + odfvs_with_writes_to_update
+            + lvs_to_update
+        )  # type: ignore
+
+        # Update the online store before deleting from the registry. A remote
+        # online store's feature server checks each table it drops against the
+        # view stored in the registry, so the view must still be there.
+        self._get_provider().update_infra(
+            project=self.project,
+            tables_to_delete=tables_to_delete,
+            tables_to_keep=tables_to_keep,
+            entities_to_delete=entities_to_delete if not partial else [],
+            entities_to_keep=entities_to_update,
+            partial=partial,
+        )
+
+        if not partial:
+            # Delete all registry objects that should not exist.
             for data_source in data_sources_to_delete:
                 self.registry.delete_data_source(
                     data_source.name, project=self.project, commit=False
@@ -1899,29 +1926,6 @@ class FeatureStore:
                 self.registry.delete_permission(
                     permission.name, project=self.project, commit=False
                 )
-
-        tables_to_delete: List[FeatureView] = (
-            views_to_delete + sfvs_to_delete + lvs_to_delete  # type: ignore
-            if not partial
-            else []
-        )
-        tables_to_keep: List[
-            Union[FeatureView, StreamFeatureView, OnDemandFeatureView, LabelView]
-        ] = (
-            views_to_update
-            + sfvs_to_update
-            + odfvs_with_writes_to_update
-            + lvs_to_update
-        )  # type: ignore
-
-        self._get_provider().update_infra(
-            project=self.project,
-            tables_to_delete=tables_to_delete,
-            tables_to_keep=tables_to_keep,
-            entities_to_delete=entities_to_delete if not partial else [],
-            entities_to_keep=entities_to_update,
-            partial=partial,
-        )
 
         self.registry.commit()
 
