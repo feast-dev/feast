@@ -5,13 +5,15 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import List, Tuple, Union
 from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from feast import Entity, FeatureView, Field, FileSource, OnlineConfig, RepoConfig
 from feast.errors import FeastExtrasDependencyImportError
-from feast.infra.online_stores.helpers import _mmh3
+from feast.infra.key_encoding_utils import serialize_entity_key
+from feast.infra.online_stores.helpers import _mmh3, _redis_key
 from feast.infra.online_stores.redis import (
     GlideReadFrom,
     RedisClient,
@@ -283,15 +285,32 @@ def _make_pipe_mock(hkeys_results):
     return pipe
 
 
+@pytest.fixture
+def entity_hash_keys(repo_config: RepoConfig, feature_view: FeatureView) -> List[bytes]:
+    return [
+        _redis_key(
+            repo_config.project,
+            EntityKeyProto(
+                join_keys=feature_view.join_keys,
+                entity_values=[ValueProto(int32_val=value)],
+            ),
+        )
+        for value in (1, 2)
+    ]
+
+
 def test_delete_table_does_not_call_hgetall(
-    redis_online_store: RedisOnlineStore, repo_config, feature_view
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+    entity_hash_keys: List[bytes],
 ):
     """delete_table must not call hgetall directly (old N+1 pattern)."""
     fv_name = feature_view.name
     fv_bytes = fv_name.encode("utf8")
 
     mock_client = MagicMock()
-    mock_client.scan_iter.return_value = iter([b"key1", b"key2"])
+    mock_client.scan_iter.side_effect = [iter(entity_hash_keys), iter(())]
 
     pipe = _make_pipe_mock(
         [
@@ -312,11 +331,14 @@ def test_delete_table_does_not_call_hgetall(
 
 
 def test_delete_table_skips_unrelated_keys(
-    redis_online_store: RedisOnlineStore, repo_config, feature_view
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+    entity_hash_keys: List[bytes],
 ):
     """delete_table must not issue delete/hdel for keys that don't have this FV."""
     mock_client = MagicMock()
-    mock_client.scan_iter.return_value = iter([b"key1"])
+    mock_client.scan_iter.side_effect = [iter(entity_hash_keys[:1]), iter(())]
 
     pipe = _make_pipe_mock(
         [
@@ -328,6 +350,7 @@ def test_delete_table_skips_unrelated_keys(
     with patch.object(redis_online_store, "_get_client", return_value=mock_client):
         redis_online_store.delete_table(repo_config, feature_view)
 
+    pipe.hkeys.assert_called_once_with(entity_hash_keys[0])
     pipe.delete.assert_not_called()
     pipe.hdel.assert_not_called()
 
@@ -343,6 +366,96 @@ def test_delete_table_no_keys_skips_pipelines(
         redis_online_store.delete_table(repo_config, feature_view)
 
     mock_client.pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("cleanup", ["apply", "teardown"])
+def test_cleanup_only_queues_commands_for_the_configured_project(
+    redis_online_store: RedisOnlineStore,
+    feature_view: FeatureView,
+    version: int,
+    cleanup: str,
+) -> None:
+    config = RepoConfig(
+        provider="local",
+        project="prod",
+        registry="dummy_registry.db",
+        online_store={"type": "redis", "connection_string": "localhost:6379"},
+        entity_key_serialization_version=version,
+    )
+    values = [
+        ValueProto(string_val="région"),
+        ValueProto(int64_val=2**40),
+        ValueProto(int32_val=-123),
+        ValueProto(bytes_val=b"\x00\xffprod"),
+        ValueProto(unix_timestamp_val=1758823656),
+        ValueProto(uuid_val="a8098c1a-f86e-41da-bd1a-00112444be1e"),
+        ValueProto(time_uuid_val="cdb68c00-22c9-11ef-9262-0242ac120002"),
+    ]
+    feature_view.entity_columns = [
+        Field(name=f"entity_{i}", dtype=Int32) for i in reversed(range(len(values)))
+    ]
+    entity = EntityKeyProto(join_keys=feature_view.join_keys, entity_values=values)
+    encoded_entity = serialize_entity_key(entity, version)
+    entity.entity_values[-1].time_uuid_val = ""
+    encoded_shared_entity = serialize_entity_key(entity, version)
+
+    owned = encoded_entity + b"prod"
+    owned_shared = encoded_shared_entity + b"prod"
+    other_project = encoded_entity + b"team_a_prod"
+    other_project_shared = encoded_shared_entity + b"team_a_prod"
+    malformed = encoded_entity[:-1] + b"prod"
+    candidates = [owned, owned_shared, other_project, other_project_shared, malformed]
+
+    client = MagicMock()
+    client.scan_iter.side_effect = [iter(candidates), iter(())]
+    timestamp_field = f"_ts:{feature_view.name}".encode()
+    fields = [[timestamp_field], [timestamp_field, b"_ts:other_fv"]]
+    pipe = _make_pipe_mock(fields * 2 + [[timestamp_field]])
+    client.pipeline.return_value = pipe
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        if cleanup == "apply":
+            redis_online_store.update(config, [feature_view], [], [], [], partial=False)
+        else:
+            redis_online_store.teardown(config, [feature_view], [])
+
+    if cleanup == "apply":
+        assert pipe.delete.call_args_list == [mock_call(owned)]
+        feature_fields = [
+            _mmh3(f"{feature_view.name}:{feature.name}")
+            for feature in feature_view.features
+        ]
+        pipe.hdel.assert_called_once_with(
+            owned_shared, *feature_fields, timestamp_field
+        )
+        assert pipe.hkeys.call_args_list == [mock_call(owned), mock_call(owned_shared)]
+    else:
+        assert pipe.delete.call_args_list == [mock_call(owned), mock_call(owned_shared)]
+        pipe.hdel.assert_not_called()
+
+
+def test_cleanup_scan_escapes_literal_glob_characters(
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+) -> None:
+    # model_copy also exercises scan escaping when project validation is bypassed.
+    config = repo_config.model_copy(update={"project": "prod*?[]\\"})
+    feature_view.entity_columns = [Field(name="entity*?[]\\", dtype=Int32)]
+    client = MagicMock()
+    client.scan_iter.side_effect = [iter(()), iter(())]
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        redis_online_store.teardown(config, [feature_view], [])
+
+    assert client.scan_iter.call_args_list == [
+        mock_call(
+            struct.pack("<3I", 1, 2, len("entity*?[]\\"))
+            + b"entity\\*\\?\\[\\]\\\\*prod\\*\\?\\[\\]\\\\"
+        ),
+        mock_call(b"seq:prod\\*\\?\\[\\]\\\\:feature_view_1:*"),
+    ]
 
 
 def test_skip_dedup_default_is_false():
