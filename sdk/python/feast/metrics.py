@@ -753,6 +753,29 @@ def _forget_metrics_process_in_child() -> None:
         multiprocessing.process._children.discard(_metrics_process)  # type: ignore[attr-defined]
 
 
+def configure_metrics(
+    metrics_config: Optional["_MetricsFlags"] = None,
+) -> "_MetricsFlags":
+    """Apply runtime ``_config`` flags without starting an HTTP listener."""
+    global _config
+
+    if metrics_config is not None:
+        _config = metrics_config
+    else:
+        _config = _MetricsFlags(
+            enabled=True,
+            resource=True,
+            request=True,
+            online_features=True,
+            push=True,
+            materialization=True,
+            freshness=True,
+            offline_features=True,
+            audit_logging=False,
+        )
+    return _config
+
+
 def start_metrics_server(
     store: "FeatureStore",
     port: int = 8000,
@@ -786,22 +809,9 @@ def start_metrics_server(
             workers — the ``post_worker_init`` hook starts per-worker
             freshness monitoring instead.
     """
-    global _config, _metrics_process, _metrics_at_fork_registered
+    global _metrics_process, _metrics_at_fork_registered
 
-    if metrics_config is not None:
-        _config = metrics_config
-    else:
-        _config = _MetricsFlags(
-            enabled=True,
-            resource=True,
-            request=True,
-            online_features=True,
-            push=True,
-            materialization=True,
-            freshness=True,
-            offline_features=True,
-            audit_logging=False,
-        )
+    configure_metrics(metrics_config)
 
     ready_event = multiprocessing.Event()
     metrics_proc = multiprocessing.Process(

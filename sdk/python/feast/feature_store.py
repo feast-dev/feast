@@ -152,6 +152,45 @@ def _get_track_materialization():
     return _track_materialization
 
 
+def _maybe_start_metrics_server(
+    store: "FeatureStore",
+    metrics: bool,
+    start_monitors: bool = True,
+) -> bool:
+    """Start the Prometheus metrics server or worker monitors when enabled.
+
+    When ``_FEAST_PARENT_METRICS_SERVER=1``, the parent process already owns
+    the shared metrics HTTP listener, so this child initializes its metric
+    flags and per-process monitors without binding port 8000 again.
+    """
+    fs_cfg = getattr(store.config, "feature_server", None)
+    metrics_cfg = getattr(fs_cfg, "metrics", None)
+    metrics_from_config = getattr(metrics_cfg, "enabled", False) is True
+
+    if os.environ.get("_FEAST_PARENT_METRICS_SERVER") == "1":
+        from feast import metrics as feast_metrics
+
+        flags = feast_metrics.build_metrics_flags(metrics_cfg)
+        feast_metrics.configure_metrics(flags)
+        feast_metrics.init_worker_monitoring()
+        feast_metrics.init_worker_freshness_monitoring(store)
+        return True
+
+    if metrics or metrics_from_config:
+        from feast import metrics as feast_metrics
+
+        flags = feast_metrics.build_metrics_flags(metrics_cfg)
+        feast_metrics.start_metrics_server(
+            store,
+            metrics_config=flags,
+            start_resource_monitoring=start_monitors,
+            start_freshness_monitoring=start_monitors,
+        )
+        return True
+
+    return False
+
+
 warnings.simplefilter("once", DeprecationWarning)
 
 _UNSET = object()
@@ -4899,6 +4938,7 @@ class FeatureStore:
         tls_key_path: str = "",
         tls_cert_path: str = "",
         cors_origins: Optional[List[str]] = None,
+        metrics: bool = False,
     ) -> None:
         """Start the UI server locally"""
         if flags_helper.is_test():
@@ -4907,6 +4947,7 @@ class FeatureStore:
                 "We do not guarantee that future changes will maintain backward compatibility.",
                 RuntimeWarning,
             )
+        _maybe_start_metrics_server(self, metrics=metrics)
         ui_server.start_server(
             self,
             host=host,
@@ -4925,9 +4966,11 @@ class FeatureStore:
         tls_cert_path: str = "",
         rest_api: bool = False,
         host: str = "::",
+        metrics: bool = False,
     ) -> None:
         """Start registry server locally on a given port. `host` only applies
         to the REST server (rest_api=True); defaults to dual-stack "::"."""
+        _maybe_start_metrics_server(self, metrics=metrics)
         if rest_api:
             from feast.api.registry.rest import rest_registry_server
 
