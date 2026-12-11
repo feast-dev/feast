@@ -261,19 +261,9 @@ class DaskOfflineStore(OfflineStore):
                 not hasattr(entity_df_event_timestamp_col_type, "tz")
                 or entity_df_event_timestamp_col_type.tz != pytz.UTC
             ):
-                # Make sure all event timestamp fields are tz-aware. We default tz-naive fields to UTC
-                entity_df_with_features[entity_df_event_timestamp_col] = (
-                    entity_df_with_features[entity_df_event_timestamp_col].apply(
-                        lambda x: (
-                            x
-                            if x.tzinfo is not None
-                            else x.replace(tzinfo=timezone.utc)
-                        )
-                    )
-                )
-
                 # Convert event timestamp column to datetime and normalize time zone to UTC
                 # This is necessary to avoid issues with pd.merge_asof
+                # Tz-naive timestamps are treated as UTC
                 if isinstance(entity_df_with_features, dd.DataFrame):
                     entity_df_with_features[entity_df_event_timestamp_col] = (
                         dd.to_datetime(
@@ -1138,7 +1128,7 @@ def _get_entity_df_event_timestamp_range(
     entity_df_event_timestamp = entity_df.loc[
         :, entity_df_event_timestamp_col
     ].infer_objects()
-    if pd.api.types.is_string_dtype(entity_df_event_timestamp):
+    if not pd.api.types.is_datetime64_any_dtype(entity_df_event_timestamp):
         entity_df_event_timestamp = pd.to_datetime(entity_df_event_timestamp, utc=True)
 
     return (
