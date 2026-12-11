@@ -149,7 +149,14 @@ def apply_sorting(objects: List[Any], sort_by: str, sort_order: str) -> List[Any
         return objects
 
 
-def _build_any_feature_view_proto(feature_view: BaseFeatureView):
+def with_spec_project(proto, project: str):
+    # Python objects never set spec.project; fill it on the fresh proto only.
+    if not proto.spec.project:
+        proto.spec.project = project
+    return proto
+
+
+def _build_any_feature_view_proto(feature_view: BaseFeatureView, project: str = ""):
     from feast.labeling.label_view import LabelView
 
     if isinstance(feature_view, StreamFeatureView):
@@ -166,6 +173,9 @@ def _build_any_feature_view_proto(feature_view: BaseFeatureView):
         feature_view_proto = feature_view.to_proto()
     else:
         raise ValueError(f"Unexpected feature view type: {type(feature_view)}")
+
+    if project:
+        with_spec_project(feature_view_proto, project)
 
     return RegistryServer_pb2.AnyFeatureView(
         feature_view=feature_view_proto if arg_name == "feature_view" else None,
@@ -290,12 +300,6 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 actions=AuthzedAction.DESCRIBE,
             )
 
-        def with_project(proto, project_name: str):
-            # Python objects never set spec.project; fill it on the fresh proto only.
-            if not proto.spec.project:
-                proto.spec.project = project_name
-            return proto
-
         registry_proto = RegistryProto()
 
         for project in describable(self.proxied_registry.list_projects()):
@@ -306,7 +310,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 self.proxied_registry.list_entities(project=project_name)
             ):
                 registry_proto.entities.append(
-                    with_project(entity.to_proto(), project_name)
+                    with_spec_project(entity.to_proto(), project_name)
                 )
 
             for data_source in describable(
@@ -318,42 +322,42 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 self.proxied_registry.list_feature_views(project=project_name)
             ):
                 registry_proto.feature_views.append(
-                    with_project(feature_view.to_proto(), project_name)
+                    with_spec_project(feature_view.to_proto(), project_name)
                 )
 
             for stream_feature_view in describable(
                 self.proxied_registry.list_stream_feature_views(project=project_name)
             ):
                 registry_proto.stream_feature_views.append(
-                    with_project(stream_feature_view.to_proto(), project_name)
+                    with_spec_project(stream_feature_view.to_proto(), project_name)
                 )
 
             for on_demand_feature_view in describable(
                 self.proxied_registry.list_on_demand_feature_views(project=project_name)
             ):
                 registry_proto.on_demand_feature_views.append(
-                    with_project(on_demand_feature_view.to_proto(), project_name)
+                    with_spec_project(on_demand_feature_view.to_proto(), project_name)
                 )
 
             for label_view in describable(
                 self.proxied_registry.list_label_views(project=project_name)
             ):
                 registry_proto.label_views.append(
-                    with_project(label_view.to_proto(), project_name)
+                    with_spec_project(label_view.to_proto(), project_name)
                 )
 
             for feature_service in describable(
                 self.proxied_registry.list_feature_services(project=project_name)
             ):
                 registry_proto.feature_services.append(
-                    with_project(feature_service.to_proto(), project_name)
+                    with_spec_project(feature_service.to_proto(), project_name)
                 )
 
             for saved_dataset in describable(
                 self.proxied_registry.list_saved_datasets(project=project_name)
             ):
                 registry_proto.saved_datasets.append(
-                    with_project(saved_dataset.to_proto(), project_name)
+                    with_spec_project(saved_dataset.to_proto(), project_name)
                 )
 
             for validation_reference in describable(
@@ -367,7 +371,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 self.proxied_registry.list_permissions(project=project_name)
             ):
                 registry_proto.permissions.append(
-                    with_project(permission.to_proto(), project_name)
+                    with_spec_project(permission.to_proto(), project_name)
                 )
 
         # Carry the registry's real last_updated/version_id rather than stamping "now":
@@ -399,7 +403,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         return Empty()
 
     def GetEntity(self, request: RegistryServer_pb2.GetEntityRequest, context):
-        return assert_permissions(
+        proto = assert_permissions(
             self.proxied_registry.get_entity(
                 name=request.name,
                 project=request.project,
@@ -407,6 +411,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListEntities(self, request: RegistryServer_pb2.ListEntitiesRequest, context):
         paginated_entities, pagination_metadata = apply_pagination_and_sorting(
@@ -426,7 +431,10 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         return RegistryServer_pb2.ListEntitiesResponse(
-            entities=[entity.to_proto() for entity in paginated_entities],
+            entities=[
+                with_spec_project(entity.to_proto(), request.project)
+                for entity in paginated_entities
+            ],
             pagination=pagination_metadata,
         )
 
@@ -619,7 +627,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def GetFeatureView(
         self, request: RegistryServer_pb2.GetFeatureViewRequest, context
     ):
-        return assert_permissions(
+        proto = assert_permissions(
             self.proxied_registry.get_feature_view(
                 name=request.name,
                 project=request.project,
@@ -627,6 +635,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def GetAnyFeatureView(
         self, request: RegistryServer_pb2.GetAnyFeatureViewRequest, context
@@ -645,7 +654,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.GetAnyFeatureViewResponse(
             any_feature_view=_build_any_feature_view_proto(
-                cast(BaseFeatureView, feature_view)
+                cast(BaseFeatureView, feature_view), project=request.project
             )
         )
 
@@ -737,7 +746,8 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListFeatureViewsResponse(
             feature_views=[
-                feature_view.to_proto() for feature_view in paginated_feature_views
+                with_spec_project(feature_view.to_proto(), request.project)
+                for feature_view in paginated_feature_views
             ],
             pagination=pagination_metadata,
         )
@@ -884,7 +894,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListAllFeatureViewsResponse(
             feature_views=[
-                _build_any_feature_view_proto(cast(BaseFeatureView, feature_view))
+                _build_any_feature_view_proto(
+                    cast(BaseFeatureView, feature_view), project=request.project
+                )
                 for feature_view in paginated_feature_views
             ],
             pagination=pagination_metadata,
@@ -920,7 +932,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def GetStreamFeatureView(
         self, request: RegistryServer_pb2.GetStreamFeatureViewRequest, context
     ):
-        return assert_permissions(
+        proto = assert_permissions(
             resource=self.proxied_registry.get_stream_feature_view(
                 name=request.name,
                 project=request.project,
@@ -928,6 +940,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListStreamFeatureViews(
         self, request: RegistryServer_pb2.ListStreamFeatureViewsRequest, context
@@ -953,7 +966,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListStreamFeatureViewsResponse(
             stream_feature_views=[
-                stream_feature_view.to_proto()
+                with_spec_project(stream_feature_view.to_proto(), request.project)
                 for stream_feature_view in paginated_stream_feature_views
             ],
             pagination=pagination_metadata,
@@ -962,7 +975,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def GetOnDemandFeatureView(
         self, request: RegistryServer_pb2.GetOnDemandFeatureViewRequest, context
     ):
-        return assert_permissions(
+        proto = assert_permissions(
             resource=self.proxied_registry.get_on_demand_feature_view(
                 name=request.name,
                 project=request.project,
@@ -970,6 +983,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListOnDemandFeatureViews(
         self, request: RegistryServer_pb2.ListOnDemandFeatureViewsRequest, context
@@ -995,14 +1009,14 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListOnDemandFeatureViewsResponse(
             on_demand_feature_views=[
-                on_demand_feature_view.to_proto()
+                with_spec_project(on_demand_feature_view.to_proto(), request.project)
                 for on_demand_feature_view in paginated_on_demand_feature_views
             ],
             pagination=pagination_metadata,
         )
 
     def GetLabelView(self, request: RegistryServer_pb2.GetLabelViewRequest, context):
-        return assert_permissions(
+        proto = assert_permissions(
             resource=self.proxied_registry.get_label_view(
                 name=request.name,
                 project=request.project,
@@ -1010,6 +1024,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListLabelViews(
         self, request: RegistryServer_pb2.ListLabelViewsRequest, context
@@ -1031,7 +1046,10 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         return RegistryServer_pb2.ListLabelViewsResponse(
-            label_views=[label_view.to_proto() for label_view in paginated_label_views],
+            label_views=[
+                with_spec_project(label_view.to_proto(), request.project)
+                for label_view in paginated_label_views
+            ],
             pagination=pagination_metadata,
         )
 
@@ -1058,7 +1076,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def GetFeatureService(
         self, request: RegistryServer_pb2.GetFeatureServiceRequest, context
     ):
-        return assert_permissions(
+        proto = assert_permissions(
             resource=self.proxied_registry.get_feature_service(
                 name=request.name,
                 project=request.project,
@@ -1066,6 +1084,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListFeatureServices(
         self, request: RegistryServer_pb2.ListFeatureServicesRequest, context
@@ -1105,7 +1124,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListFeatureServicesResponse(
             feature_services=[
-                feature_service.to_proto()
+                with_spec_project(feature_service.to_proto(), request.project)
                 for feature_service in paginated_feature_services
             ],
             pagination=pagination_metadata,
@@ -1154,7 +1173,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def GetSavedDataset(
         self, request: RegistryServer_pb2.GetSavedDatasetRequest, context
     ):
-        return assert_permissions(
+        proto = assert_permissions(
             self.proxied_registry.get_saved_dataset(
                 name=request.name,
                 project=request.project,
@@ -1162,6 +1181,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListSavedDatasets(
         self, request: RegistryServer_pb2.ListSavedDatasetsRequest, context
@@ -1188,7 +1208,8 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         return RegistryServer_pb2.ListSavedDatasetsResponse(
             saved_datasets=[
-                saved_dataset.to_proto() for saved_dataset in paginated_saved_datasets
+                with_spec_project(saved_dataset.to_proto(), request.project)
+                for saved_dataset in paginated_saved_datasets
             ],
             pagination=pagination_metadata,
         )
@@ -1776,7 +1797,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         return Empty()
 
     def GetPermission(self, request: RegistryServer_pb2.GetPermissionRequest, context):
-        return assert_permissions(
+        proto = assert_permissions(
             self.proxied_registry.get_permission(
                 name=request.name,
                 project=request.project,
@@ -1784,6 +1805,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             ),
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
+        return with_spec_project(proto, request.project)
 
     def ListPermissions(
         self, request: RegistryServer_pb2.ListPermissionsRequest, context
@@ -1805,7 +1827,10 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         return RegistryServer_pb2.ListPermissionsResponse(
-            permissions=[permission.to_proto() for permission in paginated_permissions],
+            permissions=[
+                with_spec_project(permission.to_proto(), request.project)
+                for permission in paginated_permissions
+            ],
             pagination=pagination_metadata,
         )
 
