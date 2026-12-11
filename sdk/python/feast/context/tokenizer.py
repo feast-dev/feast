@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CHARS_PER_TOKEN = 4
 
 #: Quoted in error messages when tiktoken is missing.
-TIKTOKEN_INSTALL_HINT = "pip install 'feast[llm]'"
+TIKTOKEN_INSTALL_HINT = "the llm-openai extra (feast[llm-openai])"
 
 #: How many recent texts a tiktoken tokenizer keeps the tokens of, and the
 #: lengths worth it: shorter ones encode cheaply, and longer ones would hold
