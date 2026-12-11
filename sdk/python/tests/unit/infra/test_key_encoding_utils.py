@@ -349,3 +349,122 @@ def test_multi_key_non_ascii_prefix_compatibility():
     assert full_result[:prefix_len] == prefix_result, (
         "Multi-key prefix mismatch with non-ASCII"
     )
+
+
+@pytest.mark.parametrize(
+    "join_keys, values",
+    [
+        (["user"], [ValueProto(int32_val=-7)]),
+        (["user"], [ValueProto(string_val="driver-0001")]),
+        (["user"], [ValueProto(string_val="")]),
+        (["user"], [ValueProto(bytes_val=b"\x00\x01\x02")]),
+        (["user"], [ValueProto(unix_timestamp_val=1700000000)]),
+        (["user"], [ValueProto(uuid_val="12345678-1234-5678-1234-567812345678")]),
+        (["a", "b"], [ValueProto(int64_val=1), ValueProto(int64_val=2)]),
+        (["b", "a"], [ValueProto(string_val="x"), ValueProto(int32_val=3)]),
+        (
+            ["user_id", "用户会话", "session_id"],
+            [
+                ValueProto(string_val="u1"),
+                ValueProto(string_val="s1"),
+                ValueProto(int64_val=5),
+            ],
+        ),
+    ],
+)
+def test_reserialize_entity_v2_key_to_v3_matches_v3_serialization(join_keys, values):
+    entity_key = EntityKeyProto(join_keys=join_keys, entity_values=values)
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    expected = serialize_entity_key(entity_key, entity_key_serialization_version=3)
+    assert reserialize_entity_v2_key_to_v3(serialized_key_v2) == expected
+    assert reserialize_entity_v2_key_to_v3(serialized_key_v2, join_keys) == expected
+
+
+@pytest.mark.parametrize("truncate_by", [1, 5])
+def test_reserialize_entity_v2_key_to_v3_rejects_truncated_key(truncate_by):
+    entity_key = EntityKeyProto(
+        join_keys=["user"], entity_values=[ValueProto(int64_val=1)]
+    )
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    with pytest.raises(ValueError):
+        reserialize_entity_v2_key_to_v3(serialized_key_v2[:-truncate_by])
+
+
+def test_reserialize_entity_v2_key_to_v3_rejects_v3_key():
+    entity_key = EntityKeyProto(
+        join_keys=["a", "b"],
+        entity_values=[ValueProto(int64_val=1), ValueProto(int64_val=2)],
+    )
+    serialized_key_v3 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=3
+    )
+
+    with pytest.raises(ValueError):
+        reserialize_entity_v2_key_to_v3(serialized_key_v3)
+
+
+# Two valid readings of the same v2 bytes: one entity with the single key "a" and a
+# 354-byte string value, or one entity with keys "a" and "b" (300 x bytes, 41 y chars).
+_AMBIGUOUS_SINGLE_KEY = EntityKeyProto(
+    join_keys=["a"],
+    entity_values=[
+        ValueProto(
+            string_val="\x00\x2c\x01\x00\x00"
+            + "x" * 300
+            + "\x02\x00\x00\x00\x29\x00\x00\x00"
+            + "y" * 41
+        )
+    ],
+)
+_AMBIGUOUS_TWO_KEYS = EntityKeyProto(
+    join_keys=["a", "b"],
+    entity_values=[ValueProto(bytes_val=b"x" * 300), ValueProto(string_val="y" * 41)],
+)
+
+
+@pytest.mark.parametrize(
+    "entity_key",
+    [_AMBIGUOUS_SINGLE_KEY, _AMBIGUOUS_TWO_KEYS],
+    ids=["one_key", "two_keys"],
+)
+def test_reserialize_entity_v2_key_to_v3_ambiguous_bytes_use_join_keys(entity_key):
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    assert serialized_key_v2 == serialize_entity_key(
+        _AMBIGUOUS_SINGLE_KEY
+        if entity_key is _AMBIGUOUS_TWO_KEYS
+        else _AMBIGUOUS_TWO_KEYS,
+        entity_key_serialization_version=2,
+    )
+    assert reserialize_entity_v2_key_to_v3(
+        serialized_key_v2, list(entity_key.join_keys)
+    ) == serialize_entity_key(entity_key, entity_key_serialization_version=3)
+
+
+def test_reserialize_entity_v2_key_to_v3_ambiguous_bytes_without_join_keys_raises():
+    serialized_key_v2 = serialize_entity_key(
+        _AMBIGUOUS_TWO_KEYS, entity_key_serialization_version=2
+    )
+
+    with pytest.raises(ValueError, match="Ambiguous"):
+        reserialize_entity_v2_key_to_v3(serialized_key_v2)
+
+
+def test_reserialize_entity_v2_key_to_v3_rejects_other_join_keys():
+    entity_key = EntityKeyProto(
+        join_keys=["user"], entity_values=[ValueProto(int64_val=1)]
+    )
+    serialized_key_v2 = serialize_entity_key(
+        entity_key, entity_key_serialization_version=2
+    )
+
+    with pytest.raises(ValueError):
+        reserialize_entity_v2_key_to_v3(serialized_key_v2, ["driver"])

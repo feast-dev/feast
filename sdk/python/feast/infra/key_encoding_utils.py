@@ -1,6 +1,6 @@
 import struct
 import warnings
-from typing import List, Tuple, Union
+from typing import Iterator, List, Sequence, Tuple, Union
 
 from google.protobuf.internal.containers import RepeatedScalarFieldContainer
 
@@ -82,45 +82,107 @@ def serialize_entity_key_prefix(
     return b"".join(output)
 
 
+def _parse_v2_values(
+    data: bytes, offset: int, num_values: int
+) -> Union[List[ValueProto], None]:
+    """Parse the value section of a version 2 entity key, or return None if it is not one."""
+    values: List[ValueProto] = []
+    while offset < len(data):
+        if offset + 8 > len(data):
+            return None
+        value_type, value_length = struct.unpack_from("<II", data, offset)
+        offset += 8
+        if offset + value_length > len(data):
+            return None
+        try:
+            values.append(
+                _deserialize_value(value_type, data[offset : offset + value_length])
+            )
+        except (ValueError, struct.error):
+            return None
+        offset += value_length
+    return values if len(values) == num_values else None
+
+
+def _split_entity_key_v2(
+    data: bytes,
+    offset: int = 0,
+    keys: Union[List[str], None] = None,
+    expected_keys: Union[Sequence[str], None] = None,
+) -> Iterator[Tuple[List[str], List[ValueProto]]]:
+    """
+    Yield every way a version 2 serialized entity key splits into join keys and values.
+
+    Version 2 stores each join key as a string type tag followed by the raw key bytes
+    without a length prefix, so where a key ends can only be told by checking that the
+    rest of the buffer parses as that many (type, length, value) triples.
+
+    The v2 bytes can be ambiguous: a one-character join key name followed by the type
+    of the next value can itself look like the start of a (type, length) header, so the
+    same buffer can be a valid entity key with several join keys and a valid one with
+    fewer. When expected_keys (the entity's join keys) is given, only the split with
+    exactly those keys is produced.
+    """
+    keys = keys or []
+    if data[offset : offset + 4] != struct.pack("<I", ValueType.STRING):
+        return
+    start = offset + 4
+    for end in range(start, len(data) + 1):
+        try:
+            key = data[start:end].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if "\x00" in key:
+            # join key names never contain NUL, so this is not a version 2 key
+            break
+        if keys and key < keys[-1]:
+            # version 2 writes the keys sorted
+            continue
+        if expected_keys is not None and (
+            len(keys) >= len(expected_keys) or key != expected_keys[len(keys)]
+        ):
+            continue
+        yield from _split_entity_key_v2(data, end, keys + [key], expected_keys)
+        if expected_keys is not None and len(keys) + 1 != len(expected_keys):
+            continue
+        values = _parse_v2_values(data, end, len(keys) + 1)
+        if values is not None:
+            yield keys + [key], values
+
+
 def reserialize_entity_v2_key_to_v3(
     serialized_key_v2: bytes,
+    join_keys: Union[Sequence[str], None] = None,
 ) -> bytes:
     """
     Deserialize version 2 entity key and reserialize it to version 3.
 
+    Version 2 has no length prefix on join key names, so some buffers are valid for
+    more than one set of join keys (for example one entity with a single key `a`, and
+    another with keys `a` and `b`). Pass the entity's join keys to pick the right
+    reading; without them, an ambiguous buffer raises instead of guessing.
+
     Args:
         serialized_key_v2: serialized entity key of version 2
+        join_keys: join keys of the entity the key belongs to, in any order
 
     Returns: bytes of the serialized entity key in version 3
+
+    Raises:
+        ValueError: if the bytes are not a version 2 entity key (with these join
+            keys), or if they are ambiguous and join_keys was not given
     """
-    offset = 0
-    keys = []
-    values = []
-    num_keys = 1
-    for _ in range(num_keys):
-        value_type = struct.unpack_from("<I", serialized_key_v2, offset)[0]
-        offset += 4
-        print(f"Value Type: {value_type}")
-
-        fixed_tail_size = 4 + 4 + 8
-        string_end = len(serialized_key_v2) - fixed_tail_size
-
-        key = serialized_key_v2[offset:string_end].decode("utf-8")
-        keys.append(key)
-        offset = string_end
-
-    while offset < len(serialized_key_v2):
-        (value_type,) = struct.unpack_from("<I", serialized_key_v2, offset)
-        offset += 4
-
-        (value_length,) = struct.unpack_from("<I", serialized_key_v2, offset)
-        offset += 4
-
-        # Read the value based on its type and length
-        value_bytes = serialized_key_v2[offset : offset + value_length]
-        value = _deserialize_value(value_type, value_bytes)
-        values.append(value)
-        offset += value_length
+    expected = sorted(join_keys) if join_keys is not None else None
+    splits = list(_split_entity_key_v2(serialized_key_v2, expected_keys=expected))
+    if not splits:
+        raise ValueError("Invalid serialized entity key of version 2")
+    if len(splits) > 1:
+        raise ValueError(
+            "Ambiguous serialized entity key of version 2: it is valid for join keys "
+            + " or ".join(str(keys) for keys, _ in splits)
+            + ". Pass join_keys to choose."
+        )
+    keys, values = splits[0]
 
     return serialize_entity_key(
         EntityKeyProto(join_keys=keys, entity_values=values),

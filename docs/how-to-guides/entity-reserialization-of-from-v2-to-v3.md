@@ -26,7 +26,7 @@ In short, you need to iterate through all the feature views in your Feast reposi
 
 ### 4. Reserialize Entity Keys
 
-    Use the reserialize_entity_v2_key_to_v3 function to convert the serialized keys from version 2 to version 3. Use [entity key encoding utils](https://github.com/feast-dev/feast/blob/master/sdk/python/feast/infra/key_encoding_utils.py) function `reserialize_entity_v2_key_to_v3`.
+    Use the reserialize_entity_v2_key_to_v3 function to convert the serialized keys from version 2 to version 3. Use [entity key encoding utils](https://github.com/feast-dev/feast/blob/master/sdk/python/feast/infra/key_encoding_utils.py) function `reserialize_entity_v2_key_to_v3`. Pass the entity's join keys (`join_keys=`): version 2 bytes do not always identify the join keys on their own, and without them an ambiguous key raises a `ValueError` instead of being guessed.
 
 ### 5. Update the Online/offline Store
 
