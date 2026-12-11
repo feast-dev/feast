@@ -244,7 +244,5 @@ class TestFallback:
         assert any("tiktoken" in record.message for record in caplog.records)
 
     def test_fallback_disabled_raises(self, no_tiktoken):
-        with pytest.raises(
-            TokenizerUnavailableError, match=r"pip install 'feast\[llm\]'"
-        ):
+        with pytest.raises(TokenizerUnavailableError, match=r"feast\[llm-openai\]"):
             get_tokenizer(TokenizerName.CL100K_BASE, fallback=False)
