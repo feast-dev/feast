@@ -327,6 +327,16 @@ def test_remote_online_store_read_write(auth_config, tls_mode):
                 policy=RoleBasedPolicy(roles=["writer"]),
                 actions=[AuthzedAction.WRITE_ONLINE],
             ),
+            Permission(
+                name="online_store_update_perm",
+                types=[FeatureView, Entity],
+                policy=RoleBasedPolicy(roles=["writer"]),
+                actions=[
+                    AuthzedAction.CREATE,
+                    AuthzedAction.DESCRIBE,
+                    AuthzedAction.UPDATE,
+                ],
+            ),
         ]
         server_store, server_url, registry_path = (
             _create_server_store_spin_feature_server(

@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import base64
 import json
 import logging
 import uuid as uuid_module
@@ -764,7 +765,39 @@ class RemoteOnlineStore(OnlineStore):
         entities_to_keep: Sequence[Entity],
         partial: bool,
     ):
-        pass
+        """
+        Creates and deletes the online tables on the remote feature server.
+        """
+        from feast.registry_server import _build_any_feature_view_proto
+
+        def encode(message) -> str:
+            return base64.b64encode(message.SerializeToString()).decode("ascii")
+
+        req_body = {
+            "tables_to_delete": [
+                encode(_build_any_feature_view_proto(t)) for t in tables_to_delete
+            ],
+            "tables_to_keep": [
+                encode(_build_any_feature_view_proto(t)) for t in tables_to_keep
+            ],
+            "entities_to_delete": [encode(e.to_proto()) for e in entities_to_delete],
+            "entities_to_keep": [encode(e.to_proto()) for e in entities_to_keep],
+            "partial": partial,
+        }
+
+        response = post_remote_online_store_update(config=config, req_body=req_body)
+
+        if response.status_code == 404:
+            # A feature server older than this client has no such endpoint.
+            logger.warning(
+                "The feature server cannot update the online store, so the online "
+                "tables were not created or deleted. Upgrade the feature server."
+            )
+            return
+        if response.status_code != 200:
+            error_msg = f"Unable to update the online store using feature server API. Error_code={response.status_code}, error_message={response.text}"
+            logger.error(error_msg)
+            raise RuntimeError(error_msg)
 
     def teardown(
         self,
@@ -830,6 +863,17 @@ def post_remote_online_write(
     session: requests.Session, config: RepoConfig, req_body: dict
 ) -> requests.Response:
     url = f"{config.online_store.path}/write-to-online-store"
+    if config.online_store.cert:
+        return session.post(url, json=req_body, verify=config.online_store.cert)
+    else:
+        return session.post(url, json=req_body)
+
+
+@rest_error_handling_decorator
+def post_remote_online_store_update(
+    session: requests.Session, config: RepoConfig, req_body: dict
+) -> requests.Response:
+    url = f"{config.online_store.path}/update-online-store"
     if config.online_store.cert:
         return session.post(url, json=req_body, verify=config.online_store.cert)
     else:

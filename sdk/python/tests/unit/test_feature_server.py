@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import json
+import sqlite3
 import sys
 import time
 from collections import Counter
@@ -27,6 +28,7 @@ from feast.data_source import PushMode
 from feast.errors import PushSourceNotFoundException
 from feast.feature_server import get_app
 from feast.feature_store import FeatureStore
+from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStoreConfig
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.infra.registry.registry import Registry
 from feast.online_response import OnlineResponse
@@ -971,3 +973,48 @@ def test_get_online_features_serves_non_finite_float(store_and_client, non_finit
     assert body["results"][ix]["values"] == [
         "Infinity" if non_finite > 0 else "-Infinity"
     ]
+
+
+def test_remote_online_store_update_creates_table_on_server(tmp_path):
+    store = _build_push_feature_store(tmp_path)
+    client = TestClient(get_app(store))
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    trips = FeatureView(
+        name="driver_trips",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="trips", dtype=Int64), Field(name="driver_id", dtype=Int64)],
+        online=True,
+        source=FileSource(
+            path=str(tmp_path / "trips.parquet"), timestamp_field="event_timestamp"
+        ),
+    )
+    client_config = RepoConfig(
+        project=store.project,
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        online_store=RemoteOnlineStoreConfig(path="http://localhost:6566"),
+        entity_key_serialization_version=3,
+    )
+
+    with patch(
+        "feast.infra.online_stores.remote.post_remote_online_store_update",
+        side_effect=lambda config, req_body: client.post(
+            "/update-online-store", json=req_body
+        ),
+    ):
+        RemoteOnlineStore().update(
+            config=client_config,
+            tables_to_delete=[],
+            tables_to_keep=[trips],
+            entities_to_delete=[],
+            entities_to_keep=[driver],
+            partial=True,
+        )
+
+    with sqlite3.connect(tmp_path / "online.db") as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert "test_feature_server_driver_trips" in tables
