@@ -31,6 +31,7 @@ from feast.feature_store import FeatureStore
 from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStoreConfig
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.infra.registry.registry import Registry
+from feast.infra.registry.sql import SqlRegistryConfig
 from feast.online_response import OnlineResponse
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
@@ -1102,3 +1103,59 @@ def test_remote_online_store_delete_uses_registered_tags(tmp_path):
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
     assert "test_feature_server_team_b_trips" in tables
+
+
+def test_remote_apply_drops_table_of_deleted_view(tmp_path):
+    # A SQL registry saves each delete at once, so the feature server sees the
+    # registry exactly as the client left it when the drop request arrives.
+    registry = SqlRegistryConfig(
+        registry_type="sql", path=f"sqlite:///{tmp_path / 'registry.db'}"
+    )
+    server_store = FeatureStore(
+        repo_path=str(tmp_path),
+        config=RepoConfig(
+            project="test_feature_server",
+            registry=registry,
+            provider="local",
+            online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+            entity_key_serialization_version=3,
+        ),
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    trips = FeatureView(
+        name="driver_trips",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="trips", dtype=Int64), Field(name="driver_id", dtype=Int64)],
+        online=True,
+        source=FileSource(
+            path=str(tmp_path / "trips.parquet"), timestamp_field="event_timestamp"
+        ),
+    )
+    server_store.apply([driver, trips])
+    client = TestClient(get_app(server_store))
+    client_store = FeatureStore(
+        repo_path=str(tmp_path),
+        config=RepoConfig(
+            project="test_feature_server",
+            registry=registry,
+            provider="local",
+            online_store=RemoteOnlineStoreConfig(path="http://localhost:6566"),
+            entity_key_serialization_version=3,
+        ),
+    )
+
+    with patch(
+        "feast.infra.online_stores.remote.post_remote_online_store_update",
+        side_effect=lambda config, req_body: client.post(
+            "/update-online-store", json=req_body
+        ),
+    ):
+        client_store.apply([], objects_to_delete=[trips], partial=False)
+
+    with sqlite3.connect(tmp_path / "online.db") as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    assert "test_feature_server_driver_trips" not in tables
