@@ -193,6 +193,14 @@ class OnlineResponse:
         return tensor_dict
 
 
+def _first_collection_item(values: List[Any]) -> Any:
+    """Return the first non-None element of any list or set in ``values``."""
+    return next(
+        (e for v in values if isinstance(v, (list, set)) for e in v if e is not None),
+        None,
+    )
+
+
 def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any]]:
     """Convert uuid.UUID objects and sets to Arrow-compatible types."""
     for key, values in result.items():
@@ -202,7 +210,8 @@ def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any
                 str(v) if isinstance(v, uuid_module.UUID) else v for v in values
             ]
         elif isinstance(first_valid, list):
-            inner = next((e for e in first_valid if e is not None), None)
+            # The first list may be empty, so look past it for an element.
+            inner = _first_collection_item(values)
             if isinstance(inner, uuid_module.UUID):
                 result[key] = [
                     [str(e) if isinstance(e, uuid_module.UUID) else e for e in v]
@@ -211,7 +220,7 @@ def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any
                     for v in values
                 ]
         elif isinstance(first_valid, set):
-            inner = next((e for e in first_valid if e is not None), None)
+            inner = _first_collection_item(values)
             if isinstance(inner, uuid_module.UUID):
                 result[key] = [
                     [str(e) for e in v] if isinstance(v, set) else v for v in values
