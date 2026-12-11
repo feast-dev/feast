@@ -35,20 +35,23 @@ from feast.stream_feature_view import StreamFeatureView
 
 def extract_base_feature_view(
     any_feature_view: RegistryServer_pb2.AnyFeatureView,
+    skip_udf: bool = False,
 ) -> BaseFeatureView:
     from feast.labeling.label_view import LabelView
 
     feature_view_type = any_feature_view.WhichOneof("any_feature_view")
     feature_view: BaseFeatureView
     if feature_view_type == "feature_view":
-        feature_view = FeatureView.from_proto(any_feature_view.feature_view)
+        feature_view = FeatureView.from_proto(
+            any_feature_view.feature_view, skip_udf=skip_udf
+        )
     elif feature_view_type == "on_demand_feature_view":
         feature_view = OnDemandFeatureView.from_proto(
-            any_feature_view.on_demand_feature_view
+            any_feature_view.on_demand_feature_view, skip_udf=skip_udf
         )
     elif feature_view_type == "stream_feature_view":
         feature_view = StreamFeatureView.from_proto(
-            any_feature_view.stream_feature_view
+            any_feature_view.stream_feature_view, skip_udf=skip_udf
         )
     elif feature_view_type == "label_view":
         feature_view = LabelView.from_proto(any_feature_view.label_view)

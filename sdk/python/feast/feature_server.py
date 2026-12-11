@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import base64
 import functools
 import gc
 import os
@@ -26,7 +27,18 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib import resources as importlib_resources
 from types import SimpleNamespace
-from typing import Any, DefaultDict, Dict, List, NamedTuple, Optional, Set, Union
+from typing import (
+    Any,
+    Callable,
+    DefaultDict,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Union,
+    cast,
+)
 
 import pandas as pd
 from dateutil import parser
@@ -47,8 +59,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 import feast
+from feast import Entity, proto_json, utils
 from feast import metrics as feast_metrics
-from feast import proto_json, utils
+from feast.base_feature_view import BaseFeatureView
 from feast.constants import DEFAULT_FEATURE_SERVER_REGISTRY_TTL
 from feast.data_source import PushMode
 from feast.errors import (
@@ -61,9 +74,11 @@ from feast.feature_view import FeatureViewState
 from feast.feature_view_utils import get_feature_view_from_feature_store
 from feast.filter_models import ComparisonFilter, CompoundFilter
 from feast.infra.feature_servers.base_config import MetricsConfig
+from feast.infra.registry.remote import extract_base_feature_view
 from feast.permissions.action import WRITE, AuthzedAction
 from feast.permissions.security_manager import (
     assert_permissions,
+    assert_permissions_to_update,
     get_security_manager,
     is_auth_necessary,
 )
@@ -74,6 +89,8 @@ from feast.permissions.server.utils import (
     init_security_manager,
     str_to_auth_manager_type,
 )
+from feast.protos.feast.core.Entity_pb2 import Entity as EntityProto
+from feast.protos.feast.registry import RegistryServer_pb2
 from feast.tracing import TracingMiddleware, setup_tracing, tracing_requested
 from feast.vector_store_utils import VectorStoreRegistry, build_vector_store_object
 
@@ -84,6 +101,20 @@ class WriteToFeatureStoreRequest(BaseModel):
     df: dict
     allow_registry_cache: bool = True
     transform_on_write: bool = True
+
+
+class UpdateOnlineStoreRequest(BaseModel):
+    """Online store changes sent by a client whose online store is ``remote``.
+
+    Feature views are base64-encoded ``AnyFeatureView`` protos and entities are
+    base64-encoded ``Entity`` protos.
+    """
+
+    tables_to_delete: List[str] = []
+    tables_to_keep: List[str] = []
+    entities_to_delete: List[str] = []
+    entities_to_keep: List[str] = []
+    partial: bool = True
 
 
 class PushFeaturesRequest(BaseModel):
@@ -1012,6 +1043,50 @@ def get_app(
             df=df,
             allow_registry_cache=allow_registry_cache,
             transform_on_write=request.transform_on_write,
+        )
+
+    @app.post("/update-online-store", dependencies=[Depends(inject_user_details)])
+    async def update_online_store(request: UpdateOnlineStoreRequest) -> None:
+        # A client whose online store is "remote" cannot create or drop the
+        # online tables itself, so its apply sends the changes here.
+        # skip_udf: never unpickle a UDF that a client sent.
+        def to_view(encoded: str) -> BaseFeatureView:
+            return extract_base_feature_view(
+                RegistryServer_pb2.AnyFeatureView.FromString(base64.b64decode(encoded)),
+                skip_udf=True,
+            )
+
+        def to_entity(encoded: str) -> Entity:
+            return Entity.from_proto(EntityProto.FromString(base64.b64decode(encoded)))
+
+        tables_to_keep = [to_view(t) for t in request.tables_to_keep]
+        tables_to_delete = [to_view(t) for t in request.tables_to_delete]
+        entities_to_keep = [to_entity(e) for e in request.entities_to_keep]
+        entities_to_delete = [to_entity(e) for e in request.entities_to_delete]
+
+        for view in tables_to_keep:
+            assert_permissions_to_update(
+                resource=cast(FeastObject, view),
+                getter=cast(Callable, store.registry.get_any_feature_view),
+                project=store.project,
+            )
+        for entity in entities_to_keep:
+            assert_permissions_to_update(
+                resource=entity, getter=store.registry.get_entity, project=store.project
+            )
+        for resource in [*tables_to_delete, *entities_to_delete]:
+            assert_permissions(
+                resource=cast(FeastObject, resource), actions=[AuthzedAction.DELETE]
+            )
+
+        await run_in_threadpool(
+            store._get_provider().online_store.update,
+            config=store.config,
+            tables_to_delete=tables_to_delete,  # type: ignore[arg-type]
+            tables_to_keep=tables_to_keep,  # type: ignore[arg-type]
+            entities_to_delete=entities_to_delete,
+            entities_to_keep=entities_to_keep,
+            partial=request.partial,
         )
 
     @app.get("/health")
