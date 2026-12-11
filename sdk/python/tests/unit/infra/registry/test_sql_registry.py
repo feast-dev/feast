@@ -32,7 +32,7 @@ from feast.errors import (
 )
 from feast.feature_logging import LoggingConfig
 from feast.feature_service import FeatureService
-from feast.feature_view import FeatureView
+from feast.feature_view import FeatureView, FeatureViewState
 from feast.infra.offline_stores.file_source import FileLoggingDestination, FileSource
 from feast.infra.registry.sql import (
     FeastRegistrySchemaError,
@@ -44,6 +44,7 @@ from feast.infra.registry.sql import (
 from feast.infra.registry.sql import (
     metadata as registry_metadata,
 )
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.policy import RoleBasedPolicy
@@ -793,3 +794,74 @@ class TestSchemaMode:
                 path="sqlite:///dummy.db",
                 schema_mode="bogus",
             )
+
+
+@pytest.mark.parametrize("kind", ["batch", "stream", "on_demand"])
+def test_apply_feature_view_persists_enabled_toggle(sqlite_registry, kind):
+    entity = Entity(name="driver", join_keys=["driver_id"])
+    file_source = FileSource(
+        name="source", path="data.parquet", timestamp_field="event_timestamp"
+    )
+    batch_view = _build_feature_view("batch_view", entity, file_source)
+    if kind == "batch":
+        view = batch_view
+    elif kind == "stream":
+        view = StreamFeatureView(
+            name="stream_view",
+            entities=[entity],
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            source=PushSource(name="push", batch_source=file_source),
+            ttl=timedelta(days=1),
+        )
+    else:
+        view = OnDemandFeatureView(
+            name="on_demand_view",
+            sources=[batch_view],
+            schema=[Field(name="out", dtype=Float32)],
+            mode="python",
+            udf=lambda features: {"out": [1.0]},
+            udf_string="udf",
+        )
+    sqlite_registry.apply_feature_view(view, "test_project")
+
+    def stored():
+        return sqlite_registry.get_any_feature_view(
+            view.name, "test_project", allow_cache=False
+        )
+
+    for enabled in (False, True, False):
+        feature_view = stored()
+        feature_view.enabled = enabled
+        sqlite_registry.apply_feature_view(feature_view, "test_project")
+        assert stored().enabled is enabled
+
+
+def test_apply_feature_view_keeps_state_when_applied_without_one(sqlite_registry):
+    entity = Entity(name="driver", join_keys=["driver_id"])
+    file_source = FileSource(
+        name="source", path="data.parquet", timestamp_field="event_timestamp"
+    )
+
+    def definition(description):
+        view = _build_feature_view("batch_view", entity, file_source)
+        view.description = description
+        return view
+
+    def stored():
+        return sqlite_registry.get_feature_view(
+            "batch_view", "test_project", allow_cache=False
+        )
+
+    sqlite_registry.apply_feature_view(definition(""), "test_project")
+    feature_view = stored()
+    feature_view.state = FeatureViewState.GENERATED
+    feature_view.description = "new"
+    sqlite_registry.apply_feature_view(feature_view, "test_project")
+    feature_view = stored()
+    feature_view.enabled = False
+    sqlite_registry.apply_feature_view(feature_view, "test_project")
+
+    sqlite_registry.apply_feature_view(definition("new"), "test_project")
+
+    assert stored().enabled is True
+    assert stored().state == FeatureViewState.GENERATED

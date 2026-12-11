@@ -52,7 +52,7 @@ from feast.errors import (
     ValidationReferenceNotFound,
 )
 from feast.feature_service import FeatureService
-from feast.feature_view import FeatureView
+from feast.feature_view import FeatureView, FeatureViewState
 from feast.infra.infra_object import Infra
 from feast.infra.registry.caching_registry import CachingRegistry
 from feast.labeling.label_view import LabelView
@@ -1633,8 +1633,20 @@ class SqlRegistry(CachingRegistry):
                     if deserialized_proto is not None:
                         # Check if the object has actually changed (same as feature views)
                         existing_obj = type(obj).from_proto(deserialized_proto)
-                        if existing_obj == obj:
+                        # __eq__ ignores `enabled`, so compare it separately
+                        if existing_obj == obj and getattr(
+                            existing_obj, "enabled", None
+                        ) == getattr(obj, "enabled", None):
                             return  # No changes, exit early
+
+                        # As in the file registry, applying an unchanged schema
+                        # without a lifecycle state keeps the stored one
+                        if (
+                            getattr(obj, "state", None)
+                            == FeatureViewState.STATE_UNSPECIFIED
+                            and not obj._schema_or_udf_changed(existing_obj)
+                        ):
+                            obj.state = existing_obj.state
 
                         # Object has changed, preserve created_timestamp, update last_updated_timestamp
                         obj.created_timestamp = deserialized_proto.meta.created_timestamp.ToDatetime().replace(
