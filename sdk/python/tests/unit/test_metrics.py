@@ -2616,27 +2616,6 @@ class TestFeatureFreshnessMultiprocessMode:
         assert result.stdout.split() == ["86400.0", "None"]
 
 
-def _spawn_registry_metrics_probe(result_queue):
-    """Run inside a freshly spawned process to verify worker metrics init."""
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock, patch
-
-    import feast.metrics as fm
-    from feast.feature_store import _maybe_start_metrics_server
-
-    mock_store = MagicMock()
-    mock_store.config = SimpleNamespace(feature_server=None)
-    mock_store.list_feature_views.return_value = []
-
-    before = (fm._config.enabled, fm._config.resource, fm._config.freshness)
-    with patch.object(fm, "start_metrics_server") as mock_listener:
-        _maybe_start_metrics_server(mock_store, metrics=False)
-        after = (fm._config.enabled, fm._config.resource, fm._config.freshness)
-        listener_calls = mock_listener.call_count
-
-    result_queue.put((before, after, listener_calls))
-
-
 class TestUiAndRegistryMetricsActivation:
     """Verify metrics server activation in FeatureStore.serve_ui and serve_registry."""
 
@@ -2763,23 +2742,54 @@ class TestUiAndRegistryMetricsActivation:
         mock_registry_server.start_server.assert_called_once()
 
     def test_spawned_registry_child_initializes_metrics_without_starting_listener(
-        self, monkeypatch, tmp_path
+        self, tmp_path
     ):
-        import multiprocessing
+        import json
+        import os
+        import subprocess
+        import sys
+        import textwrap
 
-        monkeypatch.setenv("_FEAST_PARENT_METRICS_SERVER", "1")
-        monkeypatch.setenv("PROMETHEUS_MULTIPROCESS_DIR", str(tmp_path))
+        probe = textwrap.dedent(
+            """
+            import json
+            from types import SimpleNamespace
+            from unittest.mock import MagicMock, patch
 
-        ctx = multiprocessing.get_context("spawn")
-        result_queue = ctx.Queue()
-        proc = ctx.Process(target=_spawn_registry_metrics_probe, args=(result_queue,))
-        proc.start()
-        proc.join(timeout=30)
+            import feast.metrics as fm
+            from feast.feature_store import _maybe_start_metrics_server
 
-        assert proc.exitcode == 0
-        before, after, listener_calls = result_queue.get(timeout=5)
-        assert before == (False, False, False)
-        assert after == (True, True, True)
+            mock_store = MagicMock()
+            mock_store.config = SimpleNamespace(feature_server=None)
+            mock_store.list_feature_views.return_value = []
+
+            before = [fm._config.enabled, fm._config.resource, fm._config.freshness]
+            with patch.object(fm, "start_metrics_server") as mock_listener:
+                _maybe_start_metrics_server(mock_store, metrics=False)
+                after = [fm._config.enabled, fm._config.resource, fm._config.freshness]
+                listener_calls = mock_listener.call_count
+
+            print(json.dumps([before, after, listener_calls]))
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            env={
+                **os.environ,
+                "_FEAST_PARENT_METRICS_SERVER": "1",
+                "PROMETHEUS_MULTIPROCESS_DIR": str(tmp_path),
+            },
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+        assert result.returncode == 0, result.stderr
+        before, after, listener_calls = json.loads(
+            result.stdout.strip().splitlines()[-1]
+        )
+        assert before == [False, False, False]
+        assert after == [True, True, True]
         assert listener_calls == 0
 
     def test_serve_registry_rest_starts_metrics_when_enabled(self, monkeypatch):
