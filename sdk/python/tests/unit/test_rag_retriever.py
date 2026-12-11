@@ -3,7 +3,6 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
-import torch
 from transformers import (
     BartConfig,
     BertConfig,
@@ -16,6 +15,8 @@ from feast import FeatureStore
 from feast.rag_retriever import FeastIndex, FeastRAGRetriever
 from feast.repo_config import RepoConfig
 from tests.utils.rag_test_utils import MockVectorStore
+
+torch = pytest.importorskip("torch")
 
 
 class MockTokenizer(PreTrainedTokenizer):
