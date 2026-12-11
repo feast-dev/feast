@@ -92,6 +92,7 @@
 * [Feast Production Deployment Topologies](how-to-guides/production-deployment-topologies.md)
 * [Multi-Site Cross-Kubernetes Cluster Setup](how-to-guides/multi-site-cross-cluster-setup.md)
 * [Online Server Performance Tuning](how-to-guides/online-server-performance-tuning.md)
+* [Flink stream processor](how-to-guides/creating-a-flink-stream-processor.md)
 * [Customizing Feast](how-to-guides/customizing-feast/README.md)
   * [Adding a custom compute engine](how-to-guides/customizing-feast/creating-a-custom-compute-engine.md)
   * [Adding a new offline store](how-to-guides/customizing-feast/adding-a-new-offline-store.md)
