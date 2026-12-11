@@ -66,6 +66,7 @@ from feast.constants import DEFAULT_FEATURE_SERVER_REGISTRY_TTL
 from feast.data_source import PushMode
 from feast.errors import (
     FeastError,
+    FeastObjectNotFoundException,
     FeatureViewNotFoundException,
 )
 from feast.feast_object import FeastObject
@@ -1059,10 +1060,39 @@ def get_app(
         def to_entity(encoded: str) -> Entity:
             return Entity.from_proto(EntityProto.FromString(base64.b64decode(encoded)))
 
+        # The caller controls every field it sends, tags included. So a delete
+        # is authorized against the object stored in this server's registry,
+        # and only that stored object is passed on. A name that is not in the
+        # registry has nothing to authorize against, so its data is kept.
+        def registered_for_delete(names: List[str], getter: Callable) -> list:
+            authorized = []
+            for name in names:
+                try:
+                    resource = getter(
+                        name=name, project=store.project, allow_cache=False
+                    )
+                except FeastObjectNotFoundException:
+                    logger.warning(
+                        f"Not deleting online data for '{name}': it is not in the registry."
+                    )
+                    continue
+                assert_permissions(
+                    resource=cast(FeastObject, resource),
+                    actions=[AuthzedAction.DELETE],
+                )
+                authorized.append(resource)
+            return authorized
+
         tables_to_keep = [to_view(t) for t in request.tables_to_keep]
-        tables_to_delete = [to_view(t) for t in request.tables_to_delete]
         entities_to_keep = [to_entity(e) for e in request.entities_to_keep]
-        entities_to_delete = [to_entity(e) for e in request.entities_to_delete]
+        tables_to_delete = registered_for_delete(
+            [to_view(t).name for t in request.tables_to_delete],
+            store.registry.get_any_feature_view,
+        )
+        entities_to_delete = registered_for_delete(
+            [to_entity(e).name for e in request.entities_to_delete],
+            store.registry.get_entity,
+        )
 
         for view in tables_to_keep:
             assert_permissions_to_update(
@@ -1073,10 +1103,6 @@ def get_app(
         for entity in entities_to_keep:
             assert_permissions_to_update(
                 resource=entity, getter=store.registry.get_entity, project=store.project
-            )
-        for resource in [*tables_to_delete, *entities_to_delete]:
-            assert_permissions(
-                resource=cast(FeastObject, resource), actions=[AuthzedAction.DELETE]
             )
 
         await run_in_threadpool(
