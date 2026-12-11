@@ -30,6 +30,8 @@ compresses the same history the same way offline and online.
 import string
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, TypeVar, Union
 
+import numpy as np
+
 #: An event: a mapping of fields. Bound rather than fixed, so functions typed
 #: for the caller's own events, such as ``dict[str, Any]``, are accepted.
 EventT = TypeVar("EventT", bound=Mapping[str, Any])
@@ -240,7 +242,7 @@ def _groups(
         if not isinstance(event, Mapping):
             raise TypeError(f"Events must be mappings, got {type(event).__name__}.")
         value = group_key(event)
-        if group and value != group_value:
+        if group and not _same(value, group_value):
             groups.append(tuple(group))
             group = []
         group.append(event)
@@ -248,6 +250,19 @@ def _groups(
     if group:
         groups.append(tuple(group))
     return groups
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two group values are equal, comparing arrays element by element."""
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(_same(a[key], b[key]) for key in a)
+    if isinstance(a, (list, tuple)) and type(a) is type(b):
+        return len(a) == len(b) and all(map(_same, a, b))
+    try:
+        return bool(a == b)
+    except ValueError:
+        # An array compares element by element, with no single truth value.
+        return bool(np.array_equal(a, b))
 
 
 def _items(compressed: object) -> list[Union[str, Record]]:
