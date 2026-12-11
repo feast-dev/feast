@@ -590,14 +590,8 @@ class PassthroughProvider(Provider):
             )
 
     def ingest_df_to_offline_store(self, feature_view: FeatureView, table: pa.Table):
-        if (
-            feature_view.batch_source is not None
-            and feature_view.batch_source.field_mapping is not None
-        ):
-            table = _run_pyarrow_field_mapping(
-                table, feature_view.batch_source.field_mapping
-            )
-
+        # The table is written to the batch source as is, so it keeps the source
+        # column names. The field mapping is applied when the source is read.
         self.offline_write_batch(self.repo_config, feature_view, table, None)
 
     def materialize_single_feature_view(
