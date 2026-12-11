@@ -2152,9 +2152,10 @@ class FeatureStore:
             all_on_demand_feature_views,
         ) = utils._get_feature_views_to_use(self.registry, self.project, features)
 
-        # TODO(achal): _group_feature_refs returns the on demand feature views, but it's not passed into the provider.
-        # This is a weird interface quirk - we should revisit the `get_historical_features` to
-        # pass in the on demand feature views as well.
+        # TODO: This is an interim API change. We should revisit the Provider/OfflineStore
+        # historical retrieval interface to avoid ad-hoc argument additions (e.g. passing ODFVs
+        # separately) and define a clearer long-term contract.
+        # See https://github.com/feast-dev/feast/issues/5890.
 
         # Deliberately disable writing to online store for ODFVs during historical retrieval
         # since it's not applicable in this context.
@@ -2211,6 +2212,8 @@ class FeatureStore:
             kwargs["end_date"] = end_date
         if filter_by_created_timestamp:
             kwargs["filter_by_created_timestamp"] = filter_by_created_timestamp
+        if on_demand_feature_views:
+            kwargs["on_demand_feature_views"] = on_demand_feature_views
 
         _retrieval_start = time.monotonic()
 

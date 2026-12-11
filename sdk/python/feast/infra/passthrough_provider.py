@@ -647,8 +647,10 @@ class PassthroughProvider(Provider):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool,
+        on_demand_feature_views: Optional[List[OnDemandFeatureView]] = None,
         **kwargs,
     ) -> RetrievalJob:
+        del on_demand_feature_views
         if kwargs.get("filter_by_created_timestamp"):
             self.offline_store.ensure_filter_by_created_timestamp_supported()
         job = self.offline_store.get_historical_features(
