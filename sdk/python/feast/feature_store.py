@@ -3855,6 +3855,22 @@ class FeatureStore:
             transform_on_write=transform_on_write,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Tiling-enabled stream feature view: the incoming rows are raw
+            # events (the aggregation source columns), not the feature view's
+            # windowed features, so tile them for request-time merge rather
+            # than running the materialized-write validation and ingest below.
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            produce_tiles_for_feature_view(
+                self._get_provider().online_store, self.config, feature_view, df
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
