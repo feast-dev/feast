@@ -452,18 +452,30 @@ class OnlineStore(ABC):
         Subclasses may override to batch reads more efficiently (e.g. Redis
         pipeline).
         """
+        from feast.aggregation.tiling.serving import (
+            is_tiled_feature_view,
+            read_tiled_feature_view,
+        )
+
         for table, requested_features in grouped_refs:
             table_entity_values, idxs, output_len = utils._get_unique_entities(
                 table, join_key_values, entity_name_to_join_key_map
             )
             entity_key_protos = utils._get_entity_key_protos(table_entity_values)
 
-            read_rows = self.online_read(
-                config=config,
-                table=table,
-                entity_keys=entity_key_protos,
-                requested_features=requested_features,
-            )
+            if is_tiled_feature_view(table):
+                # Windowed aggregations are served by merging stored tiles at
+                # request time, not by reading a materialized window.
+                read_rows = read_tiled_feature_view(
+                    self, config, table, requested_features, entity_key_protos
+                )
+            else:
+                read_rows = self.online_read(
+                    config=config,
+                    table=table,
+                    entity_keys=entity_key_protos,
+                    requested_features=requested_features,
+                )
 
             utils._populate_response_from_feature_data(
                 requested_features,
@@ -492,7 +504,14 @@ class OnlineStore(ABC):
         Subclasses may override to batch reads more efficiently.
         """
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
         async def query_table(table, requested_features):
+            if is_tiled_feature_view(table):
+                raise NotImplementedError(
+                    "Online tiling is not supported on the async read path yet; "
+                    "use the synchronous get_online_features."
+                )
             table_entity_values, idxs, output_len = utils._get_unique_entities(
                 table, join_key_values, entity_name_to_join_key_map
             )
