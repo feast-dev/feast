@@ -78,6 +78,16 @@ class TestCompressSequence:
         )
         assert compressed == ["Viewed pricing (5 times)", "Viewed docs (1 times)"]
 
+    def test_without_group_by_groups_equal_events_that_hold_arrays(self):
+        compressed = compress_sequence(
+            events=[
+                {"page": "pricing", "embedding": np.array([0.1, 0.2])},
+                {"page": "pricing", "embedding": np.array([0.1, 0.2])},
+            ],
+            template="Viewed {page} ({count} times)",
+        )
+        assert compressed == ["Viewed pricing (2 times)"]
+
     def test_writes_a_record_as_its_fields_without_a_template(self):
         compressed = compress_sequence(events=WATCH_EVENTS[-1:], group_by="title")
         assert compressed == [

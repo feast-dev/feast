@@ -21,8 +21,6 @@ Cuts fall on token boundaries as the budget's own tokenizer counts them, and
 nothing but the template, the context and the budget decides them, so an
 OnDemandFeatureView renders the same prompt during training as it does at
 serving time.
-
-Jinja2 is needed only to render; the rest of ``feast.context`` works without it.
 """
 
 import math
@@ -38,7 +36,6 @@ from feast.context.errors import TemplateRenderError, TokenBudgetExceededError
 from feast.context.priority_select import Priority
 from feast.context.token_budget import TokenBudget
 from feast.context.tokenizer import Tokenizer
-from feast.errors import FeastExtrasDependencyImportError
 
 #: Put in place of the text a truncation removed.
 DEFAULT_TRUNCATION_MARKER = "..."
@@ -226,7 +223,9 @@ def render_with_budget(
     conditionals and filters render structured feature values.
 
     A callable in ``context`` is a lazy variable: called once, with no
-    arguments, when the template refers to it, and never when it does not.
+    arguments, when the template refers to it, and never when it does not. A
+    template that includes one it names only when it renders takes no lazy
+    variables, since which variables it uses cannot be known.
 
     Variables give way to the budget in two steps. Each variable with a
     ``max_tokens`` is first cut to that many tokens. Then, while the prompt
@@ -269,7 +268,8 @@ def render_with_budget(
             cut emptied.
         TypeError: ``template`` is neither source nor a path, ``max_tokens`` is
             set on a value that is not text, or ``marker`` is not a string.
-        ValueError: ``overflow_strategy`` or a variable setting is invalid.
+        ValueError: ``overflow_strategy`` or a variable setting is invalid, or
+            a template whose variables cannot be known is given lazy variables.
     """
     # TODO: Make room by compressing a variable, not only by cutting its text.
     # An LLM summarizer would rewrite it shorter while keeping what it says,
@@ -456,10 +456,29 @@ def _cut_tier(
     if not tier:
         return start
 
+    fitting, tried, failed = _search(attempt, start, tier, room, shorter=True)
+    if fitting is None and failed:
+        # The template may need more of a value, not less, to render a cut.
+        fitting, tried, _ = _search(attempt, start, tier, room, shorter=False)
+    # Nothing fit, so try emptying the tier against the last level tried.
+    return fitting or _empty_tier(attempt, start, tried, tier)
+
+
+def _search(
+    attempt: Callable[[Mapping[str, int]], _Attempt],
+    start: _Attempt,
+    tier: Mapping[str, int],
+    room: int,
+    shorter: bool,
+) -> tuple[Optional[_Attempt], _Attempt, bool]:
+    """The highest level of ``tier`` that fits ``room``, the last render, and
+    whether any level failed to render; a failed level is searched past as
+    too long when ``shorter``, else as too short."""
+
     def removed(level: int) -> int:
         return sum(max(0, size - level) for size in tier.values())
 
-    fitting, tried = None, start
+    fitting, tried, failed = None, start, False
     enough, too_little = 0, max(tier.values())
     # Tokens the prompt saves for each one cut, as the last render shows.
     rate, estimates = 1.0, 0
@@ -472,16 +491,19 @@ def _cut_tier(
         tried = attempt({**start.cuts, **dict.fromkeys(tier, level)})
         if tried.tokens <= room:
             enough, fitting = level, tried
-            if room - tried.tokens <= level // 100:
+            if tried.tokens == room:
+                # The prompt fills the room, so a longer cut has none to use.
                 break
         elif tried.tokens == math.inf:
-            # The template cannot render this cut, so keep more, not less.
-            enough = level
+            failed = True
+            if shorter:
+                too_little = level
+            else:
+                enough = level
         else:
             too_little = level
         rate = max(0.0, start.tokens - tried.tokens) / removed(level)
-    # Nothing fit, so try emptying the tier against the last level tried.
-    return fitting or _empty_tier(attempt, start, tried, tier)
+    return fitting, tried, failed
 
 
 def _water_level(removed: Callable[[int], int], too_little: int, needed: float) -> int:
@@ -556,8 +578,14 @@ def _resolve_lazy(
     lazy = [name for name, value in values.items() if callable(value)]
     if lazy:
         used = referenced()
+        if used is None:
+            raise ValueError(
+                f"The template includes a template it names only when it renders, "
+                f"so which variables it uses is unknown and lazy variables cannot "
+                f"be called only when used. Pass values for: {', '.join(lazy)}."
+            )
         for name in lazy:
-            if used is None or name in used:
+            if name in used:
                 values[name] = values[name]()
     return values
 
@@ -617,11 +645,9 @@ def _template_file(template: TemplateSpec) -> Optional[Path]:
 
 
 def _jinja2() -> Any:
-    try:
-        import jinja2
-        import jinja2.meta
-    except ImportError as e:
-        raise FeastExtrasDependencyImportError("llm", str(e)) from e
+    import jinja2
+    import jinja2.meta
+
     return jinja2
 
 

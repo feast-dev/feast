@@ -1,4 +1,3 @@
-import builtins
 import dataclasses
 import os
 
@@ -11,8 +10,6 @@ from feast.context import (
     TemplateVariable,
     TokenBudget,
     Truncation,
-    compress_sequence,
-    priority_select,
     render_with_budget,
     truncate,
 )
@@ -23,7 +20,6 @@ from feast.context.errors import (
     TokenBudgetExceededError,
 )
 from feast.context.tokenizer import ApproximateTokenizer, Tokenizer, TokenizerName
-from feast.errors import FeastExtrasDependencyImportError
 
 # Four characters per token: "abcd" is one token under the estimate, and the
 # default "..." marker is one token too.
@@ -58,24 +54,6 @@ def text(tokens: int, letter: str = "a") -> str:
 def cut(tokens: int, letter: str = "a") -> str:
     """What :func:`text` becomes when its tail is cut to ``tokens`` tokens."""
     return text(tokens - 1, letter) + DEFAULT_TRUNCATION_MARKER
-
-
-@pytest.fixture
-def no_jinja2(monkeypatch):
-    """Make ``import jinja2`` fail, as it does when Jinja2 is not installed."""
-    real_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "jinja2" or name.startswith("jinja2."):
-            raise ImportError("No module named 'jinja2'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    render_module._compile_source.cache_clear()
-    render_module._inline_environment.cache_clear()
-    yield
-    render_module._compile_source.cache_clear()
-    render_module._inline_environment.cache_clear()
 
 
 class TestTruncate:
@@ -456,6 +434,20 @@ class TestWhatGivesWay:
         )
         assert rendering.text == text(1, "x")
 
+    def test_cuts_shorter_when_a_cut_breaks_the_template(self):
+        # A cut with its marker is no number, so None + 1 fails; one too short
+        # for the marker drops it and renders.
+        rendering = render_with_budget(
+            "{{ (digits | int(none)) + 1 }}", {"digits": "1234" * 10}, budget(9)
+        )
+        assert rendering.text == "1235"
+
+    def test_fills_the_budget_when_a_variable_is_shown_twice(self):
+        rendering = render_with_budget(
+            "{{ notes }}{{ notes }}", {"notes": text(1000)}, budget(1992)
+        )
+        assert rendering.text == cut(996) * 2
+
     def test_leaves_variables_the_template_never_mentions(self):
         rendering = render_with_budget(
             "{{ notes }}", {"notes": text(10), "unused": text(50)}, budget(8)
@@ -561,6 +553,16 @@ class TestLazyVariables:
         )
         assert rendering.text == "Watched Dark"
 
+    def test_refuses_them_when_an_include_is_named_at_render_time(self, tmp_path):
+        (tmp_path / "page.jinja2").write_text("{% include part %}")
+        (tmp_path / "history.jinja2").write_text("Watched {{ history }}")
+        with pytest.raises(ValueError, match="history"):
+            render_with_budget(
+                tmp_path / "page.jinja2",
+                {"part": "history.jinja2", "history": lambda: "Dark"},
+                budget(),
+            )
+
 
 class TestTemplateVariable:
     def test_defaults_to_medium_priority_no_cap_and_cutting_the_tail(self):
@@ -615,18 +617,6 @@ class TestRendering:
     def test_is_immutable(self, rendering):
         with pytest.raises(dataclasses.FrozenInstanceError):
             rendering.text = "other"
-
-
-class TestJinja2IsOptional:
-    def test_rendering_asks_for_the_llm_extra(self, no_jinja2):
-        with pytest.raises(FeastExtrasDependencyImportError, match=r"feast\[llm\]"):
-            render_with_budget("Hello {{ name }}", {"name": "Ann"}, budget())
-
-    def test_the_rest_of_the_module_works_without_it(self, no_jinja2):
-        assert budget(10).consume("abcd").remaining == 9
-        assert priority_select([("high", "abcd")], budget(10)).render() == "abcd"
-        assert compress_sequence(events=[{"a": 1}] * 2, template="{count}") == ["2"]
-        assert truncate(text(10), budget(6)) == cut(6)
 
 
 class TestTiktoken:
