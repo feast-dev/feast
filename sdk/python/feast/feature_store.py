@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 
 import pandas as pd
 import pyarrow as pa
-from colorama import Fore, Style
 from fastapi.concurrency import run_in_threadpool
 from google.protobuf.timestamp_pb2 import Timestamp
 from tqdm import tqdm
@@ -2711,9 +2710,6 @@ class FeatureStore:
             >>> from datetime import datetime, timedelta
             >>> fs = FeatureStore(repo_path="project/feature_repo")
             >>> fs.materialize_incremental(end_date=_utc_now() - timedelta(minutes=5))
-            Materializing...
-            <BLANKLINE>
-            ...
         """
         if self._is_remote_topology():
             payload: Dict[str, Any] = {
@@ -2775,9 +2771,7 @@ class FeatureStore:
                         else:
                             odfv_start_date = end_date - timedelta(weeks=52)
 
-                        print(
-                            f"{Style.BRIGHT + Fore.GREEN}{feature_view.name}{Style.RESET_ALL}:"
-                        )
+                        _logger.info("%s:", feature_view.name)
                         self._materialize_odfv(
                             feature_view,
                             odfv_start_date,
@@ -2798,17 +2792,19 @@ class FeatureStore:
                     else:
                         # TODO(felixwang9817): Find the earliest timestamp for this specific feature
                         # view from the offline store, and set the start date to that timestamp.
-                        print(
-                            f"Since the ttl is 0 for feature view {Style.BRIGHT + Fore.GREEN}{feature_view.name}{Style.RESET_ALL}, "
-                            "the start date will be set to 1 year before the current time."
+                        _logger.info(
+                            "Since the ttl is 0 for feature view %s, "
+                            "the start date will be set to 1 year before the current time.",
+                            feature_view.name,
                         )
                         start_date = _utc_now() - timedelta(weeks=52)
 
                 start_date = utils.make_tzaware(start_date)
-                print(
-                    f"{Style.BRIGHT + Fore.GREEN}{feature_view.name}{Style.RESET_ALL}"
-                    f" from {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(start_date.replace(microsecond=0))}{Style.RESET_ALL}"
-                    f" to {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(end_date.replace(microsecond=0))}{Style.RESET_ALL}:"
+                _logger.info(
+                    "%s from %s to %s:",
+                    feature_view.name,
+                    utils.make_tzaware(start_date.replace(microsecond=0)),
+                    utils.make_tzaware(end_date.replace(microsecond=0)),
                 )
 
                 regular_fvs_with_dates.append((feature_view, start_date))
@@ -2955,9 +2951,6 @@ class FeatureStore:
             >>> fs.materialize(
             ...     start_date=_utc_now() - timedelta(hours=3), end_date=_utc_now() - timedelta(minutes=10)
             ... )
-            Materializing...
-            <BLANKLINE>
-            ...
         """
         if self._is_remote_topology():
             payload: Dict[str, Any] = {
@@ -3009,9 +3002,7 @@ class FeatureStore:
             for feature_view in feature_views_to_materialize:
                 if isinstance(feature_view, OnDemandFeatureView):
                     if feature_view.write_to_online_store:
-                        print(
-                            f"{Style.BRIGHT + Fore.GREEN}{feature_view.name}{Style.RESET_ALL}:"
-                        )
+                        _logger.info("%s:", feature_view.name)
                         self._materialize_odfv(
                             feature_view,
                             start_date,
@@ -3020,9 +3011,7 @@ class FeatureStore:
                         )
                     continue
 
-                print(
-                    f"{Style.BRIGHT + Fore.GREEN}{feature_view.name}{Style.RESET_ALL}:"
-                )
+                _logger.info("%s:", feature_view.name)
 
                 regular_fvs_with_dates.append((feature_view, start_date))
 
@@ -5219,17 +5208,19 @@ def _print_materialization_log(
     start_date, end_date, num_feature_views: int, online_store: str
 ):
     if start_date:
-        print(
-            f"Materializing {Style.BRIGHT + Fore.GREEN}{num_feature_views}{Style.RESET_ALL} feature views"
-            f" from {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(start_date.replace(microsecond=0))}{Style.RESET_ALL}"
-            f" to {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(end_date.replace(microsecond=0))}{Style.RESET_ALL}"
-            f" into the {Style.BRIGHT + Fore.GREEN}{online_store}{Style.RESET_ALL} online store.\n"
+        _logger.info(
+            "Materializing %s feature views from %s to %s into the %s online store.",
+            num_feature_views,
+            utils.make_tzaware(start_date.replace(microsecond=0)),
+            utils.make_tzaware(end_date.replace(microsecond=0)),
+            online_store,
         )
     else:
-        print(
-            f"Materializing {Style.BRIGHT + Fore.GREEN}{num_feature_views}{Style.RESET_ALL} feature views"
-            f" to {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(end_date.replace(microsecond=0))}{Style.RESET_ALL}"
-            f" into the {Style.BRIGHT + Fore.GREEN}{online_store}{Style.RESET_ALL} online store.\n"
+        _logger.info(
+            "Materializing %s feature views to %s into the %s online store.",
+            num_feature_views,
+            utils.make_tzaware(end_date.replace(microsecond=0)),
+            online_store,
         )
 
 
