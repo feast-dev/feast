@@ -1415,6 +1415,8 @@ class Registry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         registry_proto = self._get_registry_proto(
             project=project, allow_cache=allow_cache
@@ -1425,6 +1427,8 @@ class Registry(BaseRegistry):
             tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     @_synchronized_mutation

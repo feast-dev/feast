@@ -1,10 +1,23 @@
+import json
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Union, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    List,
+    Literal,
+    Optional,
+    Union,
+    cast,
+)
 
 from pydantic import StrictInt, StrictStr, field_validator
 from sqlalchemy import (  # type: ignore
@@ -215,11 +228,69 @@ saved_datasets = Table(
     metadata,
     Column("saved_dataset_name", String(255), primary_key=True),
     Column("project_id", String(255), primary_key=True),
+    # Denormalized catalog fields for SQL filtering (also stored in proto).
+    # Empty string defaults keep classic feature-retrieval SavedDatasets valid.
+    Column("namespace", String(255), nullable=False, server_default=""),
+    Column("collection", String(255), nullable=False, server_default=""),
+    Column("asset_type", String(64), nullable=False, server_default=""),
+    Column("format", String(64), nullable=False, server_default=""),
+    Column("metadata_location", String(2048), nullable=False, server_default=""),
+    Column("asset_uuid", String(36), nullable=False, server_default=""),
     Column("last_updated_timestamp", BigInteger, nullable=False),
     Column("saved_dataset_proto", ProtoBytes, nullable=False),
 )
 
 Index("idx_saved_datasets_project_id", saved_datasets.c.project_id)
+Index(
+    "idx_saved_datasets_project_namespace",
+    saved_datasets.c.project_id,
+    saved_datasets.c.namespace,
+)
+Index(
+    "idx_saved_datasets_project_asset_type",
+    saved_datasets.c.project_id,
+    saved_datasets.c.asset_type,
+)
+Index(
+    "idx_saved_datasets_project_asset_uuid",
+    saved_datasets.c.project_id,
+    saved_datasets.c.asset_uuid,
+)
+
+# First-class catalog collections (empty collections no longer need Project tags).
+# Logical relationship to saved_datasets.namespace/collection is enforced in
+# application code (same pattern as other Feast registry tables — no cross-DB FKs).
+catalog_collections = Table(
+    "catalog_collections",
+    metadata,
+    Column("project_id", String(255), primary_key=True),
+    Column("namespace", String(255), primary_key=True),
+    Column("collection_name", String(255), primary_key=True),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("properties_json", Text, nullable=False, server_default="{}"),
+    Column("last_updated_timestamp", BigInteger, nullable=False),
+)
+
+Index(
+    "idx_catalog_collections_project_namespace",
+    catalog_collections.c.project_id,
+    catalog_collections.c.namespace,
+)
+
+# Normalized labels for SavedDataset catalog assets (replaces tags["_labels"] JSON).
+saved_dataset_labels = Table(
+    "saved_dataset_labels",
+    metadata,
+    Column("project_id", String(255), primary_key=True),
+    Column("saved_dataset_name", String(255), primary_key=True),
+    Column("label", String(255), primary_key=True),
+)
+
+Index(
+    "idx_saved_dataset_labels_project_label",
+    saved_dataset_labels.c.project_id,
+    saved_dataset_labels.c.label,
+)
 
 validation_references = Table(
     "validation_references",
@@ -275,6 +346,12 @@ Index(
 class FeastMetadataKeys(Enum):
     LAST_UPDATED_TIMESTAMP = "last_updated_timestamp"
     PROJECT_UUID = "project_uuid"
+    # Registry-wide marker: SavedDataset catalog SQL backfill completed once.
+    SAVED_DATASET_CATALOG_BACKFILL = "sd_catalog_backfill_v1"
+
+
+# Synthetic project_id for registry-wide feast_metadata keys (not a real project).
+_FEAST_REGISTRY_META_PROJECT = "_feast_"
 
 
 feast_metadata = Table(
@@ -335,6 +412,57 @@ class FeastRegistrySchemaError(Exception):
         )
 
 
+class FeastRegistrySavedDatasetCatalogSchemaError(Exception):
+    """Raised when saved_datasets lacks denormalized catalog columns or indexes."""
+
+    def __init__(self, gaps: List[str], engine_role: str = "registry") -> None:
+        super().__init__(
+            f"SQL registry {engine_role} is missing saved_datasets catalog schema "
+            f"({', '.join(gaps)}). Run 'feast registry create-schema' (adds columns "
+            "on existing tables) or use schema_mode='auto', and ensure any read "
+            "replica is migrated before startup."
+        )
+
+
+# Denormalized saved_datasets columns used for catalog-scale SQL filters.
+_SAVED_DATASET_CATALOG_COLUMNS = (
+    "namespace",
+    "collection",
+    "asset_type",
+    "format",
+    "metadata_location",
+    "asset_uuid",
+)
+_SAVED_DATASET_CATALOG_INDEXES = (
+    "idx_saved_datasets_project_namespace",
+    "idx_saved_datasets_project_asset_type",
+    "idx_saved_datasets_project_asset_uuid",
+)
+
+
+def _saved_datasets_select(has_catalog_columns: bool):
+    """SELECT projection for saved_datasets that works on legacy schemas."""
+    if has_catalog_columns:
+        return select(saved_datasets)
+    return select(
+        saved_datasets.c.saved_dataset_name,
+        saved_datasets.c.project_id,
+        saved_datasets.c.last_updated_timestamp,
+        saved_datasets.c.saved_dataset_proto,
+    )
+
+
+@dataclass
+class CatalogCollection:
+    """First-class catalog collection row (project + namespace + name)."""
+
+    namespace: str
+    name: str
+    description: str = ""
+    properties: Dict[str, str] = field(default_factory=dict)
+    last_updated_timestamp: Optional[datetime] = None
+
+
 class SqlRegistry(CachingRegistry):
     def __init__(
         self,
@@ -359,16 +487,33 @@ class SqlRegistry(CachingRegistry):
         else:
             self.read_engine = self.write_engine
         if registry_config.schema_mode == "auto":
-            metadata.create_all(self.write_engine)
+            with self._schema_creation_lock(self.write_engine):
+                metadata.create_all(self.write_engine)
+            # Additive migration for existing registries — write engine only.
+            self._ensure_saved_dataset_catalog_columns(self.write_engine)
         elif registry_config.schema_mode == "verify":
             self._verify_schema(self.write_engine)
+            self._require_saved_dataset_catalog_columns(
+                self.write_engine, engine_role="write engine"
+            )
             if self.read_engine is not self.write_engine:
                 self._verify_schema(self.read_engine)
+                self._require_saved_dataset_catalog_columns(
+                    self.read_engine, engine_role="read engine"
+                )
+        # Catalog SQL columns: warn and fall back to proto-side filtering when
+        # missing under auto/skip. verify already required them above.
+        self._has_catalog_columns = self._resolve_saved_dataset_catalog_schema(
+            self.write_engine, engine_role="write engine"
+        )
         self._warn_if_narrow_blob_columns(self.write_engine)
         if self.read_engine is not self.write_engine:
-            # A read replica can be on a different schema version (e.g. mid
-            # blue-green switchover), so check it independently.
+            self._read_has_catalog_columns = self._resolve_saved_dataset_catalog_schema(
+                self.read_engine, engine_role="read engine"
+            )
             self._warn_if_narrow_blob_columns(self.read_engine)
+        else:
+            self._read_has_catalog_columns = self._has_catalog_columns
         self.thread_pool_executor_worker_count = (
             registry_config.thread_pool_executor_worker_count
         )
@@ -402,6 +547,345 @@ class SqlRegistry(CachingRegistry):
         missing = expected - actual
         if missing:
             raise FeastRegistrySchemaError(sorted(missing))
+
+    @staticmethod
+    def _saved_dataset_catalog_gaps(engine: Engine) -> List[str]:
+        """Return missing catalog column/index names on ``saved_datasets``, if any."""
+        inspector = sa_inspect(engine)
+        if "saved_datasets" not in set(inspector.get_table_names()):
+            return []
+
+        gaps: List[str] = []
+        existing_columns = {
+            column["name"] for column in inspector.get_columns("saved_datasets")
+        }
+        for col in _SAVED_DATASET_CATALOG_COLUMNS:
+            if col not in existing_columns:
+                gaps.append(f"column:{col}")
+        existing_indexes = {
+            index["name"] for index in inspector.get_indexes("saved_datasets")
+        }
+        for index_name in _SAVED_DATASET_CATALOG_INDEXES:
+            if index_name not in existing_indexes:
+                gaps.append(f"index:{index_name}")
+        return gaps
+
+    @staticmethod
+    def _require_saved_dataset_catalog_columns(
+        engine: Engine, engine_role: str = "registry"
+    ) -> None:
+        gaps = SqlRegistry._saved_dataset_catalog_gaps(engine)
+        if gaps:
+            raise FeastRegistrySavedDatasetCatalogSchemaError(
+                gaps, engine_role=engine_role
+            )
+
+    def _resolve_saved_dataset_catalog_schema(
+        self, engine: Engine, engine_role: str = "registry"
+    ) -> bool:
+        """Return True when denormalized catalog SQL columns are usable."""
+        gaps = SqlRegistry._saved_dataset_catalog_gaps(engine)
+        if not gaps:
+            return True
+        if self.registry_config.schema_mode == "verify":
+            raise FeastRegistrySavedDatasetCatalogSchemaError(
+                gaps, engine_role=engine_role
+            )
+        logger.warning(
+            "saved_datasets is missing catalog schema (%s); "
+            "namespace/asset_type/format SQL filters unavailable until migrated "
+            "(schema_mode='auto' or 'feast registry create-schema'). "
+            "Falling back to proto-side filtering.",
+            ", ".join(gaps),
+        )
+        return False
+
+    @staticmethod
+    def _catalog_backfill_marker_present(engine: Engine) -> bool:
+        """Return True when registry-wide catalog backfill has completed."""
+        inspector = sa_inspect(engine)
+        if "feast_metadata" not in set(inspector.get_table_names()):
+            return False
+        with engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT 1 FROM feast_metadata "
+                    "WHERE project_id = :project AND metadata_key = :key"
+                ),
+                {
+                    "project": _FEAST_REGISTRY_META_PROJECT,
+                    "key": FeastMetadataKeys.SAVED_DATASET_CATALOG_BACKFILL.value,
+                },
+            ).first()
+        return row is not None
+
+    @staticmethod
+    def _set_catalog_backfill_marker(engine: Engine) -> None:
+        """Record that SavedDataset catalog SQL backfill finished once."""
+        inspector = sa_inspect(engine)
+        if "feast_metadata" not in set(inspector.get_table_names()):
+            return
+        update_time = int(_utc_now().timestamp())
+        with engine.begin() as conn:
+            existing = conn.execute(
+                text(
+                    "SELECT 1 FROM feast_metadata "
+                    "WHERE project_id = :project AND metadata_key = :key"
+                ),
+                {
+                    "project": _FEAST_REGISTRY_META_PROJECT,
+                    "key": FeastMetadataKeys.SAVED_DATASET_CATALOG_BACKFILL.value,
+                },
+            ).first()
+            if existing:
+                return
+            try:
+                conn.execute(
+                    text(
+                        "INSERT INTO feast_metadata "
+                        "(project_id, metadata_key, metadata_value, "
+                        "last_updated_timestamp) "
+                        "VALUES (:project, :key, :value, :ts)"
+                    ),
+                    {
+                        "project": _FEAST_REGISTRY_META_PROJECT,
+                        "key": FeastMetadataKeys.SAVED_DATASET_CATALOG_BACKFILL.value,
+                        "value": "1",
+                        "ts": update_time,
+                    },
+                )
+            except IntegrityError:
+                pass
+
+    @staticmethod
+    def _backfill_saved_dataset_catalog_columns(engine: Engine) -> int:
+        """Copy catalog fields from proto into SQL when denorm columns differ.
+
+        Returns the number of rows updated. Classic SavedDatasets with empty
+        catalog fields already match their proto and are skipped — so reopening
+        a migrated registry does not rewrite the table.
+        """
+        updated = 0
+        with engine.begin() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT saved_dataset_name, project_id, saved_dataset_proto, "
+                    "namespace, collection, asset_type, format, "
+                    "metadata_location, asset_uuid "
+                    "FROM saved_datasets"
+                )
+            ).all()
+            for row in rows:
+                proto = SavedDatasetProto.FromString(row.saved_dataset_proto)
+                tags = dict(proto.spec.tags.items())
+                values = {
+                    "namespace": proto.spec.namespace or "",
+                    "collection": proto.spec.collection or "",
+                    "asset_type": proto.spec.asset_type
+                    or tags.get("asset_type", "")
+                    or "",
+                    "format": proto.spec.format or tags.get("format", "") or "",
+                    "metadata_location": proto.spec.metadata_location or "",
+                    "asset_uuid": proto.spec.uuid or tags.get("uuid", "") or "",
+                }
+                if (
+                    (row.namespace or "") == values["namespace"]
+                    and (row.collection or "") == values["collection"]
+                    and (row.asset_type or "") == values["asset_type"]
+                    and (row.format or "") == values["format"]
+                    and (row.metadata_location or "") == values["metadata_location"]
+                    and (row.asset_uuid or "") == values["asset_uuid"]
+                ):
+                    continue
+                conn.execute(
+                    text(
+                        "UPDATE saved_datasets SET "
+                        "namespace = :namespace, collection = :collection, "
+                        "asset_type = :asset_type, format = :format, "
+                        "metadata_location = :metadata_location, "
+                        "asset_uuid = :asset_uuid "
+                        "WHERE saved_dataset_name = :name AND project_id = :project"
+                    ),
+                    {
+                        **values,
+                        "name": row.saved_dataset_name,
+                        "project": row.project_id,
+                    },
+                )
+                updated += 1
+        return updated
+
+    @staticmethod
+    @contextmanager
+    def _schema_creation_lock(
+        engine: Engine,
+    ) -> Generator[None, None, None]:
+        """Serialize ``metadata.create_all`` across processes sharing one DB."""
+        if engine.dialect.name == "postgresql":
+            with engine.connect() as lock_conn:
+                lock_conn.execute(
+                    text("SELECT pg_advisory_lock(hashtext('feast_schema_creation'))")
+                )
+                lock_conn.commit()
+                try:
+                    yield
+                finally:
+                    lock_conn.execute(
+                        text(
+                            "SELECT pg_advisory_unlock("
+                            "hashtext('feast_schema_creation'))"
+                        )
+                    )
+                    lock_conn.commit()
+        elif engine.dialect.name in ("mysql", "mariadb"):
+            with engine.connect() as lock_conn:
+                got = lock_conn.execute(
+                    text("SELECT GET_LOCK('feast_schema_creation', 60)")
+                ).scalar()
+                lock_conn.commit()
+                if not got:
+                    raise RuntimeError(
+                        "Could not acquire MySQL GET_LOCK for schema creation "
+                        "within 60s"
+                    )
+                try:
+                    yield
+                finally:
+                    lock_conn.execute(
+                        text("SELECT RELEASE_LOCK('feast_schema_creation')")
+                    )
+                    lock_conn.commit()
+        else:
+            yield
+
+    @staticmethod
+    @contextmanager
+    def _catalog_migration_lock(
+        engine: Engine,
+    ) -> Generator[None, None, None]:
+        """Serialize catalog DDL across processes sharing one registry DB."""
+        if engine.dialect.name == "postgresql":
+            with engine.connect() as lock_conn:
+                lock_conn.execute(
+                    text(
+                        "SELECT pg_advisory_lock("
+                        "hashtext('feast_saved_datasets_catalog'))"
+                    )
+                )
+                lock_conn.commit()
+                try:
+                    yield
+                finally:
+                    lock_conn.execute(
+                        text(
+                            "SELECT pg_advisory_unlock("
+                            "hashtext('feast_saved_datasets_catalog'))"
+                        )
+                    )
+                    lock_conn.commit()
+        elif engine.dialect.name in ("mysql", "mariadb"):
+            with engine.connect() as lock_conn:
+                got = lock_conn.execute(
+                    text("SELECT GET_LOCK('feast_saved_datasets_catalog', 60)")
+                ).scalar()
+                lock_conn.commit()
+                if not got:
+                    raise RuntimeError(
+                        "Could not acquire MySQL GET_LOCK for saved_datasets "
+                        "catalog migration within 60s"
+                    )
+                try:
+                    yield
+                finally:
+                    lock_conn.execute(
+                        text("SELECT RELEASE_LOCK('feast_saved_datasets_catalog')")
+                    )
+                    lock_conn.commit()
+        else:
+            yield
+
+    @staticmethod
+    def _ensure_saved_dataset_catalog_columns(engine: Engine) -> None:
+        """Add denormalized catalog columns + indexes on existing saved_datasets.
+
+        ``metadata.create_all`` does not alter existing tables. Safe/no-op when
+        columns already exist. Used by ``schema_mode=auto`` and
+        ``feast registry create-schema``.
+
+        Proto→SQL backfill runs at most once per registry (marker in
+        ``feast_metadata``) and only updates rows whose denorm columns differ
+        from the proto — so classic empty catalog fields are not rewritten on
+        every startup.
+        """
+        with SqlRegistry._catalog_migration_lock(engine):
+            inspector = sa_inspect(engine)
+            if "saved_datasets" not in set(inspector.get_table_names()):
+                return
+
+            gaps = SqlRegistry._saved_dataset_catalog_gaps(engine)
+            if gaps:
+                string_255 = str(String(255).compile(dialect=engine.dialect))
+                string_64 = str(String(64).compile(dialect=engine.dialect))
+                string_2048 = str(String(2048).compile(dialect=engine.dialect))
+                string_36 = str(String(36).compile(dialect=engine.dialect))
+                col_types = {
+                    "namespace": string_255,
+                    "collection": string_255,
+                    "asset_type": string_64,
+                    "format": string_64,
+                    "metadata_location": string_2048,
+                    "asset_uuid": string_36,
+                }
+
+                with engine.begin() as conn:
+                    for col in _SAVED_DATASET_CATALOG_COLUMNS:
+                        if f"column:{col}" not in gaps:
+                            continue
+                        type_sql = col_types[col]
+                        if engine.dialect.name == "postgresql":
+                            conn.execute(
+                                text(
+                                    f"ALTER TABLE saved_datasets ADD COLUMN IF NOT EXISTS "
+                                    f"{col} {type_sql} DEFAULT ''"
+                                )
+                            )
+                        else:
+                            conn.execute(
+                                text(
+                                    f"ALTER TABLE saved_datasets ADD COLUMN "
+                                    f"{col} {type_sql} DEFAULT ''"
+                                )
+                            )
+                    index_ddl = {
+                        "idx_saved_datasets_project_namespace": (
+                            "CREATE INDEX {if_not_exists} "
+                            "idx_saved_datasets_project_namespace "
+                            "ON saved_datasets (project_id, namespace)"
+                        ),
+                        "idx_saved_datasets_project_asset_type": (
+                            "CREATE INDEX {if_not_exists} "
+                            "idx_saved_datasets_project_asset_type "
+                            "ON saved_datasets (project_id, asset_type)"
+                        ),
+                        "idx_saved_datasets_project_asset_uuid": (
+                            "CREATE INDEX {if_not_exists} "
+                            "idx_saved_datasets_project_asset_uuid "
+                            "ON saved_datasets (project_id, asset_uuid)"
+                        ),
+                    }
+                    for index_name, ddl_template in index_ddl.items():
+                        if f"index:{index_name}" not in gaps:
+                            continue
+                        if engine.dialect.name in ("mysql", "mariadb"):
+                            conn.execute(text(ddl_template.format(if_not_exists="")))
+                        else:
+                            conn.execute(
+                                text(ddl_template.format(if_not_exists="IF NOT EXISTS"))
+                            )
+
+            if not SqlRegistry._catalog_backfill_marker_present(engine):
+                SqlRegistry._backfill_saved_dataset_catalog_columns(engine)
+                SqlRegistry._set_catalog_backfill_marker(engine)
 
     @staticmethod
     def _warn_if_narrow_blob_columns(
@@ -539,6 +1023,7 @@ class SqlRegistry(CachingRegistry):
                         conn.execute(stmt)
 
     def teardown(self):
+        existing = set(sa_inspect(self.write_engine).get_table_names())
         for t in {
             entities,
             data_sources,
@@ -547,11 +1032,15 @@ class SqlRegistry(CachingRegistry):
             feature_services,
             on_demand_feature_views,
             saved_datasets,
+            catalog_collections,
+            saved_dataset_labels,
             validation_references,
             permissions,
             feature_view_version_history,
             label_views,
         }:
+            if t.name not in existing:
+                continue
             with self.write_engine.begin() as conn:
                 stmt = delete(t)
                 conn.execute(stmt)
@@ -724,16 +1213,20 @@ class SqlRegistry(CachingRegistry):
         )
 
     def _get_saved_dataset(self, name: str, project: str) -> SavedDataset:
-        return self._get_object(
-            table=saved_datasets,
-            name=name,
-            project=project,
-            proto_class=SavedDatasetProto,
-            python_class=SavedDataset,
-            id_field_name="saved_dataset_name",
-            proto_field_name="saved_dataset_proto",
-            not_found_exception=SavedDatasetNotFound,
-        )
+        # Use a legacy projection when catalog columns are absent so
+        # schema_mode=skip / unmigrated replicas do not SELECT missing cols.
+        use_catalog_sql = getattr(self, "_read_has_catalog_columns", True)
+        with self.read_engine.begin() as conn:
+            stmt = _saved_datasets_select(use_catalog_sql).where(
+                saved_datasets.c.saved_dataset_name == name,
+                saved_datasets.c.project_id == project,
+            )
+            row = conn.execute(stmt).first()
+            if row:
+                return SavedDataset.from_proto(
+                    SavedDatasetProto.FromString(row._mapping["saved_dataset_proto"])
+                )
+        raise SavedDatasetNotFound(name, project)
 
     def _get_validation_reference(self, name: str, project: str) -> ValidationReference:
         return self._get_object(
@@ -1129,21 +1622,70 @@ class SqlRegistry(CachingRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
         **kwargs,
     ) -> List[SavedDataset]:
-        results = self._list_objects(
-            saved_datasets,
-            project,
-            SavedDatasetProto,
-            SavedDataset,
-            "saved_dataset_proto",
-            tags=tags,
-            **kwargs,
-        )
-        if namespace is not None:
-            results = [sd for sd in results if sd.namespace == namespace]
-        if collection is not None:
-            results = [sd for sd in results if sd.collection == collection]
+        proto_only = kwargs.get("proto_only", False)
+        updated_since = kwargs.get("updated_since")
+        use_catalog_sql = getattr(self, "_read_has_catalog_columns", True)
+
+        with self.read_engine.begin() as conn:
+            stmt = _saved_datasets_select(use_catalog_sql).where(
+                saved_datasets.c.project_id == project
+            )
+            if use_catalog_sql:
+                if namespace is not None:
+                    stmt = stmt.where(saved_datasets.c.namespace == namespace)
+                if collection is not None:
+                    stmt = stmt.where(saved_datasets.c.collection == collection)
+                if asset_type is not None:
+                    stmt = stmt.where(saved_datasets.c.asset_type == asset_type)
+                if format is not None:
+                    stmt = stmt.where(saved_datasets.c.format == format)
+            if updated_since is not None:
+                if updated_since.tzinfo is None:
+                    updated_since_utc = updated_since.replace(tzinfo=timezone.utc)
+                else:
+                    updated_since_utc = updated_since.astimezone(timezone.utc)
+                stmt = stmt.where(
+                    saved_datasets.c.last_updated_timestamp
+                    >= int(updated_since_utc.timestamp())
+                )
+            rows = conn.execute(stmt).all()
+
+        if not rows:
+            return []
+
+        results: List[Any] = []
+        for row in rows:
+            proto = SavedDatasetProto.FromString(row._mapping["saved_dataset_proto"])
+            if proto_only:
+                if not use_catalog_sql:
+                    dataset = SavedDataset.from_proto(proto)
+                    if namespace is not None and dataset.namespace != namespace:
+                        continue
+                    if collection is not None and dataset.collection != collection:
+                        continue
+                    if asset_type is not None and dataset.asset_type != asset_type:
+                        continue
+                    if format is not None and dataset.format != format:
+                        continue
+                results.append(proto)
+                continue
+            dataset = SavedDataset.from_proto(proto)
+            if not utils.has_all_tags(dataset.tags, tags):
+                continue
+            if not use_catalog_sql:
+                if namespace is not None and dataset.namespace != namespace:
+                    continue
+                if collection is not None and dataset.collection != collection:
+                    continue
+                if asset_type is not None and dataset.asset_type != asset_type:
+                    continue
+                if format is not None and dataset.format != format:
+                    continue
+            results.append(dataset)
         return results
 
     def _list_on_demand_feature_views(
@@ -1218,15 +1760,53 @@ class SqlRegistry(CachingRegistry):
         project: str,
         commit: bool = True,
     ):
-        return self._apply_object(
+        # Stable uuid: generate on first create; preserve on update when omitted.
+        if not saved_dataset.uuid:
+            try:
+                existing = self._get_saved_dataset(saved_dataset.name, project)
+                saved_dataset.uuid = existing.uuid or str(uuid.uuid4())
+            except SavedDatasetNotFound:
+                saved_dataset.uuid = str(uuid.uuid4())
+        # Prefer display_name for UI when callers still use a scoped registry key.
+        if not saved_dataset.display_name and "/" in saved_dataset.name:
+            saved_dataset.display_name = saved_dataset.name.rsplit("/", 1)[-1]
+        extra_values: Dict[str, Any] = {}
+        if getattr(self, "_has_catalog_columns", False):
+            extra_values = {
+                "namespace": saved_dataset.namespace or "",
+                "collection": saved_dataset.collection or "",
+                "asset_type": saved_dataset.asset_type or "",
+                "format": saved_dataset.format or "",
+                "metadata_location": saved_dataset.metadata_location or "",
+                "asset_uuid": saved_dataset.uuid or "",
+            }
+        result = self._apply_object(
             saved_datasets,
             project,
             "saved_dataset_name",
             saved_dataset,
             "saved_dataset_proto",
+            extra_values=extra_values or None,
         )
+        # Best-effort catalog side tables (created by metadata.create_all).
+        # Implicit collection ensure is insert-only so re-applying a dataset
+        # never wipes an existing collection description / properties.
+        if self._catalog_side_tables_ready():
+            if saved_dataset.namespace and saved_dataset.collection:
+                self.apply_catalog_collection(
+                    CatalogCollection(
+                        namespace=saved_dataset.namespace,
+                        name=saved_dataset.collection,
+                    ),
+                    project=project,
+                    update_existing=False,
+                )
+            self._sync_saved_dataset_labels(saved_dataset, project)
+        return result
 
     def delete_saved_dataset(self, name: str, project: str, commit: bool = True):
+        if self._catalog_side_tables_ready():
+            self._delete_saved_dataset_labels(name, project)
         return self._delete_object(
             saved_datasets,
             name,
@@ -1234,6 +1814,208 @@ class SqlRegistry(CachingRegistry):
             "saved_dataset_name",
             SavedDatasetNotFound,
         )
+
+    def _catalog_side_tables_ready(self) -> bool:
+        tables = set(sa_inspect(self.write_engine).get_table_names())
+        return "catalog_collections" in tables and "saved_dataset_labels" in tables
+
+    def apply_catalog_collection(
+        self,
+        collection: CatalogCollection,
+        project: str,
+        *,
+        update_existing: bool = True,
+    ) -> None:
+        """Create or update a catalog collection row.
+
+        Args:
+            collection: Collection metadata to persist.
+            project: Feast project id.
+            update_existing: When True (default), overwrite description and
+                properties on an existing row. When False, only insert if the
+                collection is missing — used for implicit ensure-on-dataset-apply
+                so empty CatalogCollection stubs do not erase owner metadata.
+        """
+        if not collection.namespace or not collection.name:
+            raise ValueError("CatalogCollection requires non-empty namespace and name")
+        update_datetime = _utc_now()
+        update_time = int(update_datetime.timestamp())
+        values = {
+            "project_id": project,
+            "namespace": collection.namespace,
+            "collection_name": collection.name,
+            "description": collection.description or "",
+            "properties_json": json.dumps(collection.properties or {}),
+            "last_updated_timestamp": update_time,
+        }
+        with self.write_engine.begin() as conn:
+            stmt = select(catalog_collections).where(
+                catalog_collections.c.project_id == project,
+                catalog_collections.c.namespace == collection.namespace,
+                catalog_collections.c.collection_name == collection.name,
+            )
+            row = conn.execute(stmt).first()
+            if row:
+                if not update_existing:
+                    return
+                conn.execute(
+                    update(catalog_collections)
+                    .where(
+                        catalog_collections.c.project_id == project,
+                        catalog_collections.c.namespace == collection.namespace,
+                        catalog_collections.c.collection_name == collection.name,
+                    )
+                    .values(
+                        description=values["description"],
+                        properties_json=values["properties_json"],
+                        last_updated_timestamp=update_time,
+                    )
+                )
+            else:
+                try:
+                    with conn.begin_nested():
+                        conn.execute(insert(catalog_collections).values(values))
+                except IntegrityError:
+                    logger.info(
+                        "Catalog collection %s/%s in project %s already created.",
+                        collection.namespace,
+                        collection.name,
+                        project,
+                    )
+
+    def list_catalog_collections(
+        self,
+        project: str,
+        namespace: Optional[str] = None,
+    ) -> List[CatalogCollection]:
+        with self.read_engine.begin() as conn:
+            stmt = select(catalog_collections).where(
+                catalog_collections.c.project_id == project
+            )
+            if namespace is not None:
+                stmt = stmt.where(catalog_collections.c.namespace == namespace)
+            rows = conn.execute(stmt).all()
+        results: List[CatalogCollection] = []
+        for row in rows:
+            try:
+                props = json.loads(row.properties_json or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                props = {}
+            if not isinstance(props, dict):
+                props = {}
+            results.append(
+                CatalogCollection(
+                    namespace=row.namespace,
+                    name=row.collection_name,
+                    description=row.description or "",
+                    properties={str(k): str(v) for k, v in props.items()},
+                    last_updated_timestamp=datetime.fromtimestamp(
+                        row.last_updated_timestamp, tz=timezone.utc
+                    ),
+                )
+            )
+        return results
+
+    def delete_catalog_collection(
+        self,
+        namespace: str,
+        name: str,
+        project: str,
+        *,
+        allow_nonempty: bool = False,
+    ) -> None:
+        """Delete a catalog collection row.
+
+        By default refuses when SavedDatasets still reference the collection
+        (namespace + collection match), so empty-collection lifecycle is safe.
+        """
+        if not allow_nonempty:
+            lingering = self._list_saved_datasets(
+                project, namespace=namespace, collection=name
+            )
+            if lingering:
+                raise ValueError(
+                    f"Collection {namespace}/{name} is not empty "
+                    f"({len(lingering)} saved dataset(s)); "
+                    "delete assets first or pass allow_nonempty=True"
+                )
+        with self.write_engine.begin() as conn:
+            conn.execute(
+                delete(catalog_collections).where(
+                    catalog_collections.c.project_id == project,
+                    catalog_collections.c.namespace == namespace,
+                    catalog_collections.c.collection_name == name,
+                )
+            )
+
+    def get_saved_dataset_by_uuid(self, asset_uuid: str, project: str) -> SavedDataset:
+        """Look up a SavedDataset by stable ``uuid`` (catalog identity)."""
+        if not asset_uuid:
+            raise SavedDatasetNotFound(asset_uuid, project)
+        if getattr(self, "_read_has_catalog_columns", False):
+            with self.read_engine.begin() as conn:
+                stmt = select(saved_datasets).where(
+                    saved_datasets.c.project_id == project,
+                    saved_datasets.c.asset_uuid == asset_uuid,
+                )
+                row = conn.execute(stmt).first()
+            if not row:
+                raise SavedDatasetNotFound(asset_uuid, project)
+            return SavedDataset.from_proto(
+                SavedDatasetProto.FromString(row._mapping["saved_dataset_proto"])
+            )
+        # Proto fallback for unmigrated registries.
+        for dataset in self._list_saved_datasets(project):
+            if dataset.uuid == asset_uuid:
+                return dataset
+        raise SavedDatasetNotFound(asset_uuid, project)
+
+    def list_saved_datasets_by_label(
+        self, project: str, label: str
+    ) -> List[SavedDataset]:
+        """List SavedDatasets that carry a normalized catalog label."""
+        with self.read_engine.begin() as conn:
+            stmt = select(saved_dataset_labels.c.saved_dataset_name).where(
+                saved_dataset_labels.c.project_id == project,
+                saved_dataset_labels.c.label == label,
+            )
+            names = {row.saved_dataset_name for row in conn.execute(stmt).all()}
+        if not names:
+            return []
+        return [ds for ds in self._list_saved_datasets(project) if ds.name in names]
+
+    def _sync_saved_dataset_labels(
+        self, saved_dataset: SavedDataset, project: str
+    ) -> None:
+        labels = [label for label in (saved_dataset.labels or []) if label]
+        with self.write_engine.begin() as conn:
+            conn.execute(
+                delete(saved_dataset_labels).where(
+                    saved_dataset_labels.c.project_id == project,
+                    saved_dataset_labels.c.saved_dataset_name == saved_dataset.name,
+                )
+            )
+            for label in labels:
+                try:
+                    with conn.begin_nested():
+                        conn.execute(
+                            insert(saved_dataset_labels).values(
+                                project_id=project,
+                                saved_dataset_name=saved_dataset.name,
+                                label=label,
+                            )
+                        )
+                except IntegrityError:
+                    pass
+
+    def _delete_saved_dataset_labels(self, name: str, project: str) -> None:
+        with self.write_engine.begin() as conn:
+            conn.execute(
+                delete(saved_dataset_labels).where(
+                    saved_dataset_labels.c.project_id == project,
+                    saved_dataset_labels.c.saved_dataset_name == name,
+                )
+            )
 
     def apply_validation_reference(
         self,
@@ -1600,6 +2382,7 @@ class SqlRegistry(CachingRegistry):
         obj: Any,
         proto_field_name: str,
         name: Optional[str] = None,
+        extra_values: Optional[Dict[str, Any]] = None,
     ):
         if not self.purge_feast_metadata:
             self._maybe_init_project_metadata(project)
@@ -1612,9 +2395,20 @@ class SqlRegistry(CachingRegistry):
         with self.write_engine.begin() as conn:
             update_datetime = _utc_now()
             update_time = int(update_datetime.timestamp())
-            stmt = select(table).where(
-                getattr(table.c, id_field_name) == name, table.c.project_id == project
-            )
+            # Avoid selecting catalog columns that may not exist yet on
+            # unmigrated saved_datasets (schema_mode=skip / lagging replica).
+            if table is saved_datasets and not getattr(
+                self, "_has_catalog_columns", True
+            ):
+                stmt = _saved_datasets_select(False).where(
+                    getattr(table.c, id_field_name) == name,
+                    table.c.project_id == project,
+                )
+            else:
+                stmt = select(table).where(
+                    getattr(table.c, id_field_name) == name,
+                    table.c.project_id == project,
+                )
             row = conn.execute(stmt).first()
 
             if row:
@@ -1634,25 +2428,33 @@ class SqlRegistry(CachingRegistry):
                         # Check if the object has actually changed (same as feature views)
                         existing_obj = type(obj).from_proto(deserialized_proto)
                         if existing_obj == obj:
-                            return  # No changes, exit early
+                            # Proto unchanged — still heal denormalized SQL columns.
+                            if not extra_values or all(
+                                row._mapping.get(key) == value
+                                for key, value in extra_values.items()
+                            ):
+                                return
 
-                        # Object has changed, preserve created_timestamp, update last_updated_timestamp
-                        obj.created_timestamp = deserialized_proto.meta.created_timestamp.ToDatetime().replace(
-                            tzinfo=timezone.utc
-                        )
-                        if hasattr(obj, "last_updated_timestamp"):
-                            obj.last_updated_timestamp = update_datetime
-                        if isinstance(obj, (FeatureView, StreamFeatureView)):
-                            obj.update_materialization_intervals(
-                                type(obj)
-                                .from_proto(deserialized_proto)
-                                .materialization_intervals
+                        # Object has changed (or denorm columns need repair)
+                        if existing_obj != obj:
+                            obj.created_timestamp = deserialized_proto.meta.created_timestamp.ToDatetime().replace(
+                                tzinfo=timezone.utc
                             )
+                            if hasattr(obj, "last_updated_timestamp"):
+                                obj.last_updated_timestamp = update_datetime
+                            if isinstance(obj, (FeatureView, StreamFeatureView)):
+                                obj.update_materialization_intervals(
+                                    type(obj)
+                                    .from_proto(deserialized_proto)
+                                    .materialization_intervals
+                                )
 
                 values = {
                     proto_field_name: obj.to_proto().SerializeToString(),
                     "last_updated_timestamp": update_time,
                 }
+                if extra_values:
+                    values.update(extra_values)
                 update_stmt = (
                     update(table)
                     .where(
@@ -1685,6 +2487,8 @@ class SqlRegistry(CachingRegistry):
                     "last_updated_timestamp": update_time,
                     "project_id": project,
                 }
+                if extra_values:
+                    values.update(extra_values)
                 try:
                     with conn.begin_nested():
                         conn.execute(insert(table).values(values))
@@ -1986,10 +2790,13 @@ class SqlRegistry(CachingRegistry):
     ):
         project = self.get_project(name, allow_cache=False)
         if project:
+            existing = set(sa_inspect(self.write_engine).get_table_names())
             with self.write_engine.begin() as conn:
                 for t in {
                     managed_infra,
                     saved_datasets,
+                    catalog_collections,
+                    saved_dataset_labels,
                     validation_references,
                     feature_services,
                     feature_views,
@@ -2002,6 +2809,8 @@ class SqlRegistry(CachingRegistry):
                     feast_metadata,
                     projects,
                 }:
+                    if t.name not in existing:
+                        continue
                     stmt = delete(t).where(t.c.project_id == name)
                     conn.execute(stmt)
             return

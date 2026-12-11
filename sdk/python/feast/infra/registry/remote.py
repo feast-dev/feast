@@ -516,6 +516,8 @@ class RemoteRegistry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         request = RegistryServer_pb2.ListSavedDatasetsRequest(
             project=project,
@@ -525,10 +527,17 @@ class RemoteRegistry(BaseRegistry):
             collection=collection or "",
         )
         response = self.stub.ListSavedDatasets(request)
-        return [
+        datasets = [
             SavedDataset.from_proto(saved_dataset)
             for saved_dataset in response.saved_datasets
         ]
+        # asset_type/format filters are applied client-side until the gRPC
+        # ListSavedDatasetsRequest gains matching fields.
+        if asset_type is not None:
+            datasets = [d for d in datasets if d.asset_type == asset_type]
+        if format is not None:
+            datasets = [d for d in datasets if d.format == format]
+        return datasets
 
     def apply_validation_reference(
         self,
