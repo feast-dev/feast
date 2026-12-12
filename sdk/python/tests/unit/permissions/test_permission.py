@@ -33,6 +33,17 @@ def test_defaults():
     assertpy.assert_that(p.policy).is_equal_to(AllowAll)
 
 
+def test_default_policy_round_trips_through_proto():
+    # AllowAll serializes to an empty PolicyProto, so reading the permission
+    # back from the registry must restore AllowAll instead of failing.
+    p = Permission(name="test")
+
+    restored = Permission.from_proto(p.to_proto())
+
+    assertpy.assert_that(restored.policy).is_equal_to(AllowAll)
+    assertpy.assert_that(restored).is_equal_to(p)
+
+
 @pytest.mark.parametrize(
     "dict, result",
     [
