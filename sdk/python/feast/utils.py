@@ -1154,21 +1154,14 @@ def _get_table_entity_values(
     entity_name_to_join_key_map: Dict[str, str],
     join_key_proto_values: Dict[str, List[ValueProto]],
 ) -> Dict[str, List[ValueProto]]:
-    # The correct join_keys expected by the OnlineStore for this Feature View.
-    table_join_keys = [
-        entity_name_to_join_key_map[entity_name] for entity_name in table.entities
-    ]
-
-    # If the FeatureView has a Projection then the join keys may be aliased.
-    alias_to_join_key_map = {v: k for k, v in table.projection.join_key_map.items()}
-
-    # Subset to columns which are relevant to this FeatureView and
-    # give them the correct names.
-    entity_values = {
-        alias_to_join_key_map.get(k, k): v
-        for k, v in join_key_proto_values.items()
-        if alias_to_join_key_map.get(k, k) in table_join_keys
-    }
+    # Another projection may use the original join key in the same request.
+    # Select only this projection's input for each online store key.
+    entity_values = {}
+    for entity_name in table.entities:
+        join_key = entity_name_to_join_key_map[entity_name]
+        request_key = table.projection.join_key_map.get(join_key, join_key)
+        if request_key in join_key_proto_values:
+            entity_values[join_key] = join_key_proto_values[request_key]
     return entity_values
 
 
