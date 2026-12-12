@@ -8,7 +8,7 @@ The Trino offline store provides support for reading [TrinoSources](../data-sour
 
 ## Disclaimer
 
-The Trino offline store does not achieve full test coverage.
+The Trino offline store is a community contribution. It is covered by unit tests and by integration tests that run against a Trino container, but the universal test suite is not run against it in CI.
 Please do not assume complete stability.
 
 ## Getting started
@@ -107,7 +107,7 @@ Below is a matrix indicating which functionality is supported by `TrinoRetrieval
 | export as Spark dataframe                             | no    |
 | local execution of Python-based on-demand transforms  | yes   |
 | remote execution of Python-based on-demand transforms | no    |
-| persist results in the offline store                  | no    |
+| persist results in the offline store                  | yes   |
 | preview the query plan before execution               | yes   |
 | read partitioned data                                 | yes   |
 
