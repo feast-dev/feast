@@ -365,3 +365,111 @@ def test_spark_dedup_node_keeps_newest_rows_per_entity(spark_session):
     rows = dedup_node.execute(context).data.collect()
 
     assert sorted(row["v"] for row in rows) == [2, 3, 4]
+
+
+def _run_windowed_aggregation_node(spark_session, aggregations):
+    t0 = datetime(2026, 1, 1)
+    input_df = spark_session.createDataFrame(
+        [
+            {"user_id": 1, "ts": t0 + timedelta(minutes=m), "amount": 1.0}
+            for m in range(0, 180, 10)
+        ]
+    )
+    context = ExecutionContext(
+        project="test_project",
+        repo_config=MagicMock(),
+        offline_store=MagicMock(),
+        online_store=MagicMock(),
+        entity_defs=[],
+        entity_df=None,
+        node_outputs={"source": DAGValue(data=input_df, format=DAGFormat.SPARK)},
+    )
+    node = SparkAggregationNode(
+        name="agg",
+        aggregations=aggregations,
+        group_by_keys=["user_id"],
+        timestamp_col="ts",
+        spark_session=spark_session,
+    )
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+    return node.execute(context)
+
+
+def test_spark_aggregation_node_rejects_mixed_time_windows(spark_session):
+    with pytest.raises(ValueError, match="same time_window") as exc_info:
+        _run_windowed_aggregation_node(
+            spark_session,
+            [
+                Aggregation(
+                    column="amount", function="sum", time_window=timedelta(hours=1)
+                ),
+                Aggregation(
+                    column="amount", function="sum", time_window=timedelta(days=1)
+                ),
+            ],
+        )
+    message = str(exc_info.value)
+    assert "3600s: sum(amount)" in message
+    assert "86400s: sum(amount)" in message
+    assert "Enable tiling" in message
+
+
+def test_spark_aggregation_node_mixed_windows_with_unwindowed_does_not_suggest_tiling(
+    spark_session,
+):
+    with pytest.raises(ValueError, match="same time_window") as exc_info:
+        _run_windowed_aggregation_node(
+            spark_session,
+            [
+                Aggregation(column="amount", function="count"),
+                Aggregation(
+                    column="amount", function="sum", time_window=timedelta(hours=1)
+                ),
+                Aggregation(
+                    column="amount", function="sum", time_window=timedelta(days=1)
+                ),
+            ],
+        )
+    message = str(exc_info.value)
+    assert "Enable tiling" not in message
+    assert "Aggregations without a time_window: count(amount)" in message
+
+
+@pytest.mark.parametrize("unwindowed_first", [True, False])
+def test_spark_aggregation_node_buckets_unwindowed_with_windowed(
+    spark_session, unwindowed_first
+):
+    aggs = [
+        Aggregation(column="amount", function="sum", time_window=timedelta(hours=1)),
+        Aggregation(column="amount", function="count"),
+    ]
+    if unwindowed_first:
+        aggs.reverse()
+    rows = (
+        _run_windowed_aggregation_node(spark_session, aggs)
+        .data.orderBy("window")
+        .collect()
+    )
+    assert [row["sum_amount_3600s"] for row in rows] == [6.0, 6.0, 6.0]
+    assert [row["count_amount"] for row in rows] == [6, 6, 6]
+
+
+def test_spark_aggregation_node_shared_time_window(spark_session):
+    rows = (
+        _run_windowed_aggregation_node(
+            spark_session,
+            [
+                Aggregation(
+                    column="amount", function="sum", time_window=timedelta(hours=1)
+                ),
+                Aggregation(
+                    column="amount", function="max", time_window=timedelta(hours=1)
+                ),
+            ],
+        )
+        .data.orderBy("window")
+        .collect()
+    )
+    assert [row["sum_amount_3600s"] for row in rows] == [6.0, 6.0, 6.0]
+    assert [row["max_amount_3600s"] for row in rows] == [1.0, 1.0, 1.0]
