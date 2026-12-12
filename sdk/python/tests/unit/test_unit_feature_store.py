@@ -59,6 +59,30 @@ def test_get_unique_entities_success():
     assert output_len == 3
 
 
+@pytest.mark.parametrize(
+    "entity_row",
+    [{"target_user_id": 2, "user_id": 1}, {"user_id": 1, "target_user_id": 2}],
+)
+def test_get_unique_entities_respects_join_key_alias(
+    entity_row: Dict[str, int],
+) -> None:
+    from feast import Entity, FeatureView, ValueType
+
+    user = Entity(name="user", join_keys=["user_id"], value_type=ValueType.INT64)
+    profiles = FeatureView(name="profiles", entities=[user])
+    target = profiles.with_name("target").with_join_key_map(
+        {"user_id": "target_user_id"}
+    )
+    entity_map = {"user": "user_id", "target_user_id": "target_user_id"}
+    values = {key: [Value(int64_val=value)] for key, value in entity_row.items()}
+
+    original_keys, _, _ = utils._get_unique_entities(profiles, values, entity_map)
+    target_keys, _, _ = utils._get_unique_entities(target, values, entity_map)
+
+    assert original_keys == ({"user_id": Value(int64_val=1)},)
+    assert target_keys == ({"user_id": Value(int64_val=2)},)
+
+
 def test_get_unique_entities_missing_join_key_success():
     """
     Tests that _get_unique_entities raises a KeyError when a required join key is missing.
