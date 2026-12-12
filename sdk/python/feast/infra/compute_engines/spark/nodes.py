@@ -24,7 +24,7 @@ from pyspark.sql.types import (
 )
 
 from feast import BatchFeatureView, StreamFeatureView
-from feast.aggregation import Aggregation
+from feast.aggregation import Aggregation, resolve_shared_time_window
 from feast.data_source import DataSource
 from feast.infra.common.serde import SerializedArtifacts
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
@@ -376,11 +376,10 @@ class SparkAggregationNode(DAGNode):
 
         if any(agg.time_window for agg in self.aggregations):
             # 🕒 Use Spark's `window` function
-            time_window = self.aggregations[
-                0
-            ].time_window  # assume consistent window size for now
-            if time_window is None:
-                raise ValueError("Aggregation requires time_window but got None.")
+            time_window = resolve_shared_time_window(
+                self.aggregations, engine="Spark", supports_tiling=True
+            )
+            assert time_window is not None
             window_duration_str = f"{int(time_window.total_seconds())} seconds"
 
             grouped = input_df.groupBy(
