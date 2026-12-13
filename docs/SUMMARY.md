@@ -241,6 +241,7 @@
 * [Release process](project/release-process.md)
 * [Feast 0.9 vs Feast 0.10+](project/feast-0.9-vs-feast-0.10+.md)
 * [Architecture Decision Records](adr/README.md)
+  * [RFC: Apache Doris offline store](adr/rfc-doris-offline-store.md)
   * [RFC: Agent-friendly CLI](adr/rfc-agent-friendly-cli.md)
   * [ADR-0001: Feature Services](adr/ADR-0001-feature-services.md)
   * [ADR-0002: Component Refactor](adr/ADR-0002-component-refactor.md)
