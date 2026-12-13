@@ -32,7 +32,7 @@ def config() -> RepoConfig:
             type="doris",
             host="localhost",
             user="a@b",
-            password="x:/?#",
+            password="x:/?#",  # pragma: allowlist secret
             database="training",
         ),
     )
@@ -78,7 +78,7 @@ def test_config_and_inference(config: RepoConfig) -> None:
         read.return_value = empty
         columns = source.get_table_column_names_and_types(config)
         read.assert_called_once_with(
-            "mysql://a%40b:x%3A%2F%3F%23@localhost:9030/training?prefer_socket=false",
+            "mysql://a%40b:x%3A%2F%3F%23@localhost:9030/training?prefer_socket=false",  # pragma: allowlist secret
             "SELECT /*+ SET_VAR(enable_server_side_prepared_statement=false) */ "
             "* FROM `trips` AS src LIMIT 0",
             return_type="arrow",
