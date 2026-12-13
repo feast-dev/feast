@@ -34,6 +34,11 @@ from feast.utils import (
 
 from .doris_source import DorisSource, quote_identifier
 
+# Doris may report physical column names for prepared statements. ConnectorX
+# prepares queries for metadata even with protocol="text". Disable preparation
+# for each outer SELECT so metadata and result columns use the same aliases.
+_SELECT = "SELECT /*+ SET_VAR(enable_server_side_prepared_statement=false) */"
+
 
 class DorisOfflineStoreConfig(FeastConfigBaseModel):
     """Connection to the MySQL-compatible frontend of Apache Doris."""
@@ -61,7 +66,19 @@ def read_sql(config: RepoConfig, query: str) -> pa.Table:
     # Force TCP. The MySQL driver otherwise probes @@socket on localhost,
     # a system variable Doris does not implement.
     uri = f"mysql://{user}:{password}@{store.host}:{store.port}/{database}?prefer_socket=false"
-    return connectorx.read_sql(uri, query, return_type="arrow", protocol="text")
+    table = connectorx.read_sql(uri, query, return_type="arrow", protocol="text")
+    # Feast uses timestamps for date-valued features. Convert midnight dates
+    # consistently for schema inference and for materialization.
+    for index, field in enumerate(table.schema):
+        if pa.types.is_date(field.type):
+            table = table.set_column(
+                index, field.name, table.column(index).cast(pa.timestamp("us"))
+            )
+    return table
+
+
+def read_schema(config: RepoConfig, relation: str) -> pa.Schema:
+    return read_sql(config, f"{_SELECT} * FROM {relation} AS src LIMIT 0").schema
 
 
 class DorisRetrievalJob(RetrievalJob):
@@ -148,13 +165,13 @@ def _pull_query(
     where = " WHERE " + " AND ".join(filters) if filters else ""
     relation = f"FROM {source.get_table_query_string()} AS src{where}"
     if not latest:
-        return f"SELECT {fields} {relation}"
+        return f"{_SELECT} {fields} {relation}"
 
     partition = f"PARTITION BY {_columns(keys)} " if keys else ""
     order = ", ".join(f"{quote_identifier(t)} DESC" for t in times)
     dummy = "" if keys else f", '{DUMMY_ENTITY_VAL}' AS {DUMMY_ENTITY_ID}"
     return f"""
-        SELECT {fields}{dummy} FROM (
+        {_SELECT} {fields}{dummy} FROM (
             SELECT {fields}, ROW_NUMBER() OVER ({partition}ORDER BY {order}) AS __feast_rank
             {relation}
         ) AS ranked WHERE __feast_rank = 1
@@ -239,9 +256,7 @@ class DorisOfflineStore(OfflineStore):
             entity_df = _range_entities(feature_views, sorted(keys), start, end)
         if isinstance(entity_df, str):
             sql = entity_df.strip().removesuffix(";")
-            frame = read_sql(
-                config, f"SELECT * FROM ({sql}) AS entities LIMIT 0"
-            ).to_pandas()
+            frame = read_schema(config, f"({sql})").empty_table().to_pandas()
         else:
             frame = entity_df
         timestamp = offline_utils.infer_event_timestamp_from_entity_df(
@@ -281,7 +296,7 @@ class DorisOfflineStore(OfflineStore):
 
         return DorisRetrievalJob(
             config,
-            f"SELECT {_columns(output)} FROM ({query}) AS joined",
+            f"{_SELECT} {_columns(output)} FROM ({query}) AS joined",
             full_feature_names=full_feature_names,
             on_demand_feature_views=odfvs,
             metadata=metadata,
@@ -396,7 +411,7 @@ def _entity_query(
     rows = []
     for i, row in enumerate(frame[keys].to_numpy(dtype=object)):
         fields = [
-            f"{i} AS __feast_id",
+            f"CAST({i} AS BIGINT) AS __feast_id",
             f"{_timestamp(times.iloc[i])} AS {quote_identifier(timestamp)}",
         ]
         fields.extend(

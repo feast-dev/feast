@@ -15,6 +15,12 @@ def quote_identifier(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
 
+def _doris_to_feast_value_type(arrow_type: str) -> ValueType:
+    if arrow_type.startswith("decimal"):
+        return ValueType.DECIMAL
+    return pa_to_feast_value_type(arrow_type)
+
+
 class DorisSource(DataSource):
     """A table or SELECT query on the configured Apache Doris frontend."""
 
@@ -105,13 +111,11 @@ class DorisSource(DataSource):
     def get_table_column_names_and_types(
         self, config: RepoConfig
     ) -> list[tuple[str, str]]:
-        from .doris import read_sql
+        from .doris import read_schema
 
-        result = read_sql(
-            config, f"SELECT * FROM {self.get_table_query_string()} AS src LIMIT 0"
-        )
-        return [(field.name, str(field.type)) for field in result.schema]
+        schema = read_schema(config, self.get_table_query_string())
+        return [(field.name, str(field.type)) for field in schema]
 
     @staticmethod
     def source_datatype_to_feast_value_type() -> Callable[[str], ValueType]:
-        return pa_to_feast_value_type
+        return _doris_to_feast_value_type

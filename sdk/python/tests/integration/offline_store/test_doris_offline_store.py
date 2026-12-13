@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -179,3 +180,92 @@ def test_multiple_views_with_string_keys(store: FeatureStore) -> None:
     assert result["score"].tolist() == [20, 20]
     assert result.loc["西安", "label"] == "northwest"
     assert pd.isna(result.loc["other", "label"])
+
+
+def test_sql_aliases(config: RepoConfig, store: FeatureStore) -> None:
+    # Both source columns come from the same physical column. Returning its
+    # original name for either alias would break schema inference and joins.
+    source = DorisSource(
+        name="orders",
+        query="""
+            SELECT number AS user_id, number AS total,
+                   CAST('2025-01-01 10:00:00' AS DATETIME) AS ts
+            FROM numbers("number"="3")
+        """,
+        timestamp_field="ts",
+        field_mapping={"total": "orders"},
+    )
+    assert [name for name, _ in source.get_table_column_names_and_types(config)] == [
+        "user_id",
+        "total",
+        "ts",
+    ]
+    view = FeatureView(
+        name="purchases",
+        entities=[store.get_entity("user")],
+        source=source,
+        schema=[Field(name="orders", dtype=Int64)],
+        ttl=timedelta(hours=1),
+    )
+    store.apply([view])
+    entities = """
+        SELECT number AS user_id,
+               CAST('2025-01-01 11:00:00' AS DATETIME) AS event_timestamp
+        FROM numbers("number"="4")
+    """
+    result = (
+        store.get_historical_features(
+            features=["purchases:orders"], entity_df=entities, full_feature_names=True
+        )
+        .to_arrow()
+        .sort_by("user_id")
+    )
+    assert result.column("purchases__orders").to_pylist() == [0, 1, 2, None]
+
+    rows = DorisOfflineStore.pull_all_from_table_or_query(
+        config, source, ["user_id"], ["total"], "ts"
+    ).to_arrow()
+    assert rows.column_names == ["user_id", "total", "ts"]
+
+
+def test_empty_result_keeps_schema(config: RepoConfig, source: DorisSource) -> None:
+    job = DorisOfflineStore.pull_all_from_table_or_query(
+        config,
+        source,
+        ["user_id"],
+        ["score"],
+        "ts",
+        start_date=datetime(2025, 1, 3, tzinfo=timezone.utc),
+    )
+    result = job.to_arrow()
+    assert result.num_rows == 0
+    assert result.column_names == ["user_id", "score", "ts"]
+
+
+def test_doris_scalar_types(config: RepoConfig) -> None:
+    source = DorisSource(
+        name="daily_scores",
+        query="""
+            SELECT CAST(42 AS TINYINT) AS score,
+                   CAST(12.50 AS DECIMAL(8, 2)) AS price,
+                   CAST('2025-01-01' AS DATE) AS ts
+        """,
+        timestamp_field="ts",
+    )
+    convert = source.source_datatype_to_feast_value_type()
+    assert {
+        name: convert(dtype)
+        for name, dtype in source.get_table_column_names_and_types(config)
+    } == {
+        "score": ValueType.INT32,
+        "price": ValueType.DECIMAL,
+        "ts": ValueType.UNIX_TIMESTAMP,
+    }
+    result = DorisOfflineStore.pull_all_from_table_or_query(
+        config, source, [], ["score", "price"], "ts"
+    ).to_arrow()
+    assert result.to_pydict() == {
+        "score": [42],
+        "price": [Decimal("12.50")],
+        "ts": [datetime(2025, 1, 1)],
+    }

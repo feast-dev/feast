@@ -24,6 +24,14 @@ online_store:
 
 The port defaults to 9030. Use UTC for Doris event and creation times. Feast converts timezone-aware input bounds to UTC.
 
+## Compatibility
+
+The integration tests passed with Apache Doris 4.1.3 and ConnectorX 0.4.6 on Python 3.11 and 3.13. The `doris` extra requires `connectorx>=0.4.6,<0.5`. In testing, ConnectorX 0.4.4 returned `True` for a Doris `TINYINT` value of `42`.
+
+Feast reads integers, strings, decimals and timestamps through Arrow. It converts a Doris `DATE` to a timestamp at midnight. To preserve SQL aliases during schema discovery and retrieval, Feast disables server-side prepared statements for each generated query. This leaves the server defaults unchanged.
+
+The store does not expose TLS settings. Use a trusted connection to the Doris frontend.
+
 ## Define a source
 
 ```python
@@ -72,4 +80,30 @@ For date-range retrieval, omit `entity_df` and pass `start_date` and `end_date`.
 
 For small DataFrames, Feast embeds keys and timestamps in SQL and restores the remaining columns locally. Use a SQL query for large entity sets to avoid statement size limits. Query text and database logs can contain entity values. The result must fit in client memory.
 
-The store supports historical retrieval, latest-row reads for materialization, and range reads. Use `to_df()` or `to_arrow()` for results and `to_sql()` to inspect the Doris query. Offline writes, feature logging and saved dataset persistence are unsupported.
+## Functionality matrix
+
+The Doris offline store is read-only. You can materialize features from Doris into an online store.
+
+| Offline store operation | Supported |
+| --- | --- |
+| `get_historical_features` for point-in-time joins | Yes |
+| `pull_latest_from_table_or_query` for materialization | Yes |
+| `pull_all_from_table_or_query` for range reads | Yes |
+| `offline_write_batch` | No |
+| `write_logged_features` | No |
+
+| `DorisRetrievalJob` operation | Supported |
+| --- | --- |
+| Export to a pandas DataFrame with `to_df()` | Yes |
+| Export to an Arrow table with `to_arrow()` | Yes |
+| Export to Arrow batches | No |
+| Inspect the generated SQL with `to_sql()` | Yes |
+| Export to a data lake or warehouse | No |
+| Export to a Spark DataFrame | No |
+| Run Python on-demand transforms locally | Yes |
+| Run Python on-demand transforms remotely | No |
+| Persist results in the offline store | No |
+| Preview the query plan | No |
+| Read partitioned data through Feast | No |
+
+See the [offline store comparison](overview.md#functionality-matrix) for other backends.

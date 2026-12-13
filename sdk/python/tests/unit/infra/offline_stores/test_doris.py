@@ -9,7 +9,11 @@ import pytest
 
 from feast import Entity, FeatureView, Field, RepoConfig, ValueType
 from feast.data_source import DataSource
-from feast.errors import DataSourceNoNameException, FeastEntityDFMissingColumnsError
+from feast.errors import (
+    DataSourceNoNameException,
+    FeastEntityDFMissingColumnsError,
+    FeastExtrasDependencyImportError,
+)
 from feast.infra.offline_stores.contrib.doris_offline_store import doris
 from feast.infra.offline_stores.contrib.doris_offline_store.doris_source import (
     DorisSource,
@@ -75,7 +79,8 @@ def test_config_and_inference(config: RepoConfig) -> None:
         columns = source.get_table_column_names_and_types(config)
         read.assert_called_once_with(
             "mysql://a%40b:x%3A%2F%3F%23@localhost:9030/training?prefer_socket=false",
-            "SELECT * FROM `trips` AS src LIMIT 0",
+            "SELECT /*+ SET_VAR(enable_server_side_prepared_statement=false) */ "
+            "* FROM `trips` AS src LIMIT 0",
             return_type="arrow",
             protocol="text",
         )
@@ -84,6 +89,14 @@ def test_config_and_inference(config: RepoConfig) -> None:
         ("id", ValueType.INT64),
         ("ts", ValueType.UNIX_TIMESTAMP),
     ]
+
+
+def test_connectorx_is_optional(config: RepoConfig) -> None:
+    with patch.dict("sys.modules", connectorx=None):
+        source = DorisSource(table="trips")
+        assert DataSource.from_proto(source.to_proto()) == source
+        with pytest.raises(FeastExtrasDependencyImportError, match=r"feast\[doris\]"):
+            source.validate(config)
 
 
 def test_pull_queries(config: RepoConfig) -> None:
