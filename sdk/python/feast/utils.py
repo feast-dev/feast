@@ -621,7 +621,7 @@ def _convert_arrow_fv_to_proto(
     # Convert created_timestamps if they exist
     if feature_view.batch_source.created_timestamp_column:
         created_timestamps = [
-            _coerce_datetime(val)
+            None if pd.isna(val) else _coerce_datetime(val)
             for val in pd.to_datetime(
                 table.column(
                     feature_view.batch_source.created_timestamp_column
