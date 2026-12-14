@@ -1948,10 +1948,21 @@ class SqlRegistry(CachingRegistry):
                 )
             )
 
-    def get_saved_dataset_by_uuid(self, asset_uuid: str, project: str) -> SavedDataset:
-        """Look up a SavedDataset by stable ``uuid`` (catalog identity)."""
+    def get_saved_dataset_by_uuid(
+        self, asset_uuid: str, project: str, allow_cache: bool = False
+    ) -> SavedDataset:
+        """Look up a SavedDataset by stable ``uuid`` (catalog identity).
+
+        Uses the ``asset_uuid`` index when catalog columns exist; otherwise
+        (or on index miss / denorm lag) scans protos so unmigrated registries
+        and tag-lifted uuids still resolve without SQL errors.
+        """
         if not asset_uuid:
             raise SavedDatasetNotFound(asset_uuid, project)
+        if allow_cache and self._use_cache(True):
+            return super().get_saved_dataset_by_uuid(
+                asset_uuid, project, allow_cache=True
+            )
         if getattr(self, "_read_has_catalog_columns", False):
             with self.read_engine.begin() as conn:
                 stmt = select(saved_datasets).where(
@@ -1959,21 +1970,38 @@ class SqlRegistry(CachingRegistry):
                     saved_datasets.c.asset_uuid == asset_uuid,
                 )
                 row = conn.execute(stmt).first()
-            if not row:
-                raise SavedDatasetNotFound(asset_uuid, project)
-            return SavedDataset.from_proto(
-                SavedDatasetProto.FromString(row._mapping["saved_dataset_proto"])
-            )
-        # Proto fallback for unmigrated registries.
+            if row:
+                return SavedDataset.from_proto(
+                    SavedDatasetProto.FromString(row._mapping["saved_dataset_proto"])
+                )
+            # Fall through: denorm may lag behind proto/tag uuid.
         for dataset in self._list_saved_datasets(project):
             if dataset.uuid == asset_uuid:
                 return dataset
         raise SavedDatasetNotFound(asset_uuid, project)
 
     def list_saved_datasets_by_label(
-        self, project: str, label: str
+        self, project: str, label: str, allow_cache: bool = False
     ) -> List[SavedDataset]:
-        """List SavedDatasets that carry a normalized catalog label."""
+        """List SavedDatasets that carry a normalized catalog label.
+
+        Uses ``saved_dataset_labels`` only on a fully migrated catalog schema.
+        Unmigrated / partial schemas fall back to proto ``labels`` (and legacy
+        tags) so callers get a valid list instead of missing-column errors or
+        empty results from an unused side table.
+        """
+        if allow_cache and self._use_cache(True):
+            return super().list_saved_datasets_by_label(
+                project, label, allow_cache=True
+            )
+        use_label_table = (
+            getattr(self, "_read_has_catalog_columns", False)
+            and self._catalog_side_tables_ready()
+        )
+        if not use_label_table:
+            return super().list_saved_datasets_by_label(
+                project, label, allow_cache=False
+            )
         with self.read_engine.begin() as conn:
             stmt = select(saved_dataset_labels.c.saved_dataset_name).where(
                 saved_dataset_labels.c.project_id == project,
@@ -1981,7 +2009,10 @@ class SqlRegistry(CachingRegistry):
             )
             names = {row.saved_dataset_name for row in conn.execute(stmt).all()}
         if not names:
-            return []
+            # Side table empty or not yet synced — still honor proto labels.
+            return super().list_saved_datasets_by_label(
+                project, label, allow_cache=False
+            )
         return [ds for ds in self._list_saved_datasets(project) if ds.name in names]
 
     def _sync_saved_dataset_labels(

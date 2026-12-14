@@ -176,6 +176,145 @@ _TAG_FORMAT = "format"
 _TAG_UUID = "uuid"
 _TAG_LABELS = "_labels"
 
+# Default asset_type for datasets created via historical retrieval persist.
+FEATURE_RETRIEVAL_ASSET_TYPE = "feature_retrieval"
+# Default asset_type for lakehouse / open-table-format catalog assets.
+DATALAKE_TABLE_ASSET_TYPE = "table"
+
+
+def _apply_table_format_to_inferred(
+    inferred: Dict[str, str], table_format: object
+) -> None:
+    """Merge lakehouse TableFormat (Iceberg/Delta/Hudi/Lance) into inferred fields.
+
+    Iceberg REST Catalog mapping (when catalog + namespace are both set):
+      Iceberg catalog  → SavedDataset.namespace
+      Iceberg namespace → SavedDataset.collection
+    When only namespace is set, it fills SavedDataset.namespace (legacy Spark-style).
+    """
+    format_type = getattr(table_format, "format_type", None)
+    if format_type is not None:
+        inferred["format"] = getattr(format_type, "value", None) or str(format_type)
+
+    catalog = getattr(table_format, "catalog", None)
+    namespace = getattr(table_format, "namespace", None)
+    props = getattr(table_format, "properties", None) or {}
+    if not isinstance(props, dict):
+        props = {}
+
+    if not isinstance(catalog, str) or not catalog:
+        catalog = str(props.get("iceberg.catalog") or props.get("catalog") or "")
+    if not isinstance(namespace, str) or not namespace:
+        namespace = str(props.get("iceberg.namespace") or props.get("namespace") or "")
+
+    if catalog and namespace:
+        if not inferred["namespace"]:
+            inferred["namespace"] = catalog
+        if not inferred.get("collection"):
+            inferred["collection"] = namespace
+    elif namespace and not inferred["namespace"]:
+        inferred["namespace"] = namespace
+    elif catalog and not inferred["namespace"]:
+        inferred["namespace"] = catalog
+
+    warehouse = props.get("warehouse") or props.get("metadata_location")
+    if warehouse and not inferred["metadata_location"]:
+        inferred["metadata_location"] = str(warehouse)
+
+
+def _apply_file_format_to_inferred(
+    inferred: Dict[str, str], file_format: object
+) -> None:
+    if file_format is None or inferred["format"]:
+        return
+    if isinstance(file_format, str) and file_format:
+        inferred["format"] = file_format
+        return
+    try:
+        inferred["format"] = str(file_format)
+    except Exception:
+        inferred["format"] = type(file_format).__name__.removesuffix("Format").lower()
+
+
+def infer_catalog_fields_from_storage(storage: "SavedDatasetStorage") -> Dict[str, str]:
+    """Best-effort catalog fields derived from SavedDatasetStorage.
+
+    Used by ``create_saved_dataset`` to populate ``format``,
+    ``metadata_location``, and optional ``namespace`` from file / lakehouse
+    (Iceberg, Delta, Hudi, Lance) storage without requiring callers to set
+    them by hand. Missing or unsupported storage yields empty strings.
+    """
+    inferred: Dict[str, str] = {
+        "format": "",
+        "metadata_location": "",
+        "namespace": "",
+        "collection": "",
+    }
+
+    # Prefer direct storage option objects — to_data_source() can raise when
+    # optional name/table fields are unset (e.g. Spark path-only storage).
+    file_options = getattr(storage, "file_options", None)
+    if file_options is not None:
+        uri = getattr(file_options, "uri", None)
+        if isinstance(uri, str) and uri:
+            inferred["metadata_location"] = uri
+        _apply_file_format_to_inferred(
+            inferred, getattr(file_options, "file_format", None)
+        )
+
+    spark_options = getattr(storage, "spark_options", None)
+    if spark_options is not None:
+        path = getattr(spark_options, "path", None)
+        table = getattr(spark_options, "table", None)
+        if isinstance(path, str) and path:
+            inferred["metadata_location"] = path
+        elif isinstance(table, str) and table:
+            inferred["metadata_location"] = table
+        _apply_file_format_to_inferred(
+            inferred, getattr(spark_options, "file_format", None)
+        )
+        table_format = getattr(spark_options, "table_format", None)
+        if table_format is not None:
+            _apply_table_format_to_inferred(inferred, table_format)
+
+    if not inferred["metadata_location"] or not inferred["format"]:
+        try:
+            data_source = storage.to_data_source()
+        except Exception:
+            data_source = None
+        if data_source is not None:
+            if not inferred["metadata_location"]:
+                path = getattr(data_source, "path", None)
+                if isinstance(path, str) and path:
+                    inferred["metadata_location"] = path
+                for table_attr in ("table", "table_ref", "name"):
+                    table_val = getattr(data_source, table_attr, None)
+                    if (
+                        isinstance(table_val, str)
+                        and table_val
+                        and not inferred["metadata_location"]
+                    ):
+                        inferred["metadata_location"] = table_val
+                        break
+            if not inferred["format"]:
+                _apply_file_format_to_inferred(
+                    inferred, getattr(data_source, "file_format", None)
+                )
+            table_format = getattr(data_source, "table_format", None)
+            if table_format is not None:
+                _apply_table_format_to_inferred(inferred, table_format)
+
+    if not inferred["format"] and inferred["metadata_location"]:
+        loc = inferred["metadata_location"].lower()
+        if loc.endswith(".parquet") or ".parquet" in loc:
+            inferred["format"] = "parquet"
+        elif "delta" in loc:
+            inferred["format"] = "delta"
+        elif "iceberg" in loc or loc.endswith(".metadata.json"):
+            inferred["format"] = "iceberg"
+
+    return inferred
+
 
 def _labels_from_tags(tags: Dict[str, str]) -> List[str]:
     """Lift labels from legacy tags[\"_labels\"] JSON list, if present."""
@@ -323,6 +462,54 @@ class SavedDataset:
     def effective_display_name(self) -> str:
         """UI/display name: explicit display_name, else registry ``name``."""
         return self.display_name or self.name
+
+    def fill_catalog_defaults(
+        self, *, default_asset_type: str = FEATURE_RETRIEVAL_ASSET_TYPE
+    ) -> "SavedDataset":
+        """Fill empty catalog fields from storage / name conventions.
+
+        Does not overwrite fields the caller already set. Safe for classic
+        retrieval datasets and lakehouse-backed storage.
+
+        Args:
+            default_asset_type: Used only when ``asset_type`` is empty.
+                ``create_saved_dataset`` keeps ``feature_retrieval``; lakehouse
+                catalog assets should pass ``DATALAKE_TABLE_ASSET_TYPE`` (or
+                call :meth:`fill_open_table_catalog_defaults`).
+        """
+        import uuid as uuid_lib
+
+        inferred = infer_catalog_fields_from_storage(self.storage)
+        if not self.asset_type:
+            self.asset_type = default_asset_type
+        if not self.format:
+            self.format = inferred.get("format", "") or ""
+        if not self.metadata_location:
+            self.metadata_location = inferred.get("metadata_location", "") or ""
+        if not self.namespace and inferred.get("namespace"):
+            self.namespace = inferred["namespace"]
+        if not self.collection and inferred.get("collection"):
+            self.collection = inferred["collection"]
+        if not self.uuid:
+            self.uuid = str(uuid_lib.uuid4())
+        if not self.display_name and "/" in self.name:
+            self.display_name = self.name.rsplit("/", 1)[-1]
+        if not self.labels:
+            lifted = _labels_from_tags(self.tags)
+            if lifted:
+                self.labels = lifted
+        return self
+
+    def fill_open_table_catalog_defaults(self) -> "SavedDataset":
+        """Fill catalog fields for an open-table-format asset (Iceberg/Delta/etc.).
+
+        Same as :meth:`fill_catalog_defaults` but defaults ``asset_type`` to
+        ``table`` instead of ``feature_retrieval``. Use before
+        ``registry.apply_saved_dataset`` when registering open-table assets
+        in Feast's catalog-compatible SavedDataset fields. Does not register
+        the table in an external catalog (Unity Catalog, Polaris, etc.).
+        """
+        return self.fill_catalog_defaults(default_asset_type=DATALAKE_TABLE_ASSET_TYPE)
 
     def __repr__(self):
         items = (f"{k} = {v}" for k, v in self.__dict__.items())
