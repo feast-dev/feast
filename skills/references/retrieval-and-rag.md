@@ -211,8 +211,8 @@ retriever = FeastRAGRetriever(
     generator_tokenizer=generator_tokenizer,
     generator_model=generator_model,
     feast_repo_path="path/to/feature_repo",
-    feature_view="wiki_passages",
-    features=["passage_text", "embedding"],
+    feature_view=wiki_passages,
+    features=["wiki_passages:passage_text", "wiki_passages:embedding"],
     search_type="vector",   # "text", "vector", or "hybrid"
     id_field="passage_id",
     text_field="passage_text",
@@ -242,7 +242,11 @@ print(answer)
 ```python
 from feast.vector_store import FeastVectorStore
 
-vector_store = FeastVectorStore(feast_repo_path="path/to/feature_repo")
+vector_store = FeastVectorStore(
+    repo_path="path/to/feature_repo",
+    rag_view=wiki_passages,
+    features=["wiki_passages:passage_text", "wiki_passages:embedding"],
+)
 
 results = vector_store.query(
     query_vector=embedding_list,

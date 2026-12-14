@@ -13,6 +13,7 @@ from typeguard import typechecked
 from feast import flags_helper, utils
 from feast.aggregation import Aggregation
 from feast.base_feature_view import BaseFeatureView
+from feast.batch_feature_view import _udf_changed
 from feast.data_source import DataSource
 from feast.entity import Entity
 from feast.feature_view import FeatureView
@@ -225,23 +226,23 @@ class StreamFeatureView(FeatureView):
         if not isinstance(other, StreamFeatureView):
             return True
 
-        # UDF changes
+        # UDF changes. Bytecode alone misses changed constants, default
+        # arguments and closure values, so compare those as well.
         if self.udf and other.udf:
-            self_code = getattr(self.udf, "__code__", None)
-            other_code = getattr(other.udf, "__code__", None)
-            if self_code and other_code:
-                if self_code.co_code != other_code.co_code:
-                    return True
+            if _udf_changed(self.udf, other.udf):
+                return True
         elif self.udf != other.udf:  # One is None
             return True
 
-        if self.udf_string != other.udf_string:
+        # from_proto yields udf_string=None when no UDF is stored and mode as a
+        # plain string, so normalize both like __eq__ does.
+        if (self.udf_string or "") != (other.udf_string or ""):
             return True
         if self.aggregations != other.aggregations:
             return True
         if self.timestamp_field != other.timestamp_field:
             return True
-        if self.mode != other.mode:
+        if mode_to_string(self.mode) != mode_to_string(other.mode):
             return True
 
         return False
@@ -253,17 +254,18 @@ class StreamFeatureView(FeatureView):
         if not super().__eq__(other):
             return False
 
-        if not self.udf:
-            return not other.udf
-        if not other.udf:
+        if bool(self.udf) != bool(other.udf):
+            return False
+        if self.udf and self.udf.__code__.co_code != other.udf.__code__.co_code:
             return False
 
         if (
-            self.mode != other.mode
+            mode_to_string(self.mode) != mode_to_string(other.mode)
             or self.timestamp_field != other.timestamp_field
-            or self.udf.__code__.co_code != other.udf.__code__.co_code
-            or self.udf_string != other.udf_string
+            or (self.udf_string or "") != (other.udf_string or "")
             or self.aggregations != other.aggregations
+            or self.enable_tiling != other.enable_tiling
+            or self.tiling_hop_size != other.tiling_hop_size
         ):
             return False
 
@@ -311,7 +313,7 @@ class StreamFeatureView(FeatureView):
             name=self.name,
             entities=self.entities,
             entity_columns=[field.to_proto() for field in self.entity_columns],
-            features=[field.to_proto() for field in self.schema],
+            features=[field.to_proto() for field in self.features],
             user_defined_function=udf_proto,
             feature_transformation=feature_transformation,
             description=self.description,
@@ -462,6 +464,7 @@ class StreamFeatureView(FeatureView):
             ttl=self.ttl,
             tags=self.tags,
             online=self.online,
+            offline=self.offline,
             description=self.description,
             owner=self.owner,
             org=self.org,
@@ -472,6 +475,9 @@ class StreamFeatureView(FeatureView):
             udf=self.udf,
             udf_string=self.udf_string,
             feature_transformation=self.feature_transformation,
+            stream_engine=self.stream_engine,
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=self.tiling_hop_size,
             enable_validation=self.enable_validation,
             version=self.version,
         )

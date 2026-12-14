@@ -149,6 +149,9 @@ class SnowflakeRegistry(BaseRegistry):
                     execute_snowflake_statement(conn, query)
 
         self.purge_feast_metadata = registry_config.purge_feast_metadata
+        self.serve_features_while_materializing = (
+            registry_config.serve_features_while_materializing
+        )
         self.project = project
 
         # Initialize cache state before any method that may trigger
@@ -948,6 +951,8 @@ class SnowflakeRegistry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         if allow_cache:
             registry_proto = self._refresh_cached_registry_if_necessary()
@@ -957,6 +962,8 @@ class SnowflakeRegistry(BaseRegistry):
                 tags,
                 namespace=namespace,
                 collection=collection,
+                asset_type=asset_type,
+                format=format,
             )
         results = self._list_objects(
             "SAVED_DATASETS",
@@ -970,6 +977,10 @@ class SnowflakeRegistry(BaseRegistry):
             results = [sd for sd in results if sd.namespace == namespace]
         if collection is not None:
             results = [sd for sd in results if sd.collection == collection]
+        if asset_type is not None:
+            results = [sd for sd in results if sd.asset_type == asset_type]
+        if format is not None:
+            results = [sd for sd in results if sd.format == format]
         return results
 
     def list_stream_feature_views(
@@ -1146,7 +1157,12 @@ class SnowflakeRegistry(BaseRegistry):
             f"{fv_column_name}_PROTO",
             FeatureViewNotFoundException,
         )
-        fv.materialization_intervals.append((start_date, end_date))
+        fv.add_materialization_interval(
+            start_date,
+            end_date,
+            self.registry_config.materialization_intervals_retention_mode,
+            self.registry_config.materialization_intervals_retention_value,
+        )
         if hasattr(fv, "state"):
             from feast.feature_view import FeatureViewState
 

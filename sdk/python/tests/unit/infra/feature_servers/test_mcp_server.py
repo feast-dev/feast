@@ -1,13 +1,19 @@
+import asyncio
+import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from pydantic import ValidationError
 
 import feast.api.registry.rest.rest_registry_server  # noqa: F401
 from feast.feature_store import FeatureStore
 from feast.infra.mcp_servers.mcp_config import McpFeatureServerConfig
-from feast.infra.mcp_servers.mcp_server import _resolve_schema_references_safe
+from feast.infra.mcp_servers.mcp_server import (
+    _get_call_tool_handler_key,
+    _resolve_schema_references_safe,
+    _trace_call_tool_handler,
+)
 
 
 class TestResolveSchemaReferencesSafe(unittest.TestCase):
@@ -459,3 +465,34 @@ class TestRestRegistryServerMCP(unittest.TestCase):
         with patch("fastapi_mcp.FastApiMCP") as mock_fast_api_mcp:
             RestRegistryServer(mock_store)
             mock_fast_api_mcp.assert_not_called()
+
+
+class TestTraceCallToolHandler(unittest.TestCase):
+    def test_tool_call_span_joins_caller_trace(self):
+        traceparent = f"00-{'ab' * 16}-{'cd' * 8}-01"
+
+        async def original(req):
+            return SimpleNamespace(isError=False)
+
+        key = _get_call_tool_handler_key()
+        request = SimpleNamespace(headers={"traceparent": traceparent})
+        mcp = SimpleNamespace(
+            server=SimpleNamespace(
+                request_handlers={key: original},
+                request_context=SimpleNamespace(request=request),
+            )
+        )
+        app = SimpleNamespace(state=SimpleNamespace(mlflow_tracing=True))
+        _trace_call_tool_handler(mcp, app)
+        req = SimpleNamespace(params=SimpleNamespace(name="get_online_features"))
+
+        fake_mlflow = MagicMock()
+        modules = {"mlflow": fake_mlflow, "mlflow.tracing": fake_mlflow.tracing}
+        with patch.dict(sys.modules, modules):
+            asyncio.run(mcp.server.request_handlers[key](req))
+
+        set_parent = fake_mlflow.tracing.set_tracing_context_from_http_request_headers
+        self.assertEqual(set_parent.call_args.args[0]["traceparent"], traceparent)
+        self.assertEqual(
+            fake_mlflow.start_span.call_args.args[0], "tools/call get_online_features"
+        )

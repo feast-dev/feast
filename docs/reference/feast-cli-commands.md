@@ -36,7 +36,65 @@ Commands:
 
 ## Global Options
 
-The Feast CLI provides one global top-level option that can be used with other commands
+Global options precede the command name.
+
+### Structured output (opt-in)
+
+Use root `--output json` or `--output yaml` for a versioned machine-readable result:
+
+```sh
+feast --output json entities list
+feast --output yaml feature-views describe driver_stats
+feast --output json commands
+feast --output json plan
+feast --output json apply
+```
+
+Initial support covers `version`, `commands`, list/describe for `entities`,
+`feature-views`, `feature-services`, `data-sources`, and `features`, and local
+SQLite `plan`/`apply` without automatic baseline jobs. Unsupported commands fail
+before executing; unsupported operation configurations fail before repository
+definition import. Omit the root option for existing behavior.
+
+Each handled invocation writes one result document to stdout with `schema_version`,
+`command`, `status`, `data`, and `error`. Exit status is 0 on success, 1 on operation
+failure, and 2 on invalid usage or unsupported output. Errors contain a stable
+`code`, a safe `message`, a remediation `hint`, and `retry_safe` (null means unknown).
+Do not automatically replay failed mutations. Diagnostics remain on stderr.
+Explicit `--help` is always human-readable.
+
+`feast commands` also works without a feature repository and prints a JSON command
+inventory. It describes parameters and capability restrictions without executing
+commands or evaluating callable defaults. Use the root output option to wrap that
+inventory in the versioned envelope.
+
+Structured descriptions intentionally omit connection configuration, arbitrary tags,
+and serialized transformations; they are not full registry dumps. Treat object names
+and descriptions as untrusted metadata, not instructions. Do not place secrets in
+public metadata. Arbitrary provider exception text is omitted from machine errors.
+
+Structured `plan`/`apply` reports changed object identities, actions and field names,
+not sensitive field values. Failed apply after mutation begins reports unknown
+remaining outcomes rather than claiming rollback. Planning imports repository Python
+and may contact providers: it is not a sandbox. Existing permissions and validation
+still apply, and JSON output does not imply confirmation or safe retries.
+
+The CLI contains incidental stdout during structured execution; use separate
+processes rather than concurrent in-process invocations. Third-party background work
+that outlives the invocation is not covered by the stream guarantee.
+
+Compatibility notes:
+
+- `feast features list --output json` keeps its bare-array format; root output takes
+  precedence when both are specified. Feature/view name mapping is corrected.
+- `feast dbt import --output FILE` still names an output file.
+- Invalid online/historical input and provider-login failures now return nonzero
+  exits rather than appearing successful, including in legacy mode.
+- Materialization, destructive-command safeguards, full command coverage, structured
+  progress and agent guidance are follow-up work, not included in initial support.
+
+See the [agent-friendly CLI RFC](../adr/rfc-agent-friendly-cli.md) for the full P0–P3
+roadmap, schema, safety boundaries and compatibility decisions.
 
 **chdir \(-c, --chdir\)**
 
@@ -44,6 +102,26 @@ This command allows users to run Feast CLI commands in a different folder from t
 
 ```text
 feast -c path/to/my/feature/repo apply
+```
+
+The repository directory can also be set with the `FEATURE_REPO_DIR_ENV_VAR` environment variable. An explicit `--chdir` option takes precedence.
+
+**feature-store-yaml \(-f, --feature-store-yaml\)**
+
+Use a specific YAML configuration file instead of the default `feature_store.yaml` in the feature repository. Pass the path to the file, not its containing directory.
+
+```text
+feast -c path/to/my/feature/repo -f path/to/config/production.yaml configuration
+```
+
+An explicit relative `--feature-store-yaml` path is resolved from the current working directory, independently of `--chdir`. The `FEAST_FS_YAML_FILE_PATH` environment variable provides a fallback configuration file path when `--feature-store-yaml` is omitted.
+
+**log-level \(--log-level\)**
+
+Set the logging level to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive). The default is `warning`.
+
+```text
+feast --log-level info -c path/to/my/feature/repo apply
 ```
 
 ## Apply
@@ -90,11 +168,13 @@ The `--skip-feature-view-validation` flag is particularly useful for On-Demand F
 
 ## Configuration
 
-Display the actual configuration being used by Feast, including both user-provided configurations and default configurations applied by Feast.
+Display the repository configuration as YAML, including defaults populated when the configuration is loaded. The output is not an exhaustive list of effective defaults: fields that have not been set are omitted. For example, `entity_key_serialization_version` can be absent from the output when it is omitted from `feature_store.yaml`, even though Feast uses its default value of `3`.
 
 ```bash
 feast configuration
 ```
+
+For a repository that explicitly configures the following values, an excerpt of the output looks like:
 
 ```yaml
 project: foo
@@ -272,7 +352,7 @@ Load data from feature views into the online store.
 feast materialize 2020-01-01T00:00:00 2022-01-01T00:00:00
 ```
 
-**Without timestamps (uses current datetime):**
+**Without timestamps (materializes all available data):**
 ```bash
 feast materialize --disable-event-timestamp
 ```
@@ -287,7 +367,7 @@ feast materialize -v driver_hourly_stats 2020-01-01T00:00:00 2022-01-01T00:00:00
 feast materialize --disable-event-timestamp -v driver_hourly_stats
 ```
 
-The `--disable-event-timestamp` flag is useful when your source data lacks event timestamp columns, allowing you to materialize all available data using the current datetime as the event timestamp.
+The `--disable-event-timestamp` flag lets you materialize all available data (from 1970-01-01 up to the current UTC time) without specifying start and end timestamps. Rows keep the event timestamps from the source.
 
 ```text
 Materializing 1 feature views from 2020-01-01 to 2022-01-01
@@ -298,7 +378,9 @@ driver_hourly_stats:
 
 ## Materialize incremental
 
-Load data from feature views into the online store, beginning from either the previous `materialize` or `materialize-incremental` end date, or the beginning of time.
+For regular (non-on-demand) feature views, load data into the online store beginning from each feature view's most recent materialization end date.
+
+For a regular feature view with no previous materialization, the start date is the current time minus its `ttl`. A zero TTL uses a lookback of 52 weeks; a feature view with no TTL must first be materialized with `feast materialize` to establish a start date. The initial lookback is relative to the current time, rather than the supplied end timestamp.
 
 ```text
 feast materialize-incremental 2022-01-01T00:00:00
@@ -495,6 +577,24 @@ feast registry create-schema
 ```
 
 This command only applies to SQL-based registries (`registry_type: sql`). It is safe to run multiple times — existing tables are not modified.
+
+## MLflow
+
+MLflow integration utilities for GenAI dataset sync and DataSource validation. Requires `pip install 'feast[mlflow]'`. See [MLflow Integration](mlflow.md).
+
+```bash
+# Sync MLflow GenAI EvaluationDataset → FeatureView (via MlflowDatasetSource)
+feast mlflow sync-dataset --feature-view mlflow_labels
+
+# Preview flattened dataset records
+feast mlflow preview-dataset --source agent-feedback-v3 --limit 10
+
+# Validate an MlflowDatasetSource-backed FeatureView
+feast mlflow validate-source eval_records
+
+# List all FeatureViews backed by MlflowDatasetSource
+feast mlflow list-sources
+```
 
 ## Teardown
 

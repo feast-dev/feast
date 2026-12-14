@@ -99,6 +99,10 @@ class FlinkComputeEngine(ComputeEngine):
         """Flink compute engine does not tear down Feast-managed infrastructure."""
         pass
 
+    @property
+    def supports_append_materialization(self) -> bool:
+        return True
+
     def _materialize_one(
         self, registry: BaseRegistry, task: MaterializationTask, **kwargs
     ) -> MaterializationJob:
@@ -111,6 +115,7 @@ class FlinkComputeEngine(ComputeEngine):
                 table_env=self.table_env,
                 task=task,
                 split_num=self.config.pandas_split_num,
+                streaming=self.config.execution_mode == "streaming",
             )
             plan = builder.build()
             plan.execute(context)

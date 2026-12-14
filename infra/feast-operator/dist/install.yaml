@@ -202,7 +202,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -634,7 +635,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -1020,6 +1022,10 @@ spec:
                             description: Server configuration (image, resources, env,
                               TLS, etc.).
                             properties:
+                              dualStack:
+                                description: DualStack binds the server to the IPv6
+                                  wildcard address instead of 0.0.0.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -1043,7 +1049,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -1326,10 +1333,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -2265,6 +2279,435 @@ spec:
                     description: InitImage overrides the image for init containers
                       (feast-init, feast-apply).
                     type: string
+                  mcpServer:
+                    description: McpServer deploys a standalone Feast MCP (Model Context
+                      Protocol) server container (`feast mcp`).
+                    properties:
+                      config:
+                        description: Config references a ConfigMap holding the feast_mcp.yaml
+                          file passed to `feast mcp --config`.
+                        properties:
+                          configMapKey:
+                            default: feast_mcp.yaml
+                            description: ConfigMapKey is the key in the ConfigMap
+                              holding the feast_mcp.yaml content.
+                            type: string
+                          configMapRef:
+                            description: ConfigMapRef is a reference to a ConfigMap
+                              in the same namespace containing the MCP config.
+                            properties:
+                              name:
+                                default: ""
+                                description: |-
+                                  Name of the referent.
+                                  This field is effectively required, but due to backwards compatibility is
+                                  allowed to be empty.
+                                type: string
+                            type: object
+                            x-kubernetes-map-type: atomic
+                        required:
+                        - configMapRef
+                        type: object
+                        x-kubernetes-validations:
+                        - message: configMapRef.name is required
+                          rule: has(self.configMapRef.name) && size(self.configMapRef.name)
+                            > 0
+                      dualStack:
+                        description: DualStack binds the server to the IPv6 wildcard
+                          address instead of 0.0.0.
+                        type: boolean
+                      env:
+                        items:
+                          description: EnvVar represents an environment variable present
+                            in a Container.
+                          properties:
+                            name:
+                              description: |-
+                                Name of the environment variable.
+                                May consist of any printable ASCII characters except '='.
+                              type: string
+                            value:
+                              description: |-
+                                Variable references $(VAR_NAME) are expanded
+                                using the previously defined environment variables in the container and...
+                              type: string
+                            valueFrom:
+                              description: Source for the environment variable's value.
+                                Cannot be used if value is not empty.
+                              properties:
+                                configMapKeyRef:
+                                  description: Selects a key of a ConfigMap.
+                                  properties:
+                                    key:
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
+                                      type: string
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty.
+                                      type: string
+                                    optional:
+                                      description: Specify whether the ConfigMap or
+                                        its key must be defined
+                                      type: boolean
+                                  required:
+                                  - key
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                fieldRef:
+                                  description: 'Selects a field of the pod: supports
+                                    metadata.name, metadata.namespace, `metadata.labels[''<KEY>'']`,
+                                    `metadata.'
+                                  properties:
+                                    apiVersion:
+                                      description: Version of the schema the FieldPath
+                                        is written in terms of, defaults to "v1".
+                                      type: string
+                                    fieldPath:
+                                      description: Path of the field to select in
+                                        the specified API version.
+                                      type: string
+                                  required:
+                                  - fieldPath
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                fileKeyRef:
+                                  description: |-
+                                    FileKeyRef selects a key of the env file.
+                                    Requires the EnvFiles feature gate to be enabled.
+                                  properties:
+                                    key:
+                                      description: The key within the env file. An
+                                        invalid key will prevent the pod from starting.
+                                      type: string
+                                    optional:
+                                      default: false
+                                      description: Specify whether the file or its
+                                        key must be defined.
+                                      type: boolean
+                                    path:
+                                      description: |-
+                                        The path within the volume from which to select the file.
+                                        Must be relative and may not contain the '..
+                                      type: string
+                                    volumeName:
+                                      description: The name of the volume mount containing
+                                        the env file.
+                                      type: string
+                                  required:
+                                  - key
+                                  - path
+                                  - volumeName
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                resourceFieldRef:
+                                  description: |-
+                                    Selects a resource of the container: only resources limits and requests
+                                    (limits.cpu, limits.memory, limits.
+                                  properties:
+                                    containerName:
+                                      description: 'Container name: required for volumes,
+                                        optional for env vars'
+                                      type: string
+                                    divisor:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Specifies the output format of
+                                        the exposed resources, defaults to "1"
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                    resource:
+                                      description: 'Required: resource to select'
+                                      type: string
+                                  required:
+                                  - resource
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                secretKeyRef:
+                                  description: Selects a key of a secret in the pod's
+                                    namespace
+                                  properties:
+                                    key:
+                                      description: The key of the secret to select
+                                        from.  Must be a valid secret key.
+                                      type: string
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty.
+                                      type: string
+                                    optional:
+                                      description: Specify whether the Secret or its
+                                        key must be defined
+                                      type: boolean
+                                  required:
+                                  - key
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                              type: object
+                          required:
+                          - name
+                          type: object
+                        type: array
+                      envFrom:
+                        items:
+                          description: EnvFromSource represents the source of a set
+                            of ConfigMaps or Secrets
+                          properties:
+                            configMapRef:
+                              description: The ConfigMap to select from
+                              properties:
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty.
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap must
+                                    be defined
+                                  type: boolean
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            prefix:
+                              description: Optional text to prepend to the name of
+                                each environment variable.
+                              type: string
+                            secretRef:
+                              description: The Secret to select from
+                              properties:
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty.
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret must be
+                                    defined
+                                  type: boolean
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                        type: array
+                      image:
+                        type: string
+                      imagePullPolicy:
+                        description: PullPolicy describes a policy for if/when to
+                          pull a container image
+                        type: string
+                      logLevel:
+                        description: |-
+                          LogLevel sets the logging level for the server
+                          Allowed values: "debug", "info", "warning", "error", "critical".
+                        enum:
+                        - debug
+                        - info
+                        - warning
+                        - error
+                        - critical
+                        type: string
+                      metrics:
+                        description: Metrics exposes Prometheus-compatible metrics
+                          for the Feast server when enabled.
+                        type: boolean
+                      nodeSelector:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      resources:
+                        description: ResourceRequirements describes the compute resource
+                          requirements.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used.
+                                  type: string
+                                request:
+                                  description: Request is the name chosen for a request
+                                    in the referenced claim.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: Requests describes the minimum amount of
+                              compute resources required.
+                            type: object
+                        type: object
+                      tls:
+                        description: TlsConfigs configures server TLS for a feast
+                          service.
+                        properties:
+                          disable:
+                            description: will disable TLS for the feast service. useful
+                              in an openshift cluster, for example, where TLS is configured
+                              by default
+                            type: boolean
+                          secretKeyNames:
+                            description: SecretKeyNames defines the secret key names
+                              for the TLS key and cert.
+                            properties:
+                              tlsCrt:
+                                description: defaults to "tls.crt"
+                                type: string
+                              tlsKey:
+                                description: defaults to "tls.key"
+                                type: string
+                            type: object
+                          secretRef:
+                            description: references the local k8s secret where the
+                              TLS key and cert reside
+                            properties:
+                              name:
+                                default: ""
+                                description: |-
+                                  Name of the referent.
+                                  This field is effectively required, but due to backwards compatibility is
+                                  allowed to be empty.
+                                type: string
+                            type: object
+                            x-kubernetes-map-type: atomic
+                        type: object
+                        x-kubernetes-validations:
+                        - message: '`secretRef` required if `disable` is false.'
+                          rule: '(!has(self.disable) || !self.disable) ? has(self.secretRef)
+                            : true'
+                      volumeMounts:
+                        description: VolumeMounts defines the list of volumes that
+                          should be mounted into the feast container.
+                        items:
+                          description: VolumeMount describes a mounting of a Volume
+                            within a container.
+                          properties:
+                            bindMountOptions:
+                              description: |-
+                                bindMountOptions is the list of additional bind mount options to apply when
+                                mounting this volume into the container.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                            mountPath:
+                              description: Path within the container at which the
+                                volume should be mounted.
+                              type: string
+                            mountPropagation:
+                              description: |-
+                                mountPropagation determines how mounts are propagated from the host
+                                to container and the other way around.
+                              type: string
+                            name:
+                              description: This must match the Name of a Volume.
+                              type: string
+                            readOnly:
+                              description: |-
+                                Mounted read-only if true, read-write otherwise (false or unspecified).
+                                Defaults to false.
+                              type: boolean
+                            recursiveReadOnly:
+                              description: |-
+                                RecursiveReadOnly specifies whether read-only mounts should be handled
+                                recursively.
+                              type: string
+                            subPath:
+                              description: |-
+                                Path within the volume from which the container's volume should be mounted.
+                                Defaults to "" (volume's root).
+                              type: string
+                            subPathExpr:
+                              description: Expanded path within the volume from which
+                                the container's volume should be mounted.
+                              type: string
+                          required:
+                          - mountPath
+                          - name
+                          type: object
+                        type: array
+                      workerConfigs:
+                        description: WorkerConfigs defines the worker configuration
+                          for the Feast server.
+                        properties:
+                          keepAliveTimeout:
+                            description: |-
+                              KeepAliveTimeout is the timeout for keep-alive connections in seconds.
+                              Defaults to 30.
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          maxRequests:
+                            description: |-
+                              MaxRequests is the maximum number of requests a worker will process before restarting.
+                              This helps prevent memory leaks.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          maxRequestsJitter:
+                            description: |-
+                              MaxRequestsJitter is the maximum jitter to add to max-requests to prevent
+                              thundering herd effect on worker restart.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          registryTTLSeconds:
+                            description: RegistryTTLSeconds is the number of seconds
+                              after which the registry is refreshed.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          workerConnections:
+                            description: |-
+                              WorkerConnections is the maximum number of simultaneous clients per worker process.
+                              Defaults to 1000.
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          workers:
+                            description: Workers is the number of worker processes.
+                              Use -1 to auto-calculate based on CPU cores (2 * CPU
+                              + 1).
+                            format: int32
+                            minimum: -1
+                            type: integer
+                        type: object
+                    type: object
                   nodeSelector:
                     additionalProperties:
                       type: string
@@ -2405,6 +2848,7 @@ spec:
                                 - ray
                                 - oracle
                                 - hybrid
+                                - chronon
                                 type: string
                             required:
                             - secretRef
@@ -2417,6 +2861,15 @@ spec:
                       server:
                         description: Creates a remote offline server container
                         properties:
+                          dualStack:
+                            description: DualStack binds the server to the IPv6 wildcard
+                              address instead of 0.0.0.
+                            type: boolean
+                          enableSqlEntityDf:
+                            description: |-
+                              EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                              server's get_historical_features API.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -2440,7 +2893,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -2720,10 +3174,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -2956,6 +3417,8 @@ spec:
                                 - mongodb
                                 - aerospike
                                 - scylladb
+                                - chronon
+                                - pinecone
                                 type: string
                             required:
                             - secretRef
@@ -2968,6 +3431,10 @@ spec:
                       server:
                         description: Creates a feature server container
                         properties:
+                          dualStack:
+                            description: DualStack binds the server to the IPv6 wildcard
+                              address instead of 0.0.0.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -2991,7 +3458,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -3271,10 +3739,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -3629,6 +4104,10 @@ spec:
                           server:
                             description: Creates a registry server container
                             properties:
+                              dualStack:
+                                description: DualStack binds the server to the IPv6
+                                  wildcard address instead of 0.0.0.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -3652,7 +4131,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -3967,10 +4447,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -4998,6 +5485,10 @@ spec:
                   ui:
                     description: Creates a UI server container
                     properties:
+                      dualStack:
+                        description: DualStack binds the server to the IPv6 wildcard
+                          address instead of 0.0.0.
+                        type: boolean
                       env:
                         items:
                           description: EnvVar represents an environment variable present
@@ -5021,7 +5512,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -5298,10 +5790,17 @@ spec:
                           description: VolumeMount describes a mounting of a Volume
                             within a container.
                           properties:
-                            mountPath:
+                            bindMountOptions:
                               description: |-
-                                Path within the container at which the volume should be mounted.  Must
-                                not contain ':'.
+                                bindMountOptions is the list of additional bind mount options to apply when
+                                mounting this volume into the container.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                            mountPath:
+                              description: Path within the container at which the
+                                volume should be mounted.
                               type: string
                             mountPropagation:
                               description: |-
@@ -5568,6 +6067,11 @@ spec:
                                 to set permissions on created files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: |-
                                 items if unspecified, each key-value pair in the Data field of the referenced
@@ -5589,6 +6093,11 @@ spec:
                                       path is the relative path of the file to map the key to.
                                       May not be an absolute path.
                                     type: string
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - key
                                 - path
@@ -5658,6 +6167,11 @@ spec:
                                 files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: Items is a list of downward API volume
                                 file
@@ -5717,6 +6231,11 @@ spec:
                                     - resource
                                     type: object
                                     x-kubernetes-map-type: atomic
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - path
                                 type: object
@@ -5732,6 +6251,12 @@ spec:
                               description: medium represents what type of storage
                                 medium should back this directory.
                               type: string
+                            mode:
+                              description: |-
+                                mode specifies the permission bits for the emptyDir directory, in numeric
+                                notation (e.g., 0755, 01777).
+                              format: int32
+                              type: integer
                             sizeLimit:
                               anyOf:
                               - type: integer
@@ -6267,6 +6792,11 @@ spec:
                                 permissions on created files by default.
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             sources:
                               description: |-
                                 sources is the list of volume projections. Each entry in this list
@@ -6344,6 +6874,11 @@ spec:
                                           Select all ClusterTrustBundles that match this signer name.
                                           Mutually-exclusive with name.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -6373,6 +6908,11 @@ spec:
                                                 path is the relative path of the file to map the key to.
                                                 May not be an absolute path.
                                               type: string
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - key
                                           - path
@@ -6461,6 +7001,11 @@ spec:
                                               - resource
                                               type: object
                                               x-kubernetes-map-type: atomic
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - path
                                           type: object
@@ -6502,6 +7047,11 @@ spec:
                                         description: Kubelet's generated CSRs will
                                           be addressed to this signer.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                       userAnnotations:
                                         additionalProperties:
                                           type: string
@@ -6539,6 +7089,11 @@ spec:
                                                 path is the relative path of the file to map the key to.
                                                 May not be an absolute path.
                                               type: string
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - key
                                           - path
@@ -6577,6 +7132,11 @@ spec:
                                           path is the path relative to the mount point of the file to project the
                                           token into.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -6763,6 +7323,11 @@ spec:
                                 to set permissions on created files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: |-
                                 items If unspecified, each key-value pair in the Data field of the referenced
@@ -6784,6 +7349,11 @@ spec:
                                       path is the relative path of the file to map the key to.
                                       May not be an absolute path.
                                     type: string
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - key
                                 - path
@@ -6869,6 +7439,13 @@ spec:
                       type: object
                     type: array
                 type: object
+                x-kubernetes-validations:
+                - message: 'mcpServer requires at least one upstream: either onlineStore
+                    must not be disabled, or registry must have restAPI enabled.'
+                  rule: '!has(self.mcpServer) || !has(self.onlineStore) || !has(self.onlineStore.disabled)
+                    || !self.onlineStore.disabled || (has(self.registry) && has(self.registry.local)
+                    && has(self.registry.local.server) && has(self.registry.local.server.restAPI)
+                    && self.registry.local.server.restAPI == true)'
             required:
             - feastProject
             type: object
@@ -6878,12 +7455,13 @@ spec:
               rule: self.replicas <= 1 || !has(self.services) || !has(self.services.scaling)
                 || !has(self.services.scaling.autoscaling)
             - message: Scaling requires DB-backed persistence for the online store.
-                Configure services.onlineStore.persistence.store when using replicas
-                > 1 or autoscaling.
+                Configure services.onlineStore.persistence.store, or set services.onlineStore.disabled,
+                when using replicas > 1 or autoscaling.
               rule: self.replicas <= 1 && (!has(self.services) || !has(self.services.scaling)
                 || !has(self.services.scaling.autoscaling)) || (has(self.services)
-                && has(self.services.onlineStore) && has(self.services.onlineStore.persistence)
-                && has(self.services.onlineStore.persistence.store))
+                && has(self.services.onlineStore) && ((has(self.services.onlineStore.disabled)
+                && self.services.onlineStore.disabled) || (has(self.services.onlineStore.persistence)
+                && has(self.services.onlineStore.persistence.store))))
             - message: Scaling requires DB-backed persistence for the offline store.
                 Configure services.offlineStore.persistence.store when using replicas
                 > 1 or autoscaling.
@@ -7064,7 +7642,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -7502,7 +8081,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -7891,6 +8471,10 @@ spec:
                                 description: Server configuration (image, resources,
                                   env, TLS, etc.).
                                 properties:
+                                  dualStack:
+                                    description: DualStack binds the server to the
+                                      IPv6 wildcard address instead of 0.0.0.
+                                    type: boolean
                                   env:
                                     items:
                                       description: EnvVar represents an environment
@@ -7915,7 +8499,8 @@ spec:
                                               description: Selects a key of a ConfigMap.
                                               properties:
                                                 key:
-                                                  description: The key to select.
+                                                  description: The key to select from
+                                                    the ConfigMap's Data field.
                                                   type: string
                                                 name:
                                                   default: ""
@@ -8202,10 +8787,17 @@ spec:
                                       description: VolumeMount describes a mounting
                                         of a Volume within a container.
                                       properties:
-                                        mountPath:
+                                        bindMountOptions:
                                           description: |-
-                                            Path within the container at which the volume should be mounted.  Must
-                                            not contain ':'.
+                                            bindMountOptions is the list of additional bind mount options to apply when
+                                            mounting this volume into the container.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: set
+                                        mountPath:
+                                          description: Path within the container at
+                                            which the volume should be mounted.
                                           type: string
                                         mountPropagation:
                                           description: |-
@@ -9150,6 +9742,438 @@ spec:
                         description: InitImage overrides the image for init containers
                           (feast-init, feast-apply).
                         type: string
+                      mcpServer:
+                        description: McpServer deploys a standalone Feast MCP (Model
+                          Context Protocol) server container (`feast mcp`).
+                        properties:
+                          config:
+                            description: Config references a ConfigMap holding the
+                              feast_mcp.yaml file passed to `feast mcp --config`.
+                            properties:
+                              configMapKey:
+                                default: feast_mcp.yaml
+                                description: ConfigMapKey is the key in the ConfigMap
+                                  holding the feast_mcp.yaml content.
+                                type: string
+                              configMapRef:
+                                description: ConfigMapRef is a reference to a ConfigMap
+                                  in the same namespace containing the MCP config.
+                                properties:
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty.
+                                    type: string
+                                type: object
+                                x-kubernetes-map-type: atomic
+                            required:
+                            - configMapRef
+                            type: object
+                            x-kubernetes-validations:
+                            - message: configMapRef.name is required
+                              rule: has(self.configMapRef.name) && size(self.configMapRef.name)
+                                > 0
+                          dualStack:
+                            description: DualStack binds the server to the IPv6 wildcard
+                              address instead of 0.0.0.
+                            type: boolean
+                          env:
+                            items:
+                              description: EnvVar represents an environment variable
+                                present in a Container.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name of the environment variable.
+                                    May consist of any printable ASCII characters except '='.
+                                  type: string
+                                value:
+                                  description: |-
+                                    Variable references $(VAR_NAME) are expanded
+                                    using the previously defined environment variables in the container and...
+                                  type: string
+                                valueFrom:
+                                  description: Source for the environment variable's
+                                    value. Cannot be used if value is not empty.
+                                  properties:
+                                    configMapKeyRef:
+                                      description: Selects a key of a ConfigMap.
+                                      properties:
+                                        key:
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
+                                          type: string
+                                        name:
+                                          default: ""
+                                          description: |-
+                                            Name of the referent.
+                                            This field is effectively required, but due to backwards compatibility is
+                                            allowed to be empty.
+                                          type: string
+                                        optional:
+                                          description: Specify whether the ConfigMap
+                                            or its key must be defined
+                                          type: boolean
+                                      required:
+                                      - key
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    fieldRef:
+                                      description: 'Selects a field of the pod: supports
+                                        metadata.name, metadata.namespace, `metadata.labels[''<KEY>'']`,
+                                        `metadata.'
+                                      properties:
+                                        apiVersion:
+                                          description: Version of the schema the FieldPath
+                                            is written in terms of, defaults to "v1".
+                                          type: string
+                                        fieldPath:
+                                          description: Path of the field to select
+                                            in the specified API version.
+                                          type: string
+                                      required:
+                                      - fieldPath
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    fileKeyRef:
+                                      description: |-
+                                        FileKeyRef selects a key of the env file.
+                                        Requires the EnvFiles feature gate to be enabled.
+                                      properties:
+                                        key:
+                                          description: The key within the env file.
+                                            An invalid key will prevent the pod from
+                                            starting.
+                                          type: string
+                                        optional:
+                                          default: false
+                                          description: Specify whether the file or
+                                            its key must be defined.
+                                          type: boolean
+                                        path:
+                                          description: |-
+                                            The path within the volume from which to select the file.
+                                            Must be relative and may not contain the '..
+                                          type: string
+                                        volumeName:
+                                          description: The name of the volume mount
+                                            containing the env file.
+                                          type: string
+                                      required:
+                                      - key
+                                      - path
+                                      - volumeName
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    resourceFieldRef:
+                                      description: |-
+                                        Selects a resource of the container: only resources limits and requests
+                                        (limits.cpu, limits.memory, limits.
+                                      properties:
+                                        containerName:
+                                          description: 'Container name: required for
+                                            volumes, optional for env vars'
+                                          type: string
+                                        divisor:
+                                          anyOf:
+                                          - type: integer
+                                          - type: string
+                                          description: Specifies the output format
+                                            of the exposed resources, defaults to
+                                            "1"
+                                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                          x-kubernetes-int-or-string: true
+                                        resource:
+                                          description: 'Required: resource to select'
+                                          type: string
+                                      required:
+                                      - resource
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                    secretKeyRef:
+                                      description: Selects a key of a secret in the
+                                        pod's namespace
+                                      properties:
+                                        key:
+                                          description: The key of the secret to select
+                                            from.  Must be a valid secret key.
+                                          type: string
+                                        name:
+                                          default: ""
+                                          description: |-
+                                            Name of the referent.
+                                            This field is effectively required, but due to backwards compatibility is
+                                            allowed to be empty.
+                                          type: string
+                                        optional:
+                                          description: Specify whether the Secret
+                                            or its key must be defined
+                                          type: boolean
+                                      required:
+                                      - key
+                                      type: object
+                                      x-kubernetes-map-type: atomic
+                                  type: object
+                              required:
+                              - name
+                              type: object
+                            type: array
+                          envFrom:
+                            items:
+                              description: EnvFromSource represents the source of
+                                a set of ConfigMaps or Secrets
+                              properties:
+                                configMapRef:
+                                  description: The ConfigMap to select from
+                                  properties:
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty.
+                                      type: string
+                                    optional:
+                                      description: Specify whether the ConfigMap must
+                                        be defined
+                                      type: boolean
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                prefix:
+                                  description: Optional text to prepend to the name
+                                    of each environment variable.
+                                  type: string
+                                secretRef:
+                                  description: The Secret to select from
+                                  properties:
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty.
+                                      type: string
+                                    optional:
+                                      description: Specify whether the Secret must
+                                        be defined
+                                      type: boolean
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                              type: object
+                            type: array
+                          image:
+                            type: string
+                          imagePullPolicy:
+                            description: PullPolicy describes a policy for if/when
+                              to pull a container image
+                            type: string
+                          logLevel:
+                            description: |-
+                              LogLevel sets the logging level for the server
+                              Allowed values: "debug", "info", "warning", "error", "critical".
+                            enum:
+                            - debug
+                            - info
+                            - warning
+                            - error
+                            - critical
+                            type: string
+                          metrics:
+                            description: Metrics exposes Prometheus-compatible metrics
+                              for the Feast server when enabled.
+                            type: boolean
+                          nodeSelector:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          resources:
+                            description: ResourceRequirements describes the compute
+                              resource requirements.
+                            properties:
+                              claims:
+                                description: |-
+                                  Claims lists the names of resources, defined in spec.resourceClaims,
+                                  that are used by this container.
+                                items:
+                                  description: ResourceClaim references one entry
+                                    in PodSpec.ResourceClaims.
+                                  properties:
+                                    name:
+                                      description: |-
+                                        Name must match the name of one entry in pod.spec.resourceClaims of
+                                        the Pod where this field is used.
+                                      type: string
+                                    request:
+                                      description: Request is the name chosen for
+                                        a request in the referenced claim.
+                                      type: string
+                                  required:
+                                  - name
+                                  type: object
+                                type: array
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
+                              limits:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: |-
+                                  Limits describes the maximum amount of compute resources allowed.
+                                  More info: https://kubernetes.
+                                type: object
+                              requests:
+                                additionalProperties:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                description: Requests describes the minimum amount
+                                  of compute resources required.
+                                type: object
+                            type: object
+                          tls:
+                            description: TlsConfigs configures server TLS for a feast
+                              service.
+                            properties:
+                              disable:
+                                description: will disable TLS for the feast service.
+                                  useful in an openshift cluster, for example, where
+                                  TLS is configured by default
+                                type: boolean
+                              secretKeyNames:
+                                description: SecretKeyNames defines the secret key
+                                  names for the TLS key and cert.
+                                properties:
+                                  tlsCrt:
+                                    description: defaults to "tls.crt"
+                                    type: string
+                                  tlsKey:
+                                    description: defaults to "tls.key"
+                                    type: string
+                                type: object
+                              secretRef:
+                                description: references the local k8s secret where
+                                  the TLS key and cert reside
+                                properties:
+                                  name:
+                                    default: ""
+                                    description: |-
+                                      Name of the referent.
+                                      This field is effectively required, but due to backwards compatibility is
+                                      allowed to be empty.
+                                    type: string
+                                type: object
+                                x-kubernetes-map-type: atomic
+                            type: object
+                            x-kubernetes-validations:
+                            - message: '`secretRef` required if `disable` is false.'
+                              rule: '(!has(self.disable) || !self.disable) ? has(self.secretRef)
+                                : true'
+                          volumeMounts:
+                            description: VolumeMounts defines the list of volumes
+                              that should be mounted into the feast container.
+                            items:
+                              description: VolumeMount describes a mounting of a Volume
+                                within a container.
+                              properties:
+                                bindMountOptions:
+                                  description: |-
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
+                                  type: string
+                                mountPropagation:
+                                  description: |-
+                                    mountPropagation determines how mounts are propagated from the host
+                                    to container and the other way around.
+                                  type: string
+                                name:
+                                  description: This must match the Name of a Volume.
+                                  type: string
+                                readOnly:
+                                  description: |-
+                                    Mounted read-only if true, read-write otherwise (false or unspecified).
+                                    Defaults to false.
+                                  type: boolean
+                                recursiveReadOnly:
+                                  description: |-
+                                    RecursiveReadOnly specifies whether read-only mounts should be handled
+                                    recursively.
+                                  type: string
+                                subPath:
+                                  description: |-
+                                    Path within the volume from which the container's volume should be mounted.
+                                    Defaults to "" (volume's root).
+                                  type: string
+                                subPathExpr:
+                                  description: Expanded path within the volume from
+                                    which the container's volume should be mounted.
+                                  type: string
+                              required:
+                              - mountPath
+                              - name
+                              type: object
+                            type: array
+                          workerConfigs:
+                            description: WorkerConfigs defines the worker configuration
+                              for the Feast server.
+                            properties:
+                              keepAliveTimeout:
+                                description: |-
+                                  KeepAliveTimeout is the timeout for keep-alive connections in seconds.
+                                  Defaults to 30.
+                                format: int32
+                                minimum: 1
+                                type: integer
+                              maxRequests:
+                                description: |-
+                                  MaxRequests is the maximum number of requests a worker will process before restarting.
+                                  This helps prevent memory leaks.
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              maxRequestsJitter:
+                                description: |-
+                                  MaxRequestsJitter is the maximum jitter to add to max-requests to prevent
+                                  thundering herd effect on worker restart.
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              registryTTLSeconds:
+                                description: RegistryTTLSeconds is the number of seconds
+                                  after which the registry is refreshed.
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              workerConnections:
+                                description: |-
+                                  WorkerConnections is the maximum number of simultaneous clients per worker process.
+                                  Defaults to 1000.
+                                format: int32
+                                minimum: 1
+                                type: integer
+                              workers:
+                                description: Workers is the number of worker processes.
+                                  Use -1 to auto-calculate based on CPU cores (2 *
+                                  CPU + 1).
+                                format: int32
+                                minimum: -1
+                                type: integer
+                            type: object
+                        type: object
                       nodeSelector:
                         additionalProperties:
                           type: string
@@ -9292,6 +10316,7 @@ spec:
                                     - ray
                                     - oracle
                                     - hybrid
+                                    - chronon
                                     type: string
                                 required:
                                 - secretRef
@@ -9305,6 +10330,15 @@ spec:
                           server:
                             description: Creates a remote offline server container
                             properties:
+                              dualStack:
+                                description: DualStack binds the server to the IPv6
+                                  wildcard address instead of 0.0.0.
+                                type: boolean
+                              enableSqlEntityDf:
+                                description: |-
+                                  EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                                  server's get_historical_features API.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -9328,7 +10362,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -9611,10 +10646,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -9851,6 +10893,8 @@ spec:
                                     - mongodb
                                     - aerospike
                                     - scylladb
+                                    - chronon
+                                    - pinecone
                                     type: string
                                 required:
                                 - secretRef
@@ -9864,6 +10908,10 @@ spec:
                           server:
                             description: Creates a feature server container
                             properties:
+                              dualStack:
+                                description: DualStack binds the server to the IPv6
+                                  wildcard address instead of 0.0.0.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -9887,7 +10935,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -10170,10 +11219,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -10539,6 +11595,10 @@ spec:
                               server:
                                 description: Creates a registry server container
                                 properties:
+                                  dualStack:
+                                    description: DualStack binds the server to the
+                                      IPv6 wildcard address instead of 0.0.0.
+                                    type: boolean
                                   env:
                                     items:
                                       description: EnvVar represents an environment
@@ -10563,7 +11623,8 @@ spec:
                                               description: Selects a key of a ConfigMap.
                                               properties:
                                                 key:
-                                                  description: The key to select.
+                                                  description: The key to select from
+                                                    the ConfigMap's Data field.
                                                   type: string
                                                 name:
                                                   default: ""
@@ -10882,10 +11943,17 @@ spec:
                                       description: VolumeMount describes a mounting
                                         of a Volume within a container.
                                       properties:
-                                        mountPath:
+                                        bindMountOptions:
                                           description: |-
-                                            Path within the container at which the volume should be mounted.  Must
-                                            not contain ':'.
+                                            bindMountOptions is the list of additional bind mount options to apply when
+                                            mounting this volume into the container.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: set
+                                        mountPath:
+                                          description: Path within the container at
+                                            which the volume should be mounted.
                                           type: string
                                         mountPropagation:
                                           description: |-
@@ -11926,6 +12994,10 @@ spec:
                       ui:
                         description: Creates a UI server container
                         properties:
+                          dualStack:
+                            description: DualStack binds the server to the IPv6 wildcard
+                              address instead of 0.0.0.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -11949,7 +13021,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -12229,10 +13302,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -12500,6 +13580,11 @@ spec:
                                     used to set permissions on created files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: |-
                                     items if unspecified, each key-value pair in the Data field of the referenced
@@ -12521,6 +13606,11 @@ spec:
                                           path is the relative path of the file to map the key to.
                                           May not be an absolute path.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - key
                                     - path
@@ -12591,6 +13681,11 @@ spec:
                                     files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: Items is a list of downward API volume
                                     file
@@ -12653,6 +13748,11 @@ spec:
                                         - resource
                                         type: object
                                         x-kubernetes-map-type: atomic
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -12668,6 +13768,12 @@ spec:
                                   description: medium represents what type of storage
                                     medium should back this directory.
                                   type: string
+                                mode:
+                                  description: |-
+                                    mode specifies the permission bits for the emptyDir directory, in numeric
+                                    notation (e.g., 0755, 01777).
+                                  format: int32
+                                  type: integer
                                 sizeLimit:
                                   anyOf:
                                   - type: integer
@@ -13206,6 +14312,11 @@ spec:
                                     to set permissions on created files by default.
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 sources:
                                   description: |-
                                     sources is the list of volume projections. Each entry in this list
@@ -13284,6 +14395,11 @@ spec:
                                               Select all ClusterTrustBundles that match this signer name.
                                               Mutually-exclusive with name.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                         required:
                                         - path
                                         type: object
@@ -13313,6 +14429,11 @@ spec:
                                                     path is the relative path of the file to map the key to.
                                                     May not be an absolute path.
                                                   type: string
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - key
                                               - path
@@ -13403,6 +14524,11 @@ spec:
                                                   - resource
                                                   type: object
                                                   x-kubernetes-map-type: atomic
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - path
                                               type: object
@@ -13444,6 +14570,11 @@ spec:
                                             description: Kubelet's generated CSRs
                                               will be addressed to this signer.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                           userAnnotations:
                                             additionalProperties:
                                               type: string
@@ -13481,6 +14612,11 @@ spec:
                                                     path is the relative path of the file to map the key to.
                                                     May not be an absolute path.
                                                   type: string
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - key
                                               - path
@@ -13519,6 +14655,11 @@ spec:
                                               path is the path relative to the mount point of the file to project the
                                               token into.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                         required:
                                         - path
                                         type: object
@@ -13705,6 +14846,11 @@ spec:
                                     used to set permissions on created files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: |-
                                     items If unspecified, each key-value pair in the Data field of the referenced
@@ -13726,6 +14872,11 @@ spec:
                                           path is the relative path of the file to map the key to.
                                           May not be an absolute path.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - key
                                     - path
@@ -13812,6 +14963,13 @@ spec:
                           type: object
                         type: array
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'mcpServer requires at least one upstream: either onlineStore
+                        must not be disabled, or registry must have restAPI enabled.'
+                      rule: '!has(self.mcpServer) || !has(self.onlineStore) || !has(self.onlineStore.disabled)
+                        || !self.onlineStore.disabled || (has(self.registry) && has(self.registry.local)
+                        && has(self.registry.local.server) && has(self.registry.local.server.restAPI)
+                        && self.registry.local.server.restAPI == true)'
                 required:
                 - feastProject
                 type: object
@@ -13821,12 +14979,13 @@ spec:
                   rule: self.replicas <= 1 || !has(self.services) || !has(self.services.scaling)
                     || !has(self.services.scaling.autoscaling)
                 - message: Scaling requires DB-backed persistence for the online store.
-                    Configure services.onlineStore.persistence.store when using replicas
-                    > 1 or autoscaling.
+                    Configure services.onlineStore.persistence.store, or set services.onlineStore.disabled,
+                    when using replicas > 1 or autoscaling.
                   rule: self.replicas <= 1 && (!has(self.services) || !has(self.services.scaling)
                     || !has(self.services.scaling.autoscaling)) || (has(self.services)
-                    && has(self.services.onlineStore) && has(self.services.onlineStore.persistence)
-                    && has(self.services.onlineStore.persistence.store))
+                    && has(self.services.onlineStore) && ((has(self.services.onlineStore.disabled)
+                    && self.services.onlineStore.disabled) || (has(self.services.onlineStore.persistence)
+                    && has(self.services.onlineStore.persistence.store))))
                 - message: Scaling requires DB-backed persistence for the offline
                     store. Configure services.offlineStore.persistence.store when
                     using replicas > 1 or autoscaling.
@@ -13934,6 +15093,8 @@ spec:
                   format of <domain>:<port>, e.g. example.svc.cluster.local:80
                 properties:
                   lineage:
+                    type: string
+                  mcpServer:
                     type: string
                   offlineStore:
                     type: string
@@ -14076,7 +15237,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -14498,7 +15660,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -14900,6 +16063,7 @@ spec:
                                 - clickhouse
                                 - ray
                                 - hybrid
+                                - chronon
                                 type: string
                             required:
                             - secretRef
@@ -14912,6 +16076,11 @@ spec:
                       server:
                         description: Creates a remote offline server container
                         properties:
+                          enableSqlEntityDf:
+                            description: |-
+                              EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                              server's get_historical_features API.
+                            type: boolean
                           env:
                             items:
                               description: EnvVar represents an environment variable
@@ -14935,7 +16104,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -15215,10 +16385,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -15446,6 +16623,8 @@ spec:
                                 - mongodb
                                 - aerospike
                                 - scylladb
+                                - chronon
+                                - pinecone
                                 type: string
                             required:
                             - secretRef
@@ -15481,7 +16660,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -15761,10 +16941,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -16043,7 +17230,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -16333,10 +17521,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -16681,7 +17876,8 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: The key to select from the ConfigMap's
+                                        Data field.
                                       type: string
                                     name:
                                       default: ""
@@ -16958,10 +18154,17 @@ spec:
                           description: VolumeMount describes a mounting of a Volume
                             within a container.
                           properties:
-                            mountPath:
+                            bindMountOptions:
                               description: |-
-                                Path within the container at which the volume should be mounted.  Must
-                                not contain ':'.
+                                bindMountOptions is the list of additional bind mount options to apply when
+                                mounting this volume into the container.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                            mountPath:
+                              description: Path within the container at which the
+                                volume should be mounted.
                               type: string
                             mountPropagation:
                               description: |-
@@ -17228,6 +18431,11 @@ spec:
                                 to set permissions on created files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: |-
                                 items if unspecified, each key-value pair in the Data field of the referenced
@@ -17249,6 +18457,11 @@ spec:
                                       path is the relative path of the file to map the key to.
                                       May not be an absolute path.
                                     type: string
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - key
                                 - path
@@ -17318,6 +18531,11 @@ spec:
                                 files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: Items is a list of downward API volume
                                 file
@@ -17377,6 +18595,11 @@ spec:
                                     - resource
                                     type: object
                                     x-kubernetes-map-type: atomic
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - path
                                 type: object
@@ -17392,6 +18615,12 @@ spec:
                               description: medium represents what type of storage
                                 medium should back this directory.
                               type: string
+                            mode:
+                              description: |-
+                                mode specifies the permission bits for the emptyDir directory, in numeric
+                                notation (e.g., 0755, 01777).
+                              format: int32
+                              type: integer
                             sizeLimit:
                               anyOf:
                               - type: integer
@@ -17927,6 +19156,11 @@ spec:
                                 permissions on created files by default.
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             sources:
                               description: |-
                                 sources is the list of volume projections. Each entry in this list
@@ -18004,6 +19238,11 @@ spec:
                                           Select all ClusterTrustBundles that match this signer name.
                                           Mutually-exclusive with name.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -18033,6 +19272,11 @@ spec:
                                                 path is the relative path of the file to map the key to.
                                                 May not be an absolute path.
                                               type: string
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - key
                                           - path
@@ -18121,6 +19365,11 @@ spec:
                                               - resource
                                               type: object
                                               x-kubernetes-map-type: atomic
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - path
                                           type: object
@@ -18162,6 +19411,11 @@ spec:
                                         description: Kubelet's generated CSRs will
                                           be addressed to this signer.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                       userAnnotations:
                                         additionalProperties:
                                           type: string
@@ -18199,6 +19453,11 @@ spec:
                                                 path is the relative path of the file to map the key to.
                                                 May not be an absolute path.
                                               type: string
+                                            user:
+                                              description: 'user is Optional: The
+                                                owner UID of the created file.'
+                                              format: int64
+                                              type: integer
                                           required:
                                           - key
                                           - path
@@ -18237,6 +19496,11 @@ spec:
                                           path is the path relative to the mount point of the file to project the
                                           token into.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -18423,6 +19687,11 @@ spec:
                                 to set permissions on created files by default.'
                               format: int32
                               type: integer
+                            defaultUser:
+                              description: 'defaultUser is Optional: The owner UID
+                                of the created files by default.'
+                              format: int64
+                              type: integer
                             items:
                               description: |-
                                 items If unspecified, each key-value pair in the Data field of the referenced
@@ -18444,6 +19713,11 @@ spec:
                                       path is the relative path of the file to map the key to.
                                       May not be an absolute path.
                                     type: string
+                                  user:
+                                    description: 'user is Optional: The owner UID
+                                      of the created file.'
+                                    format: int64
+                                    type: integer
                                 required:
                                 - key
                                 - path
@@ -18633,7 +19907,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -19061,7 +20336,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -19468,6 +20744,7 @@ spec:
                                     - clickhouse
                                     - ray
                                     - hybrid
+                                    - chronon
                                     type: string
                                 required:
                                 - secretRef
@@ -19481,6 +20758,11 @@ spec:
                           server:
                             description: Creates a remote offline server container
                             properties:
+                              enableSqlEntityDf:
+                                description: |-
+                                  EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+                                  server's get_historical_features API.
+                                type: boolean
                               env:
                                 items:
                                   description: EnvVar represents an environment variable
@@ -19504,7 +20786,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -19787,10 +21070,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -20022,6 +21312,8 @@ spec:
                                     - mongodb
                                     - aerospike
                                     - scylladb
+                                    - chronon
+                                    - pinecone
                                     type: string
                                 required:
                                 - secretRef
@@ -20058,7 +21350,8 @@ spec:
                                           description: Selects a key of a ConfigMap.
                                           properties:
                                             key:
-                                              description: The key to select.
+                                              description: The key to select from
+                                                the ConfigMap's Data field.
                                               type: string
                                             name:
                                               default: ""
@@ -20341,10 +21634,17 @@ spec:
                                   description: VolumeMount describes a mounting of
                                     a Volume within a container.
                                   properties:
-                                    mountPath:
+                                    bindMountOptions:
                                       description: |-
-                                        Path within the container at which the volume should be mounted.  Must
-                                        not contain ':'.
+                                        bindMountOptions is the list of additional bind mount options to apply when
+                                        mounting this volume into the container.
+                                      items:
+                                        type: string
+                                      type: array
+                                      x-kubernetes-list-type: set
+                                    mountPath:
+                                      description: Path within the container at which
+                                        the volume should be mounted.
                                       type: string
                                     mountPropagation:
                                       description: |-
@@ -20633,7 +21933,8 @@ spec:
                                               description: Selects a key of a ConfigMap.
                                               properties:
                                                 key:
-                                                  description: The key to select.
+                                                  description: The key to select from
+                                                    the ConfigMap's Data field.
                                                   type: string
                                                 name:
                                                   default: ""
@@ -20927,10 +22228,17 @@ spec:
                                       description: VolumeMount describes a mounting
                                         of a Volume within a container.
                                       properties:
-                                        mountPath:
+                                        bindMountOptions:
                                           description: |-
-                                            Path within the container at which the volume should be mounted.  Must
-                                            not contain ':'.
+                                            bindMountOptions is the list of additional bind mount options to apply when
+                                            mounting this volume into the container.
+                                          items:
+                                            type: string
+                                          type: array
+                                          x-kubernetes-list-type: set
+                                        mountPath:
+                                          description: Path within the container at
+                                            which the volume should be mounted.
                                           type: string
                                         mountPropagation:
                                           description: |-
@@ -21283,7 +22591,8 @@ spec:
                                       description: Selects a key of a ConfigMap.
                                       properties:
                                         key:
-                                          description: The key to select.
+                                          description: The key to select from the
+                                            ConfigMap's Data field.
                                           type: string
                                         name:
                                           default: ""
@@ -21563,10 +22872,17 @@ spec:
                               description: VolumeMount describes a mounting of a Volume
                                 within a container.
                               properties:
-                                mountPath:
+                                bindMountOptions:
                                   description: |-
-                                    Path within the container at which the volume should be mounted.  Must
-                                    not contain ':'.
+                                    bindMountOptions is the list of additional bind mount options to apply when
+                                    mounting this volume into the container.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                mountPath:
+                                  description: Path within the container at which
+                                    the volume should be mounted.
                                   type: string
                                 mountPropagation:
                                   description: |-
@@ -21834,6 +23150,11 @@ spec:
                                     used to set permissions on created files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: |-
                                     items if unspecified, each key-value pair in the Data field of the referenced
@@ -21855,6 +23176,11 @@ spec:
                                           path is the relative path of the file to map the key to.
                                           May not be an absolute path.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - key
                                     - path
@@ -21925,6 +23251,11 @@ spec:
                                     files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: Items is a list of downward API volume
                                     file
@@ -21987,6 +23318,11 @@ spec:
                                         - resource
                                         type: object
                                         x-kubernetes-map-type: atomic
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - path
                                     type: object
@@ -22002,6 +23338,12 @@ spec:
                                   description: medium represents what type of storage
                                     medium should back this directory.
                                   type: string
+                                mode:
+                                  description: |-
+                                    mode specifies the permission bits for the emptyDir directory, in numeric
+                                    notation (e.g., 0755, 01777).
+                                  format: int32
+                                  type: integer
                                 sizeLimit:
                                   anyOf:
                                   - type: integer
@@ -22540,6 +23882,11 @@ spec:
                                     to set permissions on created files by default.
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 sources:
                                   description: |-
                                     sources is the list of volume projections. Each entry in this list
@@ -22618,6 +23965,11 @@ spec:
                                               Select all ClusterTrustBundles that match this signer name.
                                               Mutually-exclusive with name.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                         required:
                                         - path
                                         type: object
@@ -22647,6 +23999,11 @@ spec:
                                                     path is the relative path of the file to map the key to.
                                                     May not be an absolute path.
                                                   type: string
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - key
                                               - path
@@ -22737,6 +24094,11 @@ spec:
                                                   - resource
                                                   type: object
                                                   x-kubernetes-map-type: atomic
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - path
                                               type: object
@@ -22778,6 +24140,11 @@ spec:
                                             description: Kubelet's generated CSRs
                                               will be addressed to this signer.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                           userAnnotations:
                                             additionalProperties:
                                               type: string
@@ -22815,6 +24182,11 @@ spec:
                                                     path is the relative path of the file to map the key to.
                                                     May not be an absolute path.
                                                   type: string
+                                                user:
+                                                  description: 'user is Optional:
+                                                    The owner UID of the created file.'
+                                                  format: int64
+                                                  type: integer
                                               required:
                                               - key
                                               - path
@@ -22853,6 +24225,11 @@ spec:
                                               path is the path relative to the mount point of the file to project the
                                               token into.
                                             type: string
+                                          user:
+                                            description: 'user is Optional: The owner
+                                              UID of the created file.'
+                                            format: int64
+                                            type: integer
                                         required:
                                         - path
                                         type: object
@@ -23039,6 +24416,11 @@ spec:
                                     used to set permissions on created files by default.'
                                   format: int32
                                   type: integer
+                                defaultUser:
+                                  description: 'defaultUser is Optional: The owner
+                                    UID of the created files by default.'
+                                  format: int64
+                                  type: integer
                                 items:
                                   description: |-
                                     items If unspecified, each key-value pair in the Data field of the referenced
@@ -23060,6 +24442,11 @@ spec:
                                           path is the relative path of the file to map the key to.
                                           May not be an absolute path.
                                         type: string
+                                      user:
+                                        description: 'user is Optional: The owner
+                                          UID of the created file.'
+                                        format: int64
+                                        type: integer
                                     required:
                                     - key
                                     - path
@@ -23507,12 +24894,15 @@ rules:
   - rbac.authorization.k8s.io
   resources:
   - clusterrolebindings
+  - rolebindings
+  - roles
   verbs:
   - create
   - delete
   - get
   - list
   - update
+  - watch
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
@@ -23521,6 +24911,7 @@ rules:
   - create
   - get
   - list
+  - watch
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
@@ -23532,18 +24923,6 @@ rules:
   verbs:
   - delete
   - update
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resources:
-  - rolebindings
-  - roles
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - update
-  - watch
 - apiGroups:
   - route.openshift.io
   resources:
@@ -23698,14 +25077,14 @@ spec:
         - /manager
         env:
         - name: RELATED_IMAGE_FEATURE_SERVER
-          value: quay.io/feastdev/feature-server:0.66.0
+          value: quay.io/feastdev/feature-server:0.69.0
         - name: RELATED_IMAGE_CRON_JOB
-          value: quay.io/openshift/origin-cli:4.17
+          value: registry.k8s.io/kubectl:v1.35.9
         - name: GOMEMLIMIT
           value: 230MiB
         - name: OIDC_ISSUER_URL
           value: ""
-        image: quay.io/feastdev/feast-operator:0.66.0
+        image: quay.io/feastdev/feast-operator:0.69.0
         livenessProbe:
           httpGet:
             path: /healthz

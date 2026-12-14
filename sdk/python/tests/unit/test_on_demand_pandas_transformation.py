@@ -4,10 +4,12 @@ import tempfile
 from datetime import datetime, timedelta
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from feast import (
     Entity,
+    FeatureService,
     FeatureStore,
     FeatureView,
     FileSource,
@@ -597,3 +599,162 @@ def test_odfv_udf_receives_aliased_declared_source_columns():
         # the aliased-but-declared source must survive; the unrelated FV stays hidden
         assert response["saw_declared"] == [True]
         assert response["saw_undeclared"] == [False]
+
+
+@pytest.mark.parametrize("mode", ["pandas", "python"])
+def test_feature_service_serves_aliased_odfv_features(mode):
+    """An ODFV added to a FeatureService under ``with_name`` must still be
+    computed. Its feature refs use the alias, so the transform lookup has to be
+    keyed by the alias too, not only by the ODFV's registered name."""
+    with tempfile.TemporaryDirectory() as data_dir:
+        store, driver, src, fv1, fv2, driver_df = _two_fv_store(data_dir)
+
+        if mode == "pandas":
+
+            @on_demand_feature_view(
+                sources=[fv1],
+                schema=[Field(name="conv_rate_x10", dtype=Float64)],
+                mode="pandas",
+            )
+            def scaled(inputs: pd.DataFrame) -> pd.DataFrame:
+                out = pd.DataFrame()
+                out["conv_rate_x10"] = inputs["conv_rate"] * 10
+                return out
+
+        else:
+
+            @on_demand_feature_view(
+                sources=[fv1],
+                schema=[Field(name="conv_rate_x10", dtype=Float64)],
+                mode="python",
+            )
+            def scaled(inputs: dict) -> dict:
+                return {"conv_rate_x10": [v * 10 for v in inputs["conv_rate"]]}
+
+        service = FeatureService(
+            name="aliased_service",
+            features=[fv1, scaled.with_name("scaled_alias")],
+        )
+        store.apply([driver, src, fv1, scaled, service])
+        store.write_to_online_store(feature_view_name="fv1", df=driver_df)
+
+        response = store.get_online_features(
+            entity_rows=[{"driver_id": 1001}],
+            features=store.get_feature_service("aliased_service"),
+        ).to_dict()
+        assert response["conv_rate_x10"] == [
+            pytest.approx(response["conv_rate"][0] * 10)
+        ]
+
+        if mode != "pandas":
+            return
+        response = store.get_online_features(
+            entity_rows=[{"driver_id": 1001}],
+            features=store.get_feature_service("aliased_service"),
+            full_feature_names=True,
+        ).to_dict()
+        assert response["scaled_alias__conv_rate_x10"] == [
+            pytest.approx(response["fv1__conv_rate"][0] * 10)
+        ]
+
+
+def _driver_stats_store(data_dir, project):
+    store = FeatureStore(
+        config=RepoConfig(
+            project=project,
+            registry=os.path.join(data_dir, "registry.db"),
+            provider="local",
+            entity_key_serialization_version=3,
+            online_store=SqliteOnlineStoreConfig(
+                path=os.path.join(data_dir, "online.db")
+            ),
+        )
+    )
+    end_date = datetime.now().replace(microsecond=0, second=0, minute=0)
+    start_date = end_date - timedelta(days=15)
+    driver_df = create_driver_hourly_stats_df([1001], start_date, end_date)
+    path = os.path.join(data_dir, "driver_stats.parquet")
+    driver_df.to_parquet(path=path, allow_truncated_timestamps=True)
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    source = FileSource(
+        name="driver_hourly_stats_source",
+        path=path,
+        timestamp_field="event_timestamp",
+        created_timestamp_column="created",
+    )
+    driver_stats = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=0),
+        schema=[Field(name="avg_daily_trips", dtype=Int64)],
+        online=True,
+        source=source,
+    )
+    return store, [driver, source, driver_stats], driver_df
+
+
+def test_pandas_odfv_sees_none_for_feature_missing_for_every_entity():
+    """A pandas UDF must see None, not NaN, when no requested entity has the feature."""
+    with tempfile.TemporaryDirectory() as data_dir:
+        store, objects, driver_df = _driver_stats_store(
+            data_dir, "test_odfv_all_missing_input"
+        )
+        driver_stats = objects[-1]
+
+        @on_demand_feature_view(
+            sources=[driver_stats],
+            schema=[Field(name="is_new_driver", dtype=Bool)],
+            mode="pandas",
+        )
+        def new_driver_view(inputs: pd.DataFrame) -> pd.DataFrame:
+            out = pd.DataFrame()
+            out["is_new_driver"] = inputs["avg_daily_trips"].map(lambda v: v is None)
+            return out
+
+        store.apply([*objects, new_driver_view])
+        store.write_to_online_store(feature_view_name="driver_stats", df=driver_df)
+
+        response = store.get_online_features(
+            entity_rows=[{"driver_id": 9999}],
+            features=["driver_stats:avg_daily_trips", "new_driver_view:is_new_driver"],
+        )
+
+        assert response.to_dict()["is_new_driver"] == [True]
+        assert response.to_arrow().schema.field("avg_daily_trips").type == pa.int64()
+
+
+def test_odfv_output_reusing_a_source_feature_name_does_not_take_its_type():
+    """An all-missing string output named like its integer source must not become int64."""
+    with tempfile.TemporaryDirectory() as data_dir:
+        store, objects, driver_df = _driver_stats_store(
+            data_dir, "test_odfv_output_reuses_source_name"
+        )
+        driver_stats = objects[-1]
+
+        @on_demand_feature_view(
+            sources=[driver_stats],
+            schema=[Field(name="avg_daily_trips", dtype=String)],
+            mode="pandas",
+        )
+        def trips_label_view(inputs: pd.DataFrame) -> pd.DataFrame:
+            out = pd.DataFrame()
+            out["avg_daily_trips"] = inputs["avg_daily_trips"].map(
+                lambda v: None if v is None else f"{v} trips"
+            )
+            return out
+
+        store.apply([*objects, trips_label_view])
+        store.write_to_online_store(feature_view_name="driver_stats", df=driver_df)
+
+        found = store.get_online_features(
+            entity_rows=[{"driver_id": 1001}],
+            features=["trips_label_view:avg_daily_trips"],
+        )
+        missing = store.get_online_features(
+            entity_rows=[{"driver_id": 9999}],
+            features=["trips_label_view:avg_daily_trips"],
+        )
+
+        assert found.to_arrow().schema.field("avg_daily_trips").type == pa.string()
+        assert missing.to_dict()["avg_daily_trips"] == [None]
+        assert missing.to_arrow().schema.field("avg_daily_trips").type == pa.null()

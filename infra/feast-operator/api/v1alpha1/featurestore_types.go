@@ -319,7 +319,7 @@ type FeatureStoreServices struct {
 // OfflineStore configures the offline store service
 type OfflineStore struct {
 	// Creates a remote offline server container
-	Server      *ServerConfigs           `json:"server,omitempty"`
+	Server      *OfflineServerConfigs    `json:"server,omitempty"`
 	Persistence *OfflineStorePersistence `json:"persistence,omitempty"`
 }
 
@@ -346,7 +346,7 @@ var ValidOfflineStoreFilePersistenceTypes = []string{
 // OfflineStoreDBStorePersistence configures the DB store persistence for the offline store service
 type OfflineStoreDBStorePersistence struct {
 	// Type of the persistence type you want to use.
-	// +kubebuilder:validation:Enum=snowflake.offline;bigquery;redshift;spark;postgres;trino;athena;mssql;couchbase.offline;clickhouse;ray;hybrid
+	// +kubebuilder:validation:Enum=snowflake.offline;bigquery;redshift;spark;postgres;trino;athena;mssql;couchbase.offline;clickhouse;ray;hybrid;chronon
 	Type string `json:"type"`
 	// Data store parameters should be placed as-is from the "feature_store.yaml" under the secret key. "registry_type" & "type" fields should be removed.
 	SecretRef corev1.LocalObjectReference `json:"secretRef"`
@@ -367,6 +367,7 @@ var ValidOfflineStoreDBStorePersistenceTypes = []string{
 	"clickhouse",
 	"ray",
 	"hybrid",
+	"chronon",
 }
 
 // OnlineStore configures the online store service
@@ -395,7 +396,7 @@ type OnlineStoreFilePersistence struct {
 // OnlineStoreDBStorePersistence configures the DB store persistence for the online store service
 type OnlineStoreDBStorePersistence struct {
 	// Type of the persistence type you want to use.
-	// +kubebuilder:validation:Enum=snowflake.online;redis;datastore;dynamodb;bigtable;postgres;cassandra;mysql;hazelcast;singlestore;hbase;elasticsearch;qdrant;couchbase.online;milvus;hybrid;mongodb;aerospike;scylladb
+	// +kubebuilder:validation:Enum=snowflake.online;redis;datastore;dynamodb;bigtable;postgres;cassandra;mysql;hazelcast;singlestore;hbase;elasticsearch;qdrant;couchbase.online;milvus;hybrid;mongodb;aerospike;scylladb;chronon;pinecone
 	Type string `json:"type"`
 	// Data store parameters should be placed as-is from the "feature_store.yaml" under the secret key. "registry_type" & "type" fields should be removed.
 	SecretRef corev1.LocalObjectReference `json:"secretRef"`
@@ -423,6 +424,8 @@ var ValidOnlineStoreDBStorePersistenceTypes = []string{
 	"mongodb",
 	"aerospike",
 	"scylladb",
+	"chronon",
+	"pinecone",
 }
 
 // LocalRegistryConfig configures the registry service
@@ -601,6 +604,18 @@ type RegistryServerConfigs struct {
 	GRPC *bool `json:"grpc,omitempty"`
 }
 
+// OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+type OfflineServerConfigs struct {
+	ServerConfigs `json:",inline"`
+
+	// EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+	// server's get_historical_features API. The query runs under the offline store's
+	// own credentials and is not restricted to the requested feature views' sources,
+	// so it is disabled by default. When enabled, its use additionally requires an
+	// admin-level (project UPDATE) permission at request time.
+	EnableSqlEntityDf *bool `json:"enableSqlEntityDf,omitempty"`
+}
+
 // CronJobContainerConfigs k8s container settings for the CronJob
 type CronJobContainerConfigs struct {
 	ContainerConfigs `json:",inline"`
@@ -745,8 +760,4 @@ type FeatureStoreList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []FeatureStore `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&FeatureStore{}, &FeatureStoreList{})
 }

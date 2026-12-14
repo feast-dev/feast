@@ -6,7 +6,6 @@ from typing import Callable, Dict, List, Optional, Set, Union, cast
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
-from pyspark.sql.pandas.types import from_arrow_schema
 from pyspark.sql.types import (
     ArrayType,
     BinaryType,
@@ -76,13 +75,18 @@ def from_feast_to_spark_type(feast_type) -> Optional[SparkDataType]:
     if isinstance(feast_type, PrimitiveFeastType):
         mapping = {
             PrimitiveFeastType.BYTES: BinaryType(),
+            PrimitiveFeastType.PDF_BYTES: BinaryType(),
+            PrimitiveFeastType.IMAGE_BYTES: BinaryType(),
             PrimitiveFeastType.STRING: StringType(),
+            PrimitiveFeastType.UUID: StringType(),
+            PrimitiveFeastType.TIME_UUID: StringType(),
             PrimitiveFeastType.INT32: IntegerType(),
             PrimitiveFeastType.INT64: LongType(),
             PrimitiveFeastType.FLOAT64: DoubleType(),
             PrimitiveFeastType.FLOAT32: FloatType(),
             PrimitiveFeastType.BOOL: BooleanType(),
             PrimitiveFeastType.UNIX_TIMESTAMP: TimestampType(),
+            PrimitiveFeastType.ZONED_TIMESTAMP: TimestampType(),
             PrimitiveFeastType.MAP: MapType(StringType(), StringType()),
             PrimitiveFeastType.JSON: StringType(),
         }
@@ -172,6 +176,7 @@ class SparkReadNode(DAGNode):
         spark_session: SparkSession,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -179,6 +184,7 @@ class SparkReadNode(DAGNode):
         self.spark_session = spark_session
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -187,18 +193,13 @@ class SparkReadNode(DAGNode):
             context=context,
             start_time=self.start_time,
             end_time=self.end_time,
+            allow_pull_latest=self.allow_pull_latest,
         )
         if isinstance(retrieval_job, SparkRetrievalJob):
             spark_df = cast(SparkRetrievalJob, retrieval_job).to_spark_df()
         else:
             arrow_table = retrieval_job.to_arrow()
-            if arrow_table.num_rows == 0:
-                spark_schema = from_arrow_schema(arrow_table.schema)
-                spark_df = self.spark_session.createDataFrame(
-                    self.spark_session.sparkContext.emptyRDD(), schema=spark_schema
-                )
-            else:
-                spark_df = self.spark_session.createDataFrame(arrow_table.to_pandas())
+            spark_df = self.spark_session.createDataFrame(arrow_table)
 
         return DAGValue(
             data=spark_df,
@@ -518,29 +519,42 @@ class SparkDedupNode(DAGNode):
         column_info: ColumnInfo,
         spark_session: SparkSession,
         inputs=None,
+        keep: int = 1,
     ):
         super().__init__(name, inputs=inputs)
         self.column_info = column_info
         self.spark_session = spark_session
+        self.keep = keep
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.SPARK)
         input_df: DataFrame = input_value.data
 
-        # Dedup based on join keys and event timestamp column
-        # Dedup with row_number
+        # Dedup based on join keys and event timestamp column, keeping the
+        # newest `keep` events per entity
         partition_cols = self.column_info.join_keys
         deduped_df = input_df
         if partition_cols:
-            ordering = [F.col(self.column_info.timestamp_column).desc()]
-            if self.column_info.created_timestamp_column:
-                ordering.append(F.col(self.column_info.created_timestamp_column).desc())
+            if self.keep == 1:
+                # Dedup with row_number: exactly one row per entity.
+                ordering = [F.col(self.column_info.timestamp_column).desc()]
+                if self.column_info.created_timestamp_column:
+                    ordering.append(
+                        F.col(self.column_info.created_timestamp_column).desc()
+                    )
+                rank = F.row_number()
+            else:
+                # Dedup with dense_rank over the event timestamp alone, so
+                # duplicate rows of the same event share a rank instead of each
+                # consuming a slot of `keep`.
+                ordering = [F.col(self.column_info.timestamp_column).desc()]
+                rank = F.dense_rank()
 
             window = Window.partitionBy(*partition_cols).orderBy(*ordering)
             deduped_df = (
-                input_df.withColumn("row_num", F.row_number().over(window))
-                .filter("row_num = 1")
+                input_df.withColumn("row_num", rank.over(window))
+                .filter(F.col("row_num") <= self.keep)
                 .drop("row_num")
             )
 

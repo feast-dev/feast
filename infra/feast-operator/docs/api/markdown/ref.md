@@ -73,6 +73,8 @@ ContainerConfigs k8s container settings for the server
 
 _Appears in:_
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -130,6 +132,8 @@ DefaultCtrConfigs k8s container settings that are applied by default
 _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -271,6 +275,7 @@ _Appears in:_
 | `onlineStore` _[OnlineStore](#onlinestore)_ |  |
 | `registry` _[Registry](#registry)_ |  |
 | `ui` _[ServerConfigs](#serverconfigs)_ | Creates a UI server container |
+| `mcpServer` _[McpServerConfig](#mcpserverconfig)_ | McpServer deploys a standalone Feast MCP (Model Context Protocol) server container (`feast mcp`). It is separate from the embedded MCP of services.onlineStore.serving.mcp and services.registry.local.server.mcp. |
 | `deploymentStrategy` _[DeploymentStrategy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#deploymentstrategy-v1-apps)_ |  |
 | `securityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#podsecuritycontext-v1-core)_ |  |
 | `podAnnotations` _object (keys:string, values:string)_ | PodAnnotations are annotations to be applied to the Deployment's PodTemplate metadata.
@@ -573,6 +578,67 @@ _Appears in:_
 | `transport` _string_ | MCP transport protocol. |
 
 
+#### McpServerConfig
+
+
+
+McpServerConfig configures a standalone Feast MCP server container (the `feast mcp` command).
+The server proxies to the online feature server and/or REST registry server. Its
+transport, upstream URLs, authentication and observability are read from a feast_mcp.yaml
+config file supplied via a ConfigMap. The operator owns the container's bind host and port
+(used for the generated Service) and its server TLS. The container image defaults to the
+shared feature-server image (which already includes `feast mcp` via the `minimal` extra).
+
+When `tls` is set, or by default on OpenShift (using a service serving certificate), the
+operator mounts the TLS secret and passes `--tls-cert`/`--tls-key` to `feast mcp`, so the
+server, Service and probes all use HTTPS. Set `tls.disable: true` to opt out on OpenShift.
+
+NOTE: the following embedded ServerConfigs fields are ignored for mcpServer:
+`metrics` and `workerConfigs`.
+To run multiple gunicorn workers, set `server.workers` in the feast_mcp.yaml ConfigMap.
+
+_Appears in:_
+- [FeatureStoreServices](#featurestoreservices)
+
+| Field | Description |
+| --- | --- |
+| `image` _string_ |  |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+| `imagePullPolicy` _[PullPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#pullpolicy-v1-core)_ |  |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#resourcerequirements-v1-core)_ |  |
+| `nodeSelector` _map[string]string_ |  |
+| `tls` _[TlsConfigs](#tlsconfigs)_ |  |
+| `logLevel` _string_ | LogLevel sets the logging level for the server
+Allowed values: "debug", "info", "warning", "error", "critical". |
+| `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
+This allows attaching persistent storage, config files, secrets, or other resources
+required by the Feast components. Ensure that each volume mount has a corresponding
+volume definition in the Volumes field. |
+| `workerConfigs` _[WorkerConfigs](#workerconfigs)_ | WorkerConfigs defines the worker configuration for the Feast server.
+These options are primarily used for production deployments to optimize performance. |
+| `config` _[McpServerConfigSource](#mcpserverconfigsource)_ | Config references a ConfigMap holding the feast_mcp.yaml file passed to `feast mcp --config`. Its transport must be http, streamable-http or sse, because the stdio default cannot serve the Service. If omitted, the operator passes `--transport http` unless FEAST_MCP_TRANSPORT is set in env. |
+
+
+#### McpServerConfigSource
+
+
+
+McpServerConfigSource references a ConfigMap key holding the feast_mcp.yaml content.
+
+_Appears in:_
+- [McpServerConfig](#mcpserverconfig)
+
+| Field | Description |
+| --- | --- |
+| `configMapRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#localobjectreference-v1-core)_ | ConfigMapRef is a reference to a ConfigMap in the same namespace containing the MCP config. |
+| `configMapKey` _string_ | ConfigMapKey is the key in the ConfigMap holding the feast_mcp.yaml content. |
+
+
 #### MlflowConfig
 
 
@@ -631,6 +697,43 @@ _Appears in:_
 | `batchIntervalSeconds` _integer_ | Seconds between batch flushes to the offline store. |
 
 
+#### OfflineServerConfigs
+
+
+
+OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+
+_Appears in:_
+- [OfflineStore](#offlinestore)
+
+| Field | Description |
+| --- | --- |
+| `image` _string_ |  |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+| `imagePullPolicy` _[PullPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#pullpolicy-v1-core)_ |  |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#resourcerequirements-v1-core)_ |  |
+| `nodeSelector` _map[string]string_ |  |
+| `tls` _[TlsConfigs](#tlsconfigs)_ |  |
+| `logLevel` _string_ | LogLevel sets the logging level for the server
+Allowed values: "debug", "info", "warning", "error", "critical". |
+| `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
+This allows attaching persistent storage, config files, secrets, or other resources
+required by the Feast components. Ensure that each volume mount has a corresponding
+volume definition in the Volumes field. |
+| `workerConfigs` _[WorkerConfigs](#workerconfigs)_ | WorkerConfigs defines the worker configuration for the Feast server.
+These options are primarily used for production deployments to optimize performance. |
+| `enableSqlEntityDf` _boolean_ | EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+server's get_historical_features API. The query runs under the offline store's
+own credentials and is not restricted to the requested feature views' sources,
+so it is disabled by default. When enabled, its use additionally requires an
+admin-level (project UPDATE) permission at request time. |
+
+
 #### OfflineStore
 
 
@@ -642,7 +745,7 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `server` _[ServerConfigs](#serverconfigs)_ | Creates a remote offline server container |
+| `server` _[OfflineServerConfigs](#offlineserverconfigs)_ | Creates a remote offline server container |
 | `persistence` _[OfflineStorePersistence](#offlinestorepersistence)_ |  |
 
 
@@ -865,6 +968,8 @@ OptionalCtrConfigs k8s container settings that are optional
 _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1023,6 +1128,9 @@ _Appears in:_
 | `logLevel` _string_ | LogLevel sets the logging level for the server
 Allowed values: "debug", "info", "warning", "error", "critical". |
 | `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
 | `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
 This allows attaching persistent storage, config files, secrets, or other resources
 required by the Feast components. Ensure that each volume mount has a corresponding
@@ -1106,7 +1214,8 @@ ServerConfigs creates a server for the feast service, with specified container c
 _Appears in:_
 - [FeatureStoreServices](#featurestoreservices)
 - [LineageServerConfig](#lineageserverconfig)
-- [OfflineStore](#offlinestore)
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [OnlineStore](#onlinestore)
 - [RegistryServerConfigs](#registryserverconfigs)
 
@@ -1122,6 +1231,9 @@ _Appears in:_
 | `logLevel` _string_ | LogLevel sets the logging level for the server
 Allowed values: "debug", "info", "warning", "error", "critical". |
 | `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
 | `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
 This allows attaching persistent storage, config files, secrets, or other resources
 required by the Feast components. Ensure that each volume mount has a corresponding
@@ -1147,6 +1259,7 @@ _Appears in:_
 | `registryRest` _string_ |  |
 | `ui` _string_ |  |
 | `lineage` _string_ |  |
+| `mcpServer` _string_ |  |
 
 
 #### ServingConfig
@@ -1194,6 +1307,8 @@ default to true when metrics is enabled. |
 TlsConfigs configures server TLS for a feast service. in an openshift cluster, this is configured by default using service serving certificates.
 
 _Appears in:_
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1227,6 +1342,8 @@ WorkerConfigs defines the worker configuration for Feast servers.
 These settings control gunicorn worker processes for production deployments.
 
 _Appears in:_
+- [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 

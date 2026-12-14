@@ -61,6 +61,13 @@ class SavedDatasetSpec(google.protobuf.message.Message):
     NAMESPACE_FIELD_NUMBER: builtins.int
     COLLECTION_FIELD_NUMBER: builtins.int
     DESCRIPTION_FIELD_NUMBER: builtins.int
+    COLUMNS_FIELD_NUMBER: builtins.int
+    ASSET_TYPE_FIELD_NUMBER: builtins.int
+    FORMAT_FIELD_NUMBER: builtins.int
+    METADATA_LOCATION_FIELD_NUMBER: builtins.int
+    UUID_FIELD_NUMBER: builtins.int
+    DISPLAY_NAME_FIELD_NUMBER: builtins.int
+    LABELS_FIELD_NUMBER: builtins.int
     name: builtins.str
     """Name of the dataset. Must be unique since it's possible to overwrite dataset by name"""
     project: builtins.str
@@ -92,6 +99,43 @@ class SavedDatasetSpec(google.protobuf.message.Message):
     """
     description: builtins.str
     """Description of the saved dataset."""
+    @property
+    def columns(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___SavedDatasetColumn]:
+        """Optional schema column definitions for SavedDatasets that register
+        tabular schema metadata alongside the dataset.
+        Used to map Iceberg REST / OpenAPI SchemaField (name/type/description/nullable).
+        Empty means no schema was provided at registration time.
+        """
+    asset_type: builtins.str
+    """Optional asset kind for catalog-scale SavedDatasets.
+    Empty string means a classic feature-retrieval SavedDataset.
+    Common values: "table", "volume", "feature_retrieval" (explicit).
+    Backward compatible: older protos omit this field (reads as "").
+    """
+    format: builtins.str
+    """Optional storage / table format for catalog filtering (e.g. "iceberg",
+    "parquet", "csv"). Empty when unset. Prefer this over tags["format"].
+    """
+    metadata_location: builtins.str
+    """Optional pointer to authoritative table metadata (e.g. Iceberg
+    metadata.json URI). Empty when unset. Distinct from storage URI when
+    the data files and metadata file differ.
+    """
+    uuid: builtins.str
+    """Optional stable asset identity (UUID string). Empty when unset.
+    Prefer this for rename/move; saved_dataset_name may be display- or
+    hierarchy-scoped. Older rows may only have tags["uuid"].
+    """
+    display_name: builtins.str
+    """Optional human-readable name when `name` is a registry key / scoped id.
+    Empty means callers should use `name` as the display name. Prefer setting
+    namespace/collection fields instead of encoding hierarchy into `name`.
+    """
+    @property
+    def labels(self) -> google.protobuf.internal.containers.RepeatedScalarFieldContainer[builtins.str]:
+        """Optional catalog labels (normalized into saved_dataset_labels in SQL).
+        Older writers may only store JSON in tags["_labels"]; from_proto lifts that.
+        """
     def __init__(
         self,
         *,
@@ -106,11 +150,49 @@ class SavedDatasetSpec(google.protobuf.message.Message):
         namespace: builtins.str = ...,
         collection: builtins.str = ...,
         description: builtins.str = ...,
+        columns: collections.abc.Iterable[global___SavedDatasetColumn] | None = ...,
+        asset_type: builtins.str = ...,
+        format: builtins.str = ...,
+        metadata_location: builtins.str = ...,
+        uuid: builtins.str = ...,
+        display_name: builtins.str = ...,
+        labels: collections.abc.Iterable[builtins.str] | None = ...,
     ) -> None: ...
     def HasField(self, field_name: typing_extensions.Literal["storage", b"storage"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing_extensions.Literal["collection", b"collection", "description", b"description", "feature_service_name", b"feature_service_name", "features", b"features", "full_feature_names", b"full_feature_names", "join_keys", b"join_keys", "name", b"name", "namespace", b"namespace", "project", b"project", "storage", b"storage", "tags", b"tags"]) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["asset_type", b"asset_type", "collection", b"collection", "columns", b"columns", "description", b"description", "display_name", b"display_name", "feature_service_name", b"feature_service_name", "features", b"features", "format", b"format", "full_feature_names", b"full_feature_names", "join_keys", b"join_keys", "labels", b"labels", "metadata_location", b"metadata_location", "name", b"name", "namespace", b"namespace", "project", b"project", "storage", b"storage", "tags", b"tags", "uuid", b"uuid"]) -> None: ...
 
 global___SavedDatasetSpec = SavedDatasetSpec
+
+class SavedDatasetColumn(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    NAME_FIELD_NUMBER: builtins.int
+    TYPE_FIELD_NUMBER: builtins.int
+    DESCRIPTION_FIELD_NUMBER: builtins.int
+    NULLABLE_FIELD_NUMBER: builtins.int
+    name: builtins.str
+    """Column name."""
+    type: builtins.str
+    """Column type name (Iceberg-compatible), e.g. "string", "long", "double", "date"."""
+    description: builtins.str
+    """Optional human-readable column description."""
+    nullable: builtins.bool
+    """Whether the column accepts NULL values (OpenAPI SchemaField.nullable).
+    optional so unset ≠ false: absent means default true (OpenAPI / SDK).
+    """
+    def __init__(
+        self,
+        *,
+        name: builtins.str = ...,
+        type: builtins.str = ...,
+        description: builtins.str = ...,
+        nullable: builtins.bool | None = ...,
+    ) -> None: ...
+    def HasField(self, field_name: typing_extensions.Literal["_nullable", b"_nullable", "nullable", b"nullable"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing_extensions.Literal["_nullable", b"_nullable", "description", b"description", "name", b"name", "nullable", b"nullable", "type", b"type"]) -> None: ...
+    def WhichOneof(self, oneof_group: typing_extensions.Literal["_nullable", b"_nullable"]) -> typing_extensions.Literal["nullable"] | None: ...
+
+global___SavedDatasetColumn = SavedDatasetColumn
 
 class SavedDatasetStorage(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor

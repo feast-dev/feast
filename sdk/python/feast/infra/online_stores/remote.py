@@ -31,6 +31,7 @@ from typing import (
 )
 
 import requests
+from google.protobuf.timestamp_pb2 import Timestamp
 from pydantic import StrictStr
 
 from feast import Entity, FeatureView, RepoConfig
@@ -299,8 +300,13 @@ class RemoteOnlineStore(OnlineStore):
         proto = GetOnlineFeaturesResponse()
 
         metadata = GetOnlineFeaturesResponseMetadata()
-        feature_names = resp_json.get("metadata", {}).get("feature_names", [])
+        resp_metadata = resp_json.get("metadata", {})
+        feature_names = resp_metadata.get("feature_names", [])
         metadata.feature_names.val.extend(feature_names)
+        for fvm in resp_metadata.get("feature_view_metadata", []):
+            fv_metadata = metadata.feature_view_metadata.add()
+            fv_metadata.name = fvm.get("name", "")
+            fv_metadata.version = fvm.get("version", 0)
         proto.metadata.CopyFrom(metadata)
 
         for result in resp_json.get("results", []):
@@ -315,6 +321,10 @@ class RemoteOnlineStore(OnlineStore):
                 fv.statuses.append(
                     self._STATUS_MAP.get(status_str, FieldStatus.INVALID)
                 )
+            for ts_str in result.get("event_timestamps") or []:
+                ts = Timestamp()
+                ts.FromJsonString(ts_str)
+                fv.event_timestamps.append(ts)
             proto.results.append(fv)
 
         proto.status = True
@@ -337,6 +347,16 @@ class RemoteOnlineStore(OnlineStore):
 
         columnar_data: Dict[str, List[Any]] = defaultdict(list)
 
+        # The server resolves the timestamp columns by the names the batch source
+        # configures, so label them the same way here rather than with literals.
+        batch_source = getattr(table, "batch_source", None)
+        event_timestamp_column = (
+            getattr(batch_source, "timestamp_field", None) or "event_timestamp"
+        )
+        created_timestamp_column = (
+            getattr(batch_source, "created_timestamp_column", None) or "created"
+        )
+
         # Iterate through each row to populate columnar data directly
         for entity_key_proto, feature_values_proto, event_ts, created_ts in data:
             # Populate entity key values
@@ -354,8 +374,10 @@ class RemoteOnlineStore(OnlineStore):
                 )
 
             # Populate timestamps
-            columnar_data["event_timestamp"].append(_to_naive_utc(event_ts).isoformat())
-            columnar_data["created"].append(
+            columnar_data[event_timestamp_column].append(
+                _to_naive_utc(event_ts).isoformat()
+            )
+            columnar_data[created_timestamp_column].append(
                 _to_naive_utc(created_ts).isoformat() if created_ts else None
             )
 

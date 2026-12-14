@@ -5,7 +5,7 @@ import os
 import sys
 import traceback
 from datetime import datetime
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, Iterator, List, Optional, Union, cast
 
 _FIPS_CIPHER_SUITES = ":".join(
     [
@@ -49,7 +49,11 @@ from feast.arrow_error_handler import (  # noqa: E402
     arrow_server_error_handling_decorator,
 )
 from feast.data_source import DataSource  # noqa: E402
-from feast.errors import FeatureViewNotFoundException  # noqa: E402
+from feast.errors import (  # noqa: E402
+    DataSourceObjectNotFoundException,
+    FeastPermissionError,
+    FeatureViewNotFoundException,
+)
 from feast.feature_logging import FeatureServiceLoggingSource  # noqa: E402
 from feast.feature_view import DUMMY_ENTITY_NAME  # noqa: E402
 from feast.infra.offline_stores.offline_utils import (  # noqa: E402
@@ -78,6 +82,62 @@ logger.setLevel(logging.INFO)
 
 if _fips_configured:
     logger.info("FIPS mode detected, configured FIPS-compliant gRPC cipher suites.")
+
+
+# Arrow Flight/IPC refuses to send any single RecordBatch above 2GiB
+# ("Cannot send record batches exceeding 2GiB yet"); stay well under it.
+_MAX_BATCH_BYTES = 1_500_000_000
+
+
+def _split_oversized(batch: pa.RecordBatch) -> Iterator[pa.RecordBatch]:
+    if batch.num_rows <= 1 or pa.ipc.get_record_batch_size(batch) <= _MAX_BATCH_BYTES:
+        yield batch
+        return
+    half = batch.num_rows // 2
+    yield from _split_oversized(batch.slice(0, half))
+    yield from _split_oversized(batch.slice(half))
+
+
+def _bounded_reader(
+    data: Union[pa.Table, pa.RecordBatchReader],
+) -> pa.RecordBatchReader:
+    """Re-batch a result so no single RecordBatch exceeds _MAX_BATCH_BYTES."""
+    batches = data.to_batches() if isinstance(data, pa.Table) else data
+    return pa.RecordBatchReader.from_batches(
+        data.schema, (part for batch in batches for part in _split_oversized(batch))
+    )
+
+
+def _assert_historical_features_authorized(
+    store: FeatureStore, project: str, feature_views: list, entity_df: Any
+) -> None:
+    for feature_view in feature_views:
+        assert_permissions(resource=feature_view, actions=[AuthzedAction.READ_OFFLINE])
+
+    # A SQL-string entity_df is executed by the offline store under its own
+    # warehouse credentials and is not constrained to the requested feature
+    # views' sources. It is therefore a privileged capability: disabled unless
+    # explicitly enabled, and then restricted to admin-level (project UPDATE)
+    # callers rather than any single READ_OFFLINE grant.
+    if isinstance(entity_df, str):
+        if not store.config.offline_server.enable_sql_entity_df:
+            raise FeastPermissionError(
+                "SQL string entity_df is not enabled on this offline server. "
+                "Set offline_server.enable_sql_entity_df: true in feature_store.yaml "
+                "to allow it."
+            )
+        project_obj = store.registry.get_project(name=project, allow_cache=True)
+        assert_permissions(resource=project_obj, actions=[AuthzedAction.UPDATE])
+
+
+def _resolve_authorized_data_source(store: FeatureStore, command: dict) -> DataSource:
+    requested = OfflineServer._extract_data_source_from_command(command)
+    try:
+        data_source = store.get_data_source(requested.name)
+    except DataSourceObjectNotFoundException:
+        data_source = requested
+    assert_permissions(data_source, actions=[AuthzedAction.READ_OFFLINE])
+    return data_source
 
 
 class OfflineServer(fl.FlightServerBase):
@@ -293,7 +353,7 @@ class OfflineServer(fl.FlightServerBase):
 
         # Get service is consumed, so we clear the corresponding flight and data
         del self.flights[key]
-        return fl.RecordBatchStream(table)
+        return fl.RecordBatchStream(_bounded_reader(table))
 
     @inject_user_details_decorator
     @arrow_server_error_handling_decorator
@@ -342,8 +402,10 @@ class OfflineServer(fl.FlightServerBase):
             traceback.print_exc()
             raise e
 
-        writer.begin(table.schema)
-        writer.write_table(table)
+        bounded = _bounded_reader(table)
+        writer.begin(bounded.schema)
+        for batch in bounded:
+            writer.write_batch(batch)
 
     def _execute_read_api(
         self, api: str, command: dict, key: Optional[str] = None
@@ -379,10 +441,9 @@ class OfflineServer(fl.FlightServerBase):
             project=project,
         )
 
-        for feature_view in feature_views:
-            assert_permissions(
-                resource=feature_view, actions=[AuthzedAction.READ_OFFLINE]
-            )
+        _assert_historical_features_authorized(
+            self.store, project, feature_views, entity_df
+        )
 
         kwargs = {}
         if "start_date" in command and command["start_date"] is not None:
@@ -591,10 +652,9 @@ class OfflineServer(fl.FlightServerBase):
             project=project,
         )
 
-        for feature_view in feature_views:
-            assert_permissions(
-                resource=feature_view, actions=[AuthzedAction.READ_OFFLINE]
-            )
+        _assert_historical_features_authorized(
+            self.store, project, feature_views, entity_df
+        )
 
         # Extract and deserialize start_date/end_date if present
         kwargs = {}
@@ -664,9 +724,8 @@ class OfflineServer(fl.FlightServerBase):
         return data_source
 
     def validate_data_source(self, command: dict):
-        data_source = OfflineServer._extract_data_source_from_command(command)
+        data_source = _resolve_authorized_data_source(self.store, command)
         logger.debug(f"Validating data source {data_source.name}")
-        assert_permissions(data_source, actions=[AuthzedAction.READ_OFFLINE])
 
         self.offline_store.validate_data_source(
             config=self.store.config,
@@ -674,9 +733,8 @@ class OfflineServer(fl.FlightServerBase):
         )
 
     def get_table_column_names_and_types_from_data_source(self, command: dict):
-        data_source = OfflineServer._extract_data_source_from_command(command)
+        data_source = _resolve_authorized_data_source(self.store, command)
         logger.debug(f"Fetching table columns metadata from {data_source.name}")
-        assert_permissions(data_source, actions=[AuthzedAction.READ_OFFLINE])
 
         column_names_and_types = data_source.get_table_column_names_and_types(
             self.store.config
