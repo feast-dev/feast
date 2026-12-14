@@ -95,7 +95,7 @@ registry:
 |---|---|
 | `auto` (default) | Creates tables if they don't exist. Also runs an additive migration on existing `saved_datasets` tables to add denormalized catalog columns (`namespace`, `collection`, `asset_type`, `format`, `metadata_location`, `asset_uuid`) and related indexes, then backfills SQL values from the proto (and legacy tags) **once** (tracked in `feast_metadata`). Reopening a migrated registry does not rewrite classic empty catalog rows. |
 | `verify` | Skips DDL. Checks that all expected tables **and** SavedDataset catalog columns/indexes exist on startup; raises if any are absent. When a separate `read_path` is configured, the read replica is also verified. |
-| `skip` | Skips both creation and verification. Use when schema is managed entirely outside Feast (e.g. by a migration tool). Catalog-column presence is still resolved at init: if missing, get/list/apply use a legacy column projection and list filters fall back to proto-side filtering. |
+| `skip` | Skips both creation and verification. Use when schema is managed entirely outside Feast (e.g. by a migration tool). Catalog-column presence is still resolved at init: if missing, get/list/apply use a legacy column projection; list filters, `get_saved_dataset_by_uuid`, and `list_saved_datasets_by_label` fall back to proto-side scanning (no missing-column errors). |
 
 ### SavedDataset catalog columns
 
@@ -119,6 +119,8 @@ Additional catalog tables (created by `create_all` / `feast registry create-sche
 | `saved_dataset_labels` | Normalized labels for filter-by-label |
 
 Preferred catalog identity: set `namespace` + `collection` + short `name` (or uuid-based key) + `display_name`; avoid encoding `ns/collection/name` into `saved_dataset_name` (still VARCHAR(255)). Legacy scoped names keep working; `apply_saved_dataset` derives `display_name` from the last path segment when missing.
+
+List filters (`namespace`, `collection`, `asset_type`, `format`) are available on `FeatureStore.list_saved_datasets`, the SQL registry, and the remote registry gRPC/REST APIs (`storage_format` on the wire for format). Lookup helpers: `get_saved_dataset_by_uuid` / `list_saved_datasets_by_label` (REST: `/saved_datasets/by_uuid/{uuid}`, `/saved_datasets/by_label/{label}`).
 
 Supported ways to add the catalog schema on an existing database:
 

@@ -101,7 +101,8 @@ class SavedDatasetSpec(google.protobuf.message.Message):
     """Description of the saved dataset."""
     @property
     def columns(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___SavedDatasetColumn]:
-        """Optional schema column definitions for data-registry / catalog assets.
+        """Optional schema column definitions for SavedDatasets that register
+        tabular schema metadata alongside the dataset.
         Used to map Iceberg REST / OpenAPI SchemaField (name/type/description/nullable).
         Empty means no schema was provided at registration time.
         """

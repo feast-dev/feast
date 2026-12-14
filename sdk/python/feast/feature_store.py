@@ -2335,6 +2335,9 @@ class FeatureStore:
             tags=tags,
             feature_service_name=feature_service.name if feature_service else None,
         )
+        # Populate catalog fields (uuid, format, metadata_location, …) from
+        # storage / lakehouse table format when the caller left them empty.
+        dataset.fill_catalog_defaults()
 
         dataset.min_event_timestamp = from_.metadata.min_event_timestamp
         dataset.max_event_timestamp = from_.metadata.max_event_timestamp
@@ -2380,6 +2383,29 @@ class FeatureStore:
             config=self.config, dataset=dataset
         )
         return dataset.with_retrieval_job(retrieval_job)
+
+    def get_saved_dataset_by_uuid(self, asset_uuid: str) -> SavedDataset:
+        """Find a saved dataset by stable ``uuid`` and attach a retrieval job."""
+        if not flags_helper.is_test():
+            warnings.warn(
+                "Retrieving datasets is an experimental feature. "
+                "This API is unstable and it could and most probably will be changed in the future. "
+                "We do not guarantee that future changes will maintain backward compatibility.",
+                RuntimeWarning,
+            )
+        dataset = self.registry.get_saved_dataset_by_uuid(asset_uuid, self.project)
+        retrieval_job = self._get_provider().retrieve_saved_dataset(
+            config=self.config, dataset=dataset
+        )
+        return dataset.with_retrieval_job(retrieval_job)
+
+    def list_saved_datasets_by_label(
+        self, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        """List saved datasets that carry a catalog label."""
+        return self.registry.list_saved_datasets_by_label(
+            self.project, label, allow_cache=allow_cache
+        )
 
     def create_dataset_from_retrieval(
         self,

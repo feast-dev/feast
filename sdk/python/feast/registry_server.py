@@ -1142,6 +1142,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 project=request.project,
             ),
         )
+        self._validate_saved_dataset_storage(saved_dataset, request.project)
         self.proxied_registry.apply_saved_dataset(
             saved_dataset=saved_dataset,
             project=request.project,
@@ -1163,11 +1164,25 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
 
+    def GetSavedDatasetByUuid(
+        self, request: RegistryServer_pb2.GetSavedDatasetByUuidRequest, context
+    ):
+        return assert_permissions(
+            self.proxied_registry.get_saved_dataset_by_uuid(
+                asset_uuid=request.uuid,
+                project=request.project,
+                allow_cache=request.allow_cache,
+            ),
+            actions=[AuthzedAction.DESCRIBE],
+        ).to_proto()
+
     def ListSavedDatasets(
         self, request: RegistryServer_pb2.ListSavedDatasetsRequest, context
     ):
         namespace_filter = request.namespace if request.namespace else None
         collection_filter = request.collection if request.collection else None
+        asset_type_filter = request.asset_type if request.asset_type else None
+        format_filter = request.storage_format if request.storage_format else None
         paginated_saved_datasets, pagination_metadata = apply_pagination_and_sorting(
             permitted_resources(
                 resources=cast(
@@ -1178,6 +1193,34 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                         tags=dict(request.tags),
                         namespace=namespace_filter,
                         collection=collection_filter,
+                        asset_type=asset_type_filter,
+                        format=format_filter,
+                    ),
+                ),
+                actions=AuthzedAction.DESCRIBE,
+            ),
+            pagination=request.pagination,
+            sorting=request.sorting,
+        )
+
+        return RegistryServer_pb2.ListSavedDatasetsResponse(
+            saved_datasets=[
+                saved_dataset.to_proto() for saved_dataset in paginated_saved_datasets
+            ],
+            pagination=pagination_metadata,
+        )
+
+    def ListSavedDatasetsByLabel(
+        self, request: RegistryServer_pb2.ListSavedDatasetsByLabelRequest, context
+    ):
+        paginated_saved_datasets, pagination_metadata = apply_pagination_and_sorting(
+            permitted_resources(
+                resources=cast(
+                    list[FeastObject],
+                    self.proxied_registry.list_saved_datasets_by_label(
+                        project=request.project,
+                        label=request.label,
+                        allow_cache=request.allow_cache,
                     ),
                 ),
                 actions=AuthzedAction.DESCRIBE,
@@ -1247,17 +1290,235 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 pass
         return features, list(join_keys)
 
-    def _validate_saved_dataset_destination(
-        self, storage_type: str, storage_path: str, project: str
-    ) -> str:
+    _REMOTE_OBJECT_STORE_SCHEMES = frozenset(
+        {"s3", "gs", "gcs", "abfs", "abfss", "wasbs", "hdfs"}
+    )
+
+    def _repo_path(self):
+        if not self.store:
+            return None
+        return getattr(self.store.config, "repo_path", None)
+
+    @staticmethod
+    def _uri_scheme(path: str) -> str:
+        from urllib.parse import urlparse
+
+        return (urlparse(path).scheme or "").lower()
+
+    def _normalize_local_file_uri(self, path: str) -> str:
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(path)
+        scheme = (parsed.scheme or "").lower()
+        if scheme != "file":
+            return path
+        local = unquote(parsed.path or "")
+        if not local:
+            raise ValueError(f"Invalid file URI: {path}")
+        if len(local) >= 3 and local[0] == "/" and local[2] == ":":
+            local = local[1:]
+        return local
+
+    def _resolve_local_filesystem_path(self, path: str, repo_path) -> str:
+        import os
+
+        from feast.infra.offline_stores.file_source import FileSource
+
+        local = self._normalize_local_file_uri(path)
+        return os.path.realpath(
+            FileSource.get_uri_for_file_path(repo_path=repo_path, uri=local)
+        )
+
+    def _assert_path_inside_repo(
+        self, resolved: str, repo_path, *, field_name: str = "path"
+    ) -> None:
+        import os
+
+        if repo_path is None:
+            raise ValueError(
+                f"Local {field_name} requires a configured feature repository path."
+            )
+        repo_real = os.path.realpath(str(repo_path))
+        try:
+            inside = os.path.commonpath([resolved, repo_real]) == repo_real
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError(
+                f"{field_name} must resolve to a location inside the "
+                "feature repository directory."
+            )
+
+    def _project_local_root(self, project: str, repo_path) -> str:
+        import os
+        from pathlib import Path
+
+        if repo_path is None:
+            raise ValueError(
+                "Local saved-dataset paths require a configured feature repository path."
+            )
+        if not project or project in (".", "..") or "/" in project or "\\" in project:
+            raise ValueError(f"Invalid project name for storage prefix: {project!r}")
+        return os.path.realpath(str(Path(repo_path) / project))
+
+    def _assert_under_project_storage_prefix(
+        self,
+        location: str,
+        project: str,
+        *,
+        field_name: str,
+        is_object_store_uri: bool = False,
+    ) -> None:
         import os
         from urllib.parse import urlparse
 
+        if is_object_store_uri:
+            parsed = urlparse(location)
+            key = (parsed.path or "").lstrip("/")
+            prefix = f"{project}/"
+            if not key.startswith(prefix):
+                raise ValueError(
+                    f"{field_name} must be under the project prefix "
+                    f"'{parsed.scheme}://{parsed.netloc}/{prefix}'."
+                )
+            return
+
+        project_root = self._project_local_root(project, self._repo_path())
+        try:
+            inside = os.path.commonpath([location, project_root]) == project_root
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError(
+                f"{field_name} must resolve under the project storage prefix "
+                f"'{project_root}'."
+            )
+
+    def _registered_data_source_locations(self, project: str, repo_path):
+        from urllib.parse import urlparse
+
+        registered_paths: set = set()
+        registered_tables: set = set()
+        path_to_source: dict = {}
+        for ds in self.proxied_registry.list_data_sources(
+            project=project, allow_cache=True
+        ):
+            ds_path = getattr(ds, "path", None) or getattr(
+                getattr(ds, "file_options", None), "uri", None
+            )
+            if ds_path:
+                scheme = self._uri_scheme(str(ds_path))
+                if scheme == "file" or not scheme:
+                    normalized = self._resolve_local_filesystem_path(
+                        str(ds_path), repo_path
+                    )
+                elif scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+                    normalized = str(ds_path)
+                else:
+                    parsed = urlparse(str(ds_path))
+                    if parsed.scheme and parsed.netloc:
+                        normalized = str(ds_path)
+                    else:
+                        normalized = self._resolve_local_filesystem_path(
+                            str(ds_path), repo_path
+                        )
+                registered_paths.add(normalized)
+                path_to_source[normalized] = ds
+            ds_table = getattr(ds, "table", None)
+            if ds_table:
+                registered_tables.add(str(ds_table))
+        return registered_paths, registered_tables, path_to_source
+
+    def _normalize_saved_dataset_storage_location(
+        self, storage, repo_path
+    ) -> Optional[str]:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        if isinstance(storage, SavedDatasetFileStorage):
+            uri = (storage.file_options.uri or "").strip()
+            if not uri:
+                return None
+            scheme = self._uri_scheme(uri)
+            if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+                return uri
+            if scheme and scheme != "file":
+                return uri
+            return self._resolve_local_filesystem_path(uri, repo_path)
+
+        for attr in ("table", "path"):
+            value = getattr(storage, attr, None)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for options_attr in (
+            "bigquery_options",
+            "snowflake_options",
+            "redshift_options",
+            "spark_options",
+            "trino_options",
+            "athena_options",
+        ):
+            options = getattr(storage, options_attr, None)
+            if options is None:
+                continue
+            for attr in ("table", "path", "uri"):
+                value = getattr(options, attr, None)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        file_options = getattr(storage, "file_options", None)
+        if file_options is not None:
+            file_uri = getattr(file_options, "uri", None)
+            if isinstance(file_uri, str) and file_uri.strip():
+                return self._normalize_saved_dataset_storage_location(
+                    SavedDatasetFileStorage(path=file_uri.strip()), repo_path
+                )
+        return None
+
+    def _assert_storage_not_used_by_other_saved_dataset(
+        self,
+        project: str,
+        location: str,
+        *,
+        dataset_name: Optional[str],
+        field_name: str = "storage_path",
+    ) -> None:
+        repo_path = self._repo_path()
+        try:
+            projects = self.proxied_registry.list_projects(allow_cache=True)
+        except Exception:
+            projects = []
+        project_names = [p.name for p in projects] if projects else [project]
+        if project not in project_names:
+            project_names.append(project)
+
+        for project_name in project_names:
+            for other in self.proxied_registry.list_saved_datasets(
+                project=project_name, allow_cache=True
+            ):
+                if (
+                    dataset_name
+                    and other.name == dataset_name
+                    and project_name == project
+                ):
+                    continue
+                other_location = self._normalize_saved_dataset_storage_location(
+                    other.storage, repo_path
+                )
+                if other_location and other_location == location:
+                    raise ValueError(
+                        f"{field_name} is already used by saved dataset "
+                        f"'{other.name}' in project '{project_name}'."
+                    )
+
+    def _validate_saved_dataset_destination(
+        self,
+        storage_type: str,
+        storage_path: str,
+        project: str,
+        *,
+        dataset_name: Optional[str] = None,
+    ) -> str:
         from feast.dataset_utils import build_saved_dataset_storage
-        from feast.infra.offline_stores.file_source import (
-            FileSource,
-            SavedDatasetFileStorage,
-        )
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
         path = (storage_path or "").strip()
         if not path:
@@ -1266,66 +1527,156 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         if not is_auth_necessary(get_security_manager()):
             return path
 
-        repo_path = (
-            getattr(self.store.config, "repo_path", None) if self.store else None
+        repo_path = self._repo_path()
+        registered_paths, registered_tables, _ = self._registered_data_source_locations(
+            project, repo_path
         )
-
-        def _norm_fs(uri: str) -> str:
-            parsed = urlparse(uri)
-            if parsed.scheme and parsed.netloc:
-                return uri
-            return os.path.realpath(
-                FileSource.get_uri_for_file_path(repo_path=repo_path, uri=uri)
-            )
-
-        registered_paths: set = set()
-        registered_tables: set = set()
-        for ds in self.proxied_registry.list_data_sources(
-            project=project, allow_cache=True
-        ):
-            ds_path = getattr(ds, "path", None) or getattr(
-                getattr(ds, "file_options", None), "uri", None
-            )
-            if ds_path:
-                registered_paths.add(_norm_fs(ds_path))
-            ds_table = getattr(ds, "table", None)
-            if ds_table:
-                registered_tables.add(str(ds_table))
 
         storage = build_saved_dataset_storage(storage_type, path)
         if isinstance(storage, SavedDatasetFileStorage):
-            parsed = urlparse(path)
-            if parsed.scheme and parsed.netloc:
-                if path in registered_paths or _norm_fs(path) in registered_paths:
-                    raise ValueError(
-                        "storage_path must not overwrite a registered data source."
-                    )
-                return path
-            resolved = os.path.realpath(
-                FileSource.get_uri_for_file_path(repo_path=repo_path, uri=path)
+            resolved = self._validate_destination_file_path(
+                path,
+                project=project,
+                registered_paths=registered_paths,
+                field_name="storage_path",
             )
-            if repo_path is not None:
-                repo_real = os.path.realpath(str(repo_path))
-                try:
-                    inside = os.path.commonpath([resolved, repo_real]) == repo_real
-                except ValueError:
-                    inside = False
-                if not inside:
-                    raise ValueError(
-                        "storage_path must resolve to a location inside the "
-                        "feature repository directory."
-                    )
-            if resolved in registered_paths:
-                raise ValueError(
-                    "storage_path must not overwrite a registered data source."
-                )
+            self._assert_storage_not_used_by_other_saved_dataset(
+                project,
+                resolved,
+                dataset_name=dataset_name,
+                field_name="storage_path",
+            )
             return resolved
 
         if path in registered_tables:
             raise ValueError(
                 "storage_path must not overwrite a registered data source table."
             )
+        self._assert_storage_not_used_by_other_saved_dataset(
+            project,
+            path,
+            dataset_name=dataset_name,
+            field_name="storage_path",
+        )
         return path
+
+    def _validate_destination_file_path(
+        self,
+        path: str,
+        *,
+        project: str,
+        registered_paths: set,
+        field_name: str,
+    ) -> str:
+        scheme = self._uri_scheme(path)
+        if scheme in {"http", "https"}:
+            raise ValueError(f"{field_name} must not use http(s) URLs.")
+        if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+            from urllib.parse import urlparse
+
+            if not urlparse(path).netloc:
+                raise ValueError(f"Invalid {field_name} object-store URI: {path}")
+            self._assert_under_project_storage_prefix(
+                path,
+                project,
+                field_name=field_name,
+                is_object_store_uri=True,
+            )
+            if path in registered_paths:
+                raise ValueError(
+                    f"{field_name} must not overwrite a registered data source."
+                )
+            return path
+        if scheme and scheme != "file":
+            raise ValueError(f"Unsupported {field_name} URI scheme: {scheme}")
+
+        repo_path = self._repo_path()
+        resolved = self._resolve_local_filesystem_path(path, repo_path)
+        self._assert_path_inside_repo(resolved, repo_path, field_name=field_name)
+        self._assert_under_project_storage_prefix(
+            resolved, project, field_name=field_name
+        )
+
+        if resolved in registered_paths:
+            raise ValueError(
+                f"{field_name} must not overwrite a registered data source."
+            )
+        return resolved
+
+    def _validate_entity_source_path(
+        self, entity_source_path: str, project: str
+    ) -> str:
+        path = (entity_source_path or "").strip()
+        if not path:
+            raise ValueError("entity_source_path must be provided.")
+
+        if not is_auth_necessary(get_security_manager()):
+            return path
+
+        scheme = self._uri_scheme(path)
+        if scheme in {"http", "https"}:
+            raise ValueError("entity_source_path must not use http(s) URLs.")
+
+        repo_path = self._repo_path()
+        registered_paths, _, path_to_source = self._registered_data_source_locations(
+            project, repo_path
+        )
+
+        if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+            if path not in registered_paths:
+                raise ValueError(
+                    "entity_source_path object-store URI must match a registered "
+                    "data source."
+                )
+            assert_permissions(
+                resource=path_to_source[path],
+                actions=[AuthzedAction.READ_OFFLINE],
+            )
+            return path
+        if scheme and scheme != "file":
+            raise ValueError(f"Unsupported entity_source_path URI scheme: {scheme}")
+
+        resolved = self._resolve_local_filesystem_path(path, repo_path)
+        self._assert_path_inside_repo(
+            resolved, repo_path, field_name="entity_source_path"
+        )
+        if resolved in path_to_source:
+            assert_permissions(
+                resource=path_to_source[resolved],
+                actions=[AuthzedAction.READ_OFFLINE],
+            )
+            return resolved
+        self._assert_under_project_storage_prefix(
+            resolved, project, field_name="entity_source_path"
+        )
+        return resolved
+
+    def _validate_saved_dataset_storage(
+        self, saved_dataset: SavedDataset, project: str
+    ) -> None:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        if not is_auth_necessary(get_security_manager()):
+            return
+        storage = saved_dataset.storage
+        if isinstance(storage, SavedDatasetFileStorage):
+            self._validate_saved_dataset_destination(
+                storage_type="file",
+                storage_path=storage.file_options.uri,
+                project=project,
+                dataset_name=saved_dataset.name,
+            )
+            return
+
+        location = self._normalize_saved_dataset_storage_location(
+            storage, self._repo_path()
+        )
+        if location:
+            self._assert_storage_not_used_by_other_saved_dataset(
+                project,
+                location,
+                dataset_name=saved_dataset.name,
+            )
 
     def CreateDatasetFromRetrieval(
         self,
@@ -1403,7 +1754,14 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             storage_type=storage_type,
             storage_path=storage_path,
             project=project,
+            dataset_name=dataset_name,
         )
+        safe_entity_source_path = None
+        if entity_source_type != "inline":
+            safe_entity_source_path = self._validate_entity_source_path(
+                entity_source_path or "",
+                project,
+            )
 
         def _execute_create(job: DatasetJob):
             token = store.set_current_project(project)
@@ -1417,7 +1775,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                         extra_columns=extra_columns,
                     )
                 else:
-                    entity_df = pd.read_parquet(entity_source_path)
+                    entity_df = pd.read_parquet(safe_entity_source_path)
                     for col in ["event_timestamp", "datetime", "timestamp"]:
                         if col in entity_df.columns:
                             entity_df[col] = pd.to_datetime(entity_df[col])
@@ -1483,6 +1841,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 request.name, self.store.project
             )
             assert_permissions(resource=dataset, actions=[AuthzedAction.READ_OFFLINE])
+            self._validate_saved_dataset_storage(dataset, project)
 
             limit = request.limit if request.limit > 0 else 10
             df = self.store.retrieve_dataset_data(request.name, limit=limit)
@@ -1514,13 +1873,41 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             sample_size=len(df),
         )
 
+    def _saved_dataset_for_job_auth(self, name: str, project: str) -> SavedDataset:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        try:
+            return self.proxied_registry.get_saved_dataset(
+                name=name, project=project, allow_cache=True
+            )
+        except FeastObjectNotFoundException:
+            return SavedDataset(
+                name=name,
+                features=[],
+                join_keys=[],
+                storage=SavedDatasetFileStorage(path=""),
+            )
+
+    def _assert_dataset_job_describe(self, name: str, project: str) -> None:
+        sm = get_security_manager()
+        project_token = None
+        if sm is not None and project:
+            project_token = sm.set_current_project(project)
+        try:
+            assert_permissions(
+                resource=self._saved_dataset_for_job_auth(name, project),
+                actions=[AuthzedAction.DESCRIBE],
+            )
+        finally:
+            if sm is not None and project_token is not None:
+                sm.reset_current_project(project_token)
+
     def GetDatasetJobStatus(
         self,
         request: RegistryServer_pb2.GetDatasetJobStatusRequest,
         context,
     ):
         from feast.dataset_job_manager import get_dataset_job_manager
-        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
         job_manager = get_dataset_job_manager()
         job = job_manager.get_job(request.job_id)
@@ -1529,13 +1916,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 f"Dataset job '{request.job_id}' not found"
             )
 
-        dummy_dataset = SavedDataset(
-            name=job.name,
-            features=[],
-            join_keys=[],
-            storage=SavedDatasetFileStorage(path=""),
-        )
-        assert_permissions(resource=dummy_dataset, actions=[AuthzedAction.DESCRIBE])
+        self._assert_dataset_job_describe(job.name, job.project)
 
         return RegistryServer_pb2.GetDatasetJobStatusResponse(
             job_id=job.job_id,
@@ -1554,7 +1935,6 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     ):
         from feast.dataset_job_manager import JobStatus as JS
         from feast.dataset_job_manager import get_dataset_job_manager
-        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
         job_manager = get_dataset_job_manager()
         status_filter = None
@@ -1570,16 +1950,8 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         permitted_jobs = []
         for j in jobs:
-            dummy_dataset = SavedDataset(
-                name=j.name,
-                features=[],
-                join_keys=[],
-                storage=SavedDatasetFileStorage(path=""),
-            )
             try:
-                assert_permissions(
-                    resource=dummy_dataset, actions=[AuthzedAction.DESCRIBE]
-                )
+                self._assert_dataset_job_describe(j.name, j.project)
                 permitted_jobs.append(j)
             except Exception:
                 continue
