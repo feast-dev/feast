@@ -295,7 +295,11 @@ def test_remote_online_store_read_write(auth_config, tls_mode):
                 name="online_provision_perm",
                 types=[FeatureView, Entity],
                 policy=RoleBasedPolicy(roles=["writer"]),
-                actions=[AuthzedAction.CREATE],
+                actions=[
+                    AuthzedAction.CREATE,
+                    AuthzedAction.DESCRIBE,
+                    AuthzedAction.UPDATE,
+                ],
             ),
             Permission(
                 name="online_list_fv_perm",

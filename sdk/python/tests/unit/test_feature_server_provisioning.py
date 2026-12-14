@@ -69,12 +69,12 @@ async def infra_client(tmp_path, monkeypatch):
     await store.close()
 
 
-def grant(registry, resource_type, action):
+def grant(registry, resource_type, actions):
     registry.list_permissions.return_value = [
         Permission(
             name="test",
             types=resource_type,
-            actions=[action],
+            actions=actions,
             policy=RoleBasedPolicy(roles=["test"]),
         )
     ]
@@ -83,7 +83,7 @@ def grant(registry, resource_type, action):
 @pytest.mark.parametrize("body", [{}, {"tables": [{"type": "Entity", "proto": ""}]}])
 async def test_teardown_requires_project_delete(infra_client, body):
     client, store, registry, _ = infra_client
-    grant(registry, Entity, AuthzedAction.DELETE)
+    grant(registry, Entity, [AuthzedAction.DELETE])
     response = await client.post("/teardown-infra", json=body)
     assert response.status_code == 403
     assert (
@@ -96,7 +96,7 @@ async def test_teardown_requires_project_delete(infra_client, body):
 
 async def test_table_list_rejects_entities(infra_client):
     client, store, registry, view = infra_client
-    grant(registry, Entity, AuthzedAction.DELETE)
+    grant(registry, Entity, [AuthzedAction.DELETE])
     response = await client.post(
         "/update-infra",
         json={
@@ -122,7 +122,9 @@ async def test_provisioning_only_calls_online_store(
     grant(
         registry,
         [FeatureView, Entity, Project],
-        AuthzedAction.CREATE if operation == "update" else AuthzedAction.DELETE,
+        [AuthzedAction.DESCRIBE, AuthzedAction.UPDATE]
+        if operation == "update"
+        else [AuthzedAction.DELETE],
     )
     provider = store._get_provider()
     online_call = Mock()
@@ -141,17 +143,17 @@ async def test_provisioning_only_calls_online_store(
 
 
 @pytest.mark.parametrize(
-    "action, field",
+    "actions, field",
     [
-        (AuthzedAction.CREATE, "tables_to_keep"),
-        (AuthzedAction.DELETE, "tables_to_delete"),
+        ([AuthzedAction.DESCRIBE, AuthzedAction.UPDATE], "tables_to_keep"),
+        ([AuthzedAction.DELETE], "tables_to_delete"),
     ],
 )
-async def test_checks_registry_resource_type(infra_client, action, field):
+async def test_checks_registry_resource_type(infra_client, actions, field):
     client, store, registry, view = infra_client
     from feast.labeling.label_view import LabelView
 
-    grant(registry, LabelView, action)
+    grant(registry, LabelView, actions)
     forged = LabelView(
         name=view.name,
         entities=[],
@@ -166,7 +168,7 @@ async def test_checks_registry_resource_type(infra_client, action, field):
 
 async def test_delete_uses_server_owned_metadata(infra_client, monkeypatch):
     client, store, registry, view = infra_client
-    grant(registry, FeatureView, AuthzedAction.DELETE)
+    grant(registry, FeatureView, [AuthzedAction.DELETE])
     forged = view.__copy__()
     forged.entities = ["victim_entity_group"]
     update = Mock()
@@ -178,13 +180,35 @@ async def test_delete_uses_server_owned_metadata(infra_client, monkeypatch):
     assert update.call_args.kwargs["tables_to_delete"][0].entities == view.entities
 
 
+@pytest.mark.parametrize(
+    "actions, expected",
+    [
+        ([AuthzedAction.DESCRIBE, AuthzedAction.UPDATE], 200),
+        ([AuthzedAction.CREATE], 403),
+    ],
+)
+async def test_reapply_existing_requires_describe_and_update(
+    infra_client, actions, expected
+):
+    client, store, registry, view = infra_client
+    grant(registry, [FeatureView, Entity], actions)
+    response = await client.post(
+        "/update-infra",
+        json={
+            "tables_to_keep": [encode_infra_object(view)],
+            "entities_to_keep": [encode_infra_object(store.get_entity("id"))],
+        },
+    )
+    assert response.status_code == expected, response.text
+
+
 @pytest.mark.parametrize("scope, expected", [(FeatureView, 403), (Project, 200)])
 async def test_missing_delete_target_requires_project_permission(
     infra_client, scope, expected
 ):
     client, store, registry, view = infra_client
     store.registry.delete_feature_view(view.name, project=store.project)
-    grant(registry, scope, AuthzedAction.DELETE)
+    grant(registry, scope, [AuthzedAction.DELETE])
     response = await client.post(
         "/update-infra", json={"tables_to_delete": [encode_infra_object(view)]}
     )
@@ -196,7 +220,7 @@ async def test_protected_project_cannot_be_torn_down(infra_client):
     store.registry.apply_project(
         Project(name=store.project, tags={PROTECTED_PROJECT_TAG: "true"})
     )
-    grant(registry, Project, AuthzedAction.DELETE)
+    grant(registry, Project, [AuthzedAction.DELETE])
     response = await client.post("/teardown-infra", json={})
     assert response.status_code == 403
 
@@ -204,7 +228,7 @@ async def test_protected_project_cannot_be_torn_down(infra_client):
 @pytest.mark.parametrize("endpoint", ["update", "teardown"])
 async def test_provisioning_rejects_other_project(infra_client, endpoint, monkeypatch):
     client, store, registry, _ = infra_client
-    grant(registry, [FeatureView, Entity, Project], AuthzedAction.DELETE)
+    grant(registry, [FeatureView, Entity, Project], [AuthzedAction.DELETE])
     online = store._get_provider().online_store
     operation = Mock()
     monkeypatch.setattr(online, endpoint, operation)
@@ -233,7 +257,7 @@ async def test_first_creation_authorizes_before_source_import(
     grant(
         registry,
         FeatureView if allowed else Entity,
-        AuthzedAction.CREATE,
+        [AuthzedAction.CREATE],
     )
     response = await client.post(
         "/update-infra?project=test",

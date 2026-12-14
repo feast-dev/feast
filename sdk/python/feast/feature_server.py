@@ -68,6 +68,7 @@ from feast.infra.feature_servers.base_config import MetricsConfig
 from feast.permissions.action import WRITE, AuthzedAction
 from feast.permissions.security_manager import (
     assert_permissions,
+    assert_permissions_to_update,
     get_security_manager,
     is_auth_necessary,
 )
@@ -1016,13 +1017,13 @@ def get_app(
         if project is not None and project != store.project:
             raise HTTPException(400, "Infrastructure belongs to the server project")
         tables_to_keep = _decode_authorized(
-            request.tables_to_keep, AuthzedAction.CREATE
+            request.tables_to_keep, AuthzedAction.UPDATE
         )
         tables_to_delete = _decode_authorized(
             request.tables_to_delete, AuthzedAction.DELETE
         )
         entities_to_keep = _decode_authorized(
-            request.entities_to_keep, AuthzedAction.CREATE, entities=True
+            request.entities_to_keep, AuthzedAction.UPDATE, entities=True
         )
         entities_to_delete = _decode_authorized(
             request.entities_to_delete, AuthzedAction.DELETE, entities=True
@@ -1078,29 +1079,34 @@ def get_app(
                 obj, feast.Entity if entities else tuple(ALL_FEATURE_VIEW_TYPES)
             ):
                 raise HTTPException(400, "Unexpected infrastructure resource type")
-            resource = obj
-            replacement = None
-            if is_auth_necessary(get_security_manager()):
-                getter = (
-                    store.registry.get_entity
-                    if entities
-                    else store.registry.get_any_feature_view
+            getter = (
+                store.registry.get_entity
+                if entities
+                else store.registry.get_any_feature_view
+            )
+            if action != AuthzedAction.DELETE:
+                # Existing objects need DESCRIBE + UPDATE, new ones CREATE.
+                assert_permissions_to_update(
+                    resource=obj,
+                    getter=getter,
+                    project=store.project,
+                    allow_cache=False,
                 )
-                try:
-                    existing = cast(
-                        FeastObject, getter(obj.name, store.project, allow_cache=False)
-                    )
-                except FeastObjectNotFoundException:
-                    # A remote registry may already have committed the deletion.
-                    if action == AuthzedAction.DELETE:
-                        resource = feast.Project(name=store.project)
-                else:
-                    if action == AuthzedAction.DELETE:
-                        replacement = resource = existing
-                    else:
-                        assert_permissions(resource=existing, actions=[action])
-            assert_permissions(resource=resource, actions=[action])
-            return replacement
+                return None
+            if not is_auth_necessary(get_security_manager()):
+                return None
+            try:
+                existing = cast(
+                    FeastObject, getter(obj.name, store.project, allow_cache=False)
+                )
+            except FeastObjectNotFoundException:
+                # A remote registry may already have committed the deletion.
+                assert_permissions(
+                    resource=feast.Project(name=store.project), actions=[action]
+                )
+                return None
+            assert_permissions(resource=existing, actions=[action])
+            return existing
 
         objects = []
         for payload in payloads:
