@@ -694,6 +694,7 @@ Remote `feast apply` requires a Python feature server that supports `/update-inf
 The client and server must use the same project; provisioning requests for another project are rejected.
 The provisioning endpoints manage the server's online store; compute-engine infrastructure remains with the client's provider.
 Provisioning follows the registry's rules: a feature view or entity the server does not know yet requires `Create`, and an existing one requires `Describe` and `Update`.
+SQL and remote registries store new objects before `/update-infra` runs, so with them a first apply needs `Describe` and `Update` as well as the `Create` the registry checks.
 Full teardown also requires `Delete` permission on the server's project because some online stores remove shared infrastructure even when the request lists are empty.
 When a remote registry has already removed a deletion target, `/update-infra` requires project-level `Delete` permission to clean up its remaining infrastructure.
 Without that permission, the registry deletion can succeed while infrastructure cleanup fails; grant the cleanup actor project-level `Delete` before running the operation.
