@@ -1086,12 +1086,7 @@ def get_app(
     ) -> None:
         if project is not None and project != store.project:
             raise HTTPException(400, "Infrastructure belongs to the server project")
-        try:
-            server_project = store.registry.get_project(
-                store.project, allow_cache=False
-            )
-        except ProjectNotFoundException:
-            server_project = feast.Project(name=store.project)
+        server_project = _server_project()
         # Some backends remove shared infrastructure even when the lists are empty.
         assert_permissions(resource=server_project, actions=[AuthzedAction.DELETE])
         if server_project.tags.get(PROTECTED_PROJECT_TAG) == "true":
@@ -1106,6 +1101,13 @@ def get_app(
             tables=tables,
             entities=entities,
         )
+
+    def _server_project() -> feast.Project:
+        # Use the stored project so tag-scoped permissions match.
+        try:
+            return store.registry.get_project(store.project, allow_cache=False)
+        except ProjectNotFoundException:
+            return feast.Project(name=store.project)
 
     def _decode_authorized(
         payloads: List[Dict[str, str]], action: AuthzedAction, *, entities: bool = False
@@ -1139,9 +1141,7 @@ def get_app(
                 )
             except FeastObjectNotFoundException:
                 # A remote registry may already have committed the deletion.
-                assert_permissions(
-                    resource=feast.Project(name=store.project), actions=[action]
-                )
+                assert_permissions(resource=_server_project(), actions=[action])
                 return None
             assert_permissions(resource=existing, actions=[action])
             return existing
@@ -1150,7 +1150,13 @@ def get_app(
         for payload in payloads:
             try:
                 objects.append(decode_infra_object(payload, authorize=authorize))
-            except (ValueError, KeyError, DecodeError, TypeCheckError) as exc:
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                DecodeError,
+                TypeCheckError,
+            ) as exc:
                 raise HTTPException(400, str(exc)) from exc
         return objects
 

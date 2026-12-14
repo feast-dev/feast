@@ -215,6 +215,25 @@ async def test_missing_delete_target_requires_project_permission(
     assert response.status_code == expected
 
 
+async def test_missing_delete_target_matches_project_tags(infra_client):
+    client, store, registry, view = infra_client
+    store.registry.apply_project(Project(name=store.project, tags={"team": "a"}))
+    store.registry.delete_feature_view(view.name, project=store.project)
+    registry.list_permissions.return_value = [
+        Permission(
+            name="test",
+            types=Project,
+            actions=[AuthzedAction.DELETE],
+            policy=RoleBasedPolicy(roles=["test"]),
+            required_tags={"team": "a"},
+        )
+    ]
+    response = await client.post(
+        "/update-infra", json={"tables_to_delete": [encode_infra_object(view)]}
+    )
+    assert response.status_code == 200, response.text
+
+
 async def test_protected_project_cannot_be_torn_down(infra_client):
     client, store, registry, _ = infra_client
     store.registry.apply_project(
