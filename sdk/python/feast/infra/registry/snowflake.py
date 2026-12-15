@@ -1528,9 +1528,41 @@ class SnowflakeRegistry(BaseRegistry):
                             project_id = '{name}'
                     """
                     execute_snowflake_statement(conn, query)
+            self._evict_project_from_cache(name)
             return
 
         raise ProjectNotFoundException(name)
+
+    def _evict_project_from_cache(self, project: str):
+        cached = self.cached_registry_proto
+        if cached is None:
+            return
+        # Build a new proto rather than editing the cached one in place, so the
+        # memoized proto_registry_utils lookups don't keep serving old results.
+        evicted = RegistryProto()
+        evicted.CopyFrom(cached)
+        for attr in (
+            "entities",
+            "feature_views",
+            "on_demand_feature_views",
+            "stream_feature_views",
+            "label_views",
+            "feature_services",
+            "saved_datasets",
+            "permissions",
+        ):
+            del getattr(evicted, attr)[:]
+            getattr(evicted, attr).extend(
+                obj for obj in getattr(cached, attr) if obj.spec.project != project
+            )
+        for attr in ("data_sources", "validation_references", "project_metadata"):
+            del getattr(evicted, attr)[:]
+            getattr(evicted, attr).extend(
+                obj for obj in getattr(cached, attr) if obj.project != project
+            )
+        del evicted.projects[:]
+        evicted.projects.extend(p for p in cached.projects if p.spec.name != project)
+        self.cached_registry_proto = evicted
 
     def _get_project(
         self,

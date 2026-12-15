@@ -20,10 +20,14 @@ import pytest
 
 from feast import FeatureView, Field
 from feast.entity import Entity
+from feast.errors import ProjectObjectNotFoundException
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.registry.snowflake import SnowflakeRegistry, SnowflakeRegistryConfig
 from feast.infra.utils.snowflake.snowflake_utils import GetSnowflakeConnection
+from feast.project import Project
+from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.types import Float32
+from feast.value_type import ValueType
 
 
 @pytest.fixture
@@ -191,6 +195,45 @@ def test_apply_object_does_not_overwrite_sibling_project(registry):
         f"feast#6208: UPDATE WHERE clause references {project_a!r} — unintended cross-project write.\n"
         f"Query: {update_query}"
     )
+
+
+def test_delete_project_evicts_project_from_cache(registry):
+    cached = RegistryProto()
+    for project in ("test_project", "other_project"):
+        cached.projects.append(Project(name=project).to_proto())
+        entity_proto = Entity(name="driver", value_type=ValueType.STRING).to_proto()
+        entity_proto.spec.project = project
+        cached.entities.append(entity_proto)
+    registry.cached_registry_proto = cached
+    cache_created = registry.cached_registry_proto_created
+    assert "other_project" in [p.name for p in registry.list_projects(allow_cache=True)]
+
+    mock_conn = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=MagicMock())
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    with (
+        patch(
+            "feast.infra.registry.snowflake.GetSnowflakeConnection",
+            return_value=mock_conn,
+        ),
+        patch("feast.infra.registry.snowflake.execute_snowflake_statement"),
+        patch.object(
+            registry, "get_project", return_value=Project(name="other_project")
+        ),
+    ):
+        registry.delete_project("other_project")
+
+    assert [p.name for p in registry.list_projects(allow_cache=True)] == [
+        "test_project"
+    ]
+    assert registry.list_entities("other_project", allow_cache=True) == []
+    assert [
+        e.name for e in registry.list_entities("test_project", allow_cache=True)
+    ] == ["driver"]
+    with pytest.raises(ProjectObjectNotFoundException):
+        registry.get_project("other_project", allow_cache=True)
+    # Evicting must not reset the TTL of the rest of the cache.
+    assert registry.cached_registry_proto_created == cache_created
 
 
 class TestSyncFeastMetadataToProjectsTable:
