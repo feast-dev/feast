@@ -10,7 +10,11 @@ import pytest
 from feast import Entity, FeatureStore, FeatureView, Field, OnlineConfig, ValueType
 from feast.errors import SequenceReadNotSupported
 from feast.infra.offline_stores.file_source import FileSource
+from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
+from feast.infra.passthrough_provider import PassthroughProvider
+from feast.online_response import OnlineResponse
+from feast.protos.feast.serving.ServingService_pb2 import GetOnlineFeaturesResponse
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import RepoConfig
 from feast.types import Float32, Int64
@@ -201,5 +205,69 @@ def test_get_online_features_reads_sequences(tmp_path: Path) -> None:
                 entity_rows=[{"event_id": 1}],
                 sequence_length=2,
             )
+    finally:
+        store.teardown()
+
+
+def test_get_online_features_keeps_previous_extension_signature(
+    tmp_path: Path,
+) -> None:
+    store = _feature_store(tmp_path)
+    entity = Entity(name="event", join_keys=["event_id"], value_type=ValueType.INT64)
+    view = FeatureView(
+        name="event_latest",
+        entities=[entity],
+        schema=[
+            Field(name="event_id", dtype=Int64),
+            Field(name="event_value", dtype=Float32),
+        ],
+        source=FileSource(path="events.parquet", timestamp_field="event_timestamp"),
+    )
+
+    # get_online_features as providers and online stores wrote it before the
+    # sequence arguments existed.
+    def previous_provider(
+        self,
+        config,
+        features,
+        entity_rows,
+        registry,
+        project,
+        full_feature_names=False,
+        include_feature_view_version_metadata=False,
+    ):
+        return OnlineResponse(GetOnlineFeaturesResponse())
+
+    def previous_online_store(
+        self,
+        config,
+        features,
+        entity_rows,
+        registry,
+        project,
+        full_feature_names=False,
+        include_feature_view_version_metadata=False,
+    ):
+        return OnlineStore.get_online_features(
+            self, config, features, entity_rows, registry, project
+        )
+
+    try:
+        store.apply([entity, view])
+        with patch.object(
+            PassthroughProvider, "get_online_features", previous_provider
+        ):
+            store.get_online_features(
+                features=["event_latest:event_value"],
+                entity_rows=[{"event_id": 1}],
+            )
+        with patch.object(
+            SqliteOnlineStore, "get_online_features", previous_online_store
+        ):
+            response = store.get_online_features(
+                features=["event_latest:event_value"],
+                entity_rows=[{"event_id": 1}],
+            )
+        assert response.to_dict() == {"event_id": [1], "event_value": [None]}
     finally:
         store.teardown()

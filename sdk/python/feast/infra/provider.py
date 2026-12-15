@@ -50,6 +50,25 @@ PROVIDERS_CLASS_FOR_TYPE = {
 }
 
 
+def _sequence_read_kwargs(
+    sequence_length: int, sequence_offset: int, sequence_order: str
+) -> Dict[str, Any]:
+    """Return the sequence arguments to forward to get_online_features.
+
+    Returns nothing when all three are at their defaults, so latest-value reads
+    keep the call shape that providers and online stores written before these
+    arguments existed accept. A sequence read forwards all three, so an
+    extension without sequence support fails instead of returning latest values.
+    """
+    if (sequence_length, sequence_offset, sequence_order) == (1, 0, "desc"):
+        return {}
+    return {
+        "sequence_length": sequence_length,
+        "sequence_offset": sequence_offset,
+        "sequence_order": sequence_order,
+    }
+
+
 class Provider(ABC):
     """
     A provider defines an implementation of a feature store object. It orchestrates the various

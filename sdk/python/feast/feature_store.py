@@ -89,7 +89,12 @@ from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
 )
-from feast.infra.provider import Provider, RetrievalJob, get_provider
+from feast.infra.provider import (
+    Provider,
+    RetrievalJob,
+    _sequence_read_kwargs,
+    get_provider,
+)
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
 from feast.infra.registry.sql import SqlRegistry
@@ -4174,9 +4179,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
-            sequence_length=sequence_length,
-            sequence_offset=sequence_offset,
-            sequence_order=sequence_order,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         # Auto-log to MLflow if configured
@@ -4263,9 +4266,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
-            sequence_length=sequence_length,
-            sequence_offset=sequence_offset,
-            sequence_order=sequence_order,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         try:
