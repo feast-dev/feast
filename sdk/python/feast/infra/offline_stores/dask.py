@@ -27,6 +27,7 @@ import pyarrow.dataset
 import pyarrow.parquet as pq
 import pytz
 from pandas.api.types import is_integer_dtype, is_unsigned_integer_dtype
+from pyarrow.fs import FileType
 
 from feast.data_format import DeltaFormat
 from feast.data_source import DataSource
@@ -147,9 +148,6 @@ class DaskRetrievalJob(RetrievalJob):
                 "at it."
             )
 
-        # Check if the specified location already exists.
-        if not allow_overwrite and os.path.exists(storage.file_options.uri):
-            raise SavedDatasetLocationAlreadyExists(location=storage.file_options.uri)
         absolute_path = FileSource.get_uri_for_file_path(
             repo_path=self.repo_path, uri=storage.file_options.uri
         )
@@ -158,6 +156,18 @@ class DaskRetrievalJob(RetrievalJob):
             str(absolute_path),
             storage.file_options.s3_endpoint_override,
         )
+
+        # Check the destination that is about to be written, which may be
+        # relative to the repo or on a remote filesystem.
+        if not allow_overwrite:
+            if filesystem is None:
+                exists = os.path.exists(path)
+            else:
+                exists = filesystem.get_file_info(path).type != FileType.NotFound
+            if exists:
+                raise SavedDatasetLocationAlreadyExists(
+                    location=storage.file_options.uri
+                )
 
         if path.endswith(".parquet"):
             pyarrow.parquet.write_table(

@@ -1,9 +1,10 @@
 from feast.errors import FeastObjectNotFoundException
+from feast.feature_logging import LoggingConfig
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.feature_view_projection import FeatureViewProjection
 from feast.field import Field
-from feast.infra.offline_stores.file_source import FileSource
+from feast.infra.offline_stores.file_source import FileLoggingDestination, FileSource
 from feast.protos.feast.core.Feature_pb2 import FeatureSpecV2
 from feast.protos.feast.core.FeatureViewProjection_pb2 import (
     FeatureViewProjection as FeatureViewProjectionProto,
@@ -176,6 +177,28 @@ def test_feature_service_with_description():
 def test_feature_service_without_description():
     feature_service = FeatureService(name="my-feature-service", features=[])
     assert feature_service.to_proto().spec.description == ""
+
+
+def test_eq_compares_logging_config():
+    def build(logging_config):
+        return FeatureService(
+            name="my-feature-service", features=[], logging_config=logging_config
+        )
+
+    config_a = LoggingConfig(destination=FileLoggingDestination(path="logs/a"))
+    config_b = LoggingConfig(destination=FileLoggingDestination(path="logs/b"))
+
+    assert build(config_a) == build(
+        LoggingConfig(destination=FileLoggingDestination(path="logs/a"))
+    )
+    assert build(config_a) == FeatureService.from_proto(build(config_a).to_proto())
+    assert build(config_a) != build(config_b)
+    assert build(config_a) != build(
+        LoggingConfig(
+            destination=FileLoggingDestination(path="logs/a"), sample_rate=0.5
+        )
+    )
+    assert build(config_a) != build(None)
 
 
 def test_hash():

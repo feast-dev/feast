@@ -66,6 +66,8 @@ from feast.errors import (
     DataFrameSerializationError,
     DataSourceRepeatNamesException,
     FeatureViewNotFoundException,
+    ProjectNotFoundException,
+    ProjectObjectNotFoundException,
     PushSourceNotFoundException,
     RequestDataNotFoundInEntityDfException,
 )
@@ -2010,8 +2012,10 @@ class FeatureStore:
         # it. SQL registries also drop the record in delete_project.
         self.registry.update_infra(remaining_infra, self.project, commit=True)
 
-        for project in self.list_projects():
-            self.registry.delete_project(project.name)
+        try:
+            self.registry.delete_project(self.project)
+        except (ProjectNotFoundException, ProjectObjectNotFoundException):
+            pass
 
         self._teardown_openlineage()
 
@@ -2331,6 +2335,9 @@ class FeatureStore:
             tags=tags,
             feature_service_name=feature_service.name if feature_service else None,
         )
+        # Populate catalog fields (uuid, format, metadata_location, …) from
+        # storage / lakehouse table format when the caller left them empty.
+        dataset.fill_catalog_defaults()
 
         dataset.min_event_timestamp = from_.metadata.min_event_timestamp
         dataset.max_event_timestamp = from_.metadata.max_event_timestamp
@@ -2376,6 +2383,29 @@ class FeatureStore:
             config=self.config, dataset=dataset
         )
         return dataset.with_retrieval_job(retrieval_job)
+
+    def get_saved_dataset_by_uuid(self, asset_uuid: str) -> SavedDataset:
+        """Find a saved dataset by stable ``uuid`` and attach a retrieval job."""
+        if not flags_helper.is_test():
+            warnings.warn(
+                "Retrieving datasets is an experimental feature. "
+                "This API is unstable and it could and most probably will be changed in the future. "
+                "We do not guarantee that future changes will maintain backward compatibility.",
+                RuntimeWarning,
+            )
+        dataset = self.registry.get_saved_dataset_by_uuid(asset_uuid, self.project)
+        retrieval_job = self._get_provider().retrieve_saved_dataset(
+            config=self.config, dataset=dataset
+        )
+        return dataset.with_retrieval_job(retrieval_job)
+
+    def list_saved_datasets_by_label(
+        self, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        """List saved datasets that carry a catalog label."""
+        return self.registry.list_saved_datasets_by_label(
+            self.project, label, allow_cache=allow_cache
+        )
 
     def create_dataset_from_retrieval(
         self,
@@ -3858,7 +3888,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3901,7 +3931,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3974,7 +4004,7 @@ class FeatureStore:
                 return
 
             # Check if feature columns are empty
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -4822,9 +4852,10 @@ class FeatureStore:
         )
 
         online_features_response = GetOnlineFeaturesResponse(results=[])
+        read_rows = list(zip(datevals, list_of_feature_dicts))
         utils._populate_response_from_feature_data(
             requested_features=features_to_request,
-            read_rows=list(zip(datevals, list_of_feature_dicts)),
+            read_rows=[read_rows[positions[0]] for positions in idxs],
             indexes=idxs,
             online_features_response=online_features_response,
             full_feature_names=False,
@@ -5185,6 +5216,8 @@ class FeatureStore:
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         """
         Retrieves the list of saved datasets from the registry.
@@ -5194,6 +5227,8 @@ class FeatureStore:
             tags: Filter by tags.
             namespace: Filter by logical namespace grouping.
             collection: Filter by collection sub-grouping within namespace.
+            asset_type: Filter by catalog asset type (e.g. table, volume).
+            format: Filter by storage/table format (e.g. iceberg, parquet).
 
         Returns:
             A list of saved datasets.
@@ -5204,6 +5239,8 @@ class FeatureStore:
             tags=tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     async def initialize(self) -> None:
@@ -5290,6 +5327,21 @@ def _validate_data_sources(
                             UserWarning,
                             stacklevel=2,
                         )
+
+
+def _feature_columns_in_df(feature_view: Any, df: pd.DataFrame) -> List[str]:
+    """Columns of ``df`` that hold ``feature_view``'s features.
+
+    Ingestion renames ``df`` with ``batch_source.field_mapping``, so a feature
+    may arrive under its source column name instead of the feature name.
+    """
+    field_mapping = getattr(
+        getattr(feature_view, "batch_source", None), "field_mapping", None
+    )
+    if not isinstance(field_mapping, dict):
+        field_mapping = {}
+    column_for_name = {field_mapping.get(c, c): c for c in df.columns}
+    return [column_for_name.get(f.name, f.name) for f in feature_view.features]
 
 
 def _entity_keys_from_dataframe(feature_view: Any, df: pd.DataFrame) -> List[EntityKey]:

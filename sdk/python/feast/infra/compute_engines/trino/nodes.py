@@ -27,7 +27,6 @@ from feast.infra.compute_engines.trino.utils import (
     _has_unquoted_semicolon,
     _trino_sql_literal,
     quote_identifier,
-    stream_trino_arrow_batches,
     unique_ordered,
     write_arrow_batches_to_online_store,
 )
@@ -38,7 +37,10 @@ from feast.infra.compute_engines.utils import (
 from feast.infra.offline_stores.contrib.trino_offline_store.connectors.upload import (
     upload_pandas_dataframe_to_trino,
 )
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import Trino
+from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+    Trino,
+    stream_trino_arrow_batches,
+)
 from feast.infra.offline_stores.offline_utils import get_temp_entity_table_name
 
 logger = logging.getLogger(__name__)

@@ -244,6 +244,59 @@ def test_cross_project_name_does_not_conflict_batch_vs_stream(file_registry):
     file_registry.apply_feature_view(stream_view, "project_b")
 
 
+def _label_view_and_feature_view_sharing_a_name():
+    entity = Entity(name="driver", value_type=ValueType.STRING, join_keys=["driver_id"])
+    file_source, _ = _make_sources()
+    label_view = LabelView(
+        name="driver_activity",
+        entities=[entity],
+        schema=[Field(name="is_fraud", dtype=String)],
+    )
+    feature_view = FeatureView(
+        name="driver_activity",
+        entities=[entity],
+        ttl=timedelta(days=1),
+        schema=[Field(name="conv_rate", dtype=Float32)],
+        source=file_source,
+    )
+    return entity, label_view, feature_view
+
+
+def test_cross_project_name_does_not_conflict_label_vs_batch(file_registry):
+    """A LabelView in project_a and a FeatureView with the same name in project_b
+    must not raise ConflictingFeatureViewNames."""
+    entity, label_view, feature_view = _label_view_and_feature_view_sharing_a_name()
+    file_registry.apply_entity(entity, "project_a")
+    file_registry.apply_entity(entity, "project_b")
+
+    file_registry.apply_feature_view(label_view, "project_a")
+    # Must not raise — same name, different project, different type.
+    file_registry.apply_feature_view(feature_view, "project_b")
+
+
+def test_reapply_feature_view_ignores_label_view_in_other_project(file_registry):
+    """Re-applying a FeatureView must not be rejected because a LabelView with
+    the same name exists in another project."""
+    entity, label_view, feature_view = _label_view_and_feature_view_sharing_a_name()
+    file_registry.apply_entity(entity, "project_a")
+    file_registry.apply_entity(entity, "project_b")
+
+    file_registry.apply_feature_view(feature_view, "project_b")
+    file_registry.apply_feature_view(label_view, "project_a")
+    # Must not raise — the LabelView lives in a different project.
+    file_registry.apply_feature_view(feature_view, "project_b")
+
+
+def test_same_project_name_still_conflicts_label_vs_batch(file_registry):
+    """A LabelView and a FeatureView sharing a name within one project still conflict."""
+    entity, label_view, feature_view = _label_view_and_feature_view_sharing_a_name()
+    file_registry.apply_entity(entity, "test_project")
+
+    file_registry.apply_feature_view(label_view, "test_project")
+    with pytest.raises(ConflictingFeatureViewNames):
+        file_registry.apply_feature_view(feature_view, "test_project")
+
+
 @pytest.mark.parametrize("with_udf", [False, True])
 def test_reapply_unchanged_stream_feature_view_is_metadata_only(
     file_registry, with_udf

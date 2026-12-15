@@ -168,15 +168,43 @@ class _CanaryMonitoringService:
         }
 
 
+class _CanaryConsistencyService:
+    """Inert stand-in for ConsistencyService: a 200 proves the route cleared
+    authorization and reached the service, touching no store."""
+
+    last_kwargs: Dict[str, object] = {}
+
+    def __init__(self, store=None):
+        pass
+
+    def compute_consistency(self, **kw):
+        _CanaryConsistencyService.last_kwargs = kw
+        return {
+            "status": "success",
+            "feature_service": kw.get("feature_service_name"),
+            "project": kw.get("project"),
+            "reached_service": True,
+        }
+
+
 def _build_permissions(project: str) -> List[Permission]:
     """Admin-only policies in the victim project; open policies elsewhere.
 
     The victim-project policies carry no name_patterns, so an unauthorized
     caller is *denied* (raising) rather than silently filtered — matching how
     Feast's enforcer treats pattern-less resource-type permissions.
+
+    The granted role holds the data-read actions (``READ_OFFLINE`` /
+    ``READ_ONLINE``) as well as ``DESCRIBE`` / ``UPDATE`` so the consistency
+    endpoint, which requires the former, is exercisable for the allow case.
     """
     granted_role = "admin" if project == VICTIM_PROJECT else "restricted"
-    actions = [AuthzedAction.DESCRIBE, AuthzedAction.UPDATE]
+    actions = [
+        AuthzedAction.DESCRIBE,
+        AuthzedAction.UPDATE,
+        AuthzedAction.READ_OFFLINE,
+        AuthzedAction.READ_ONLINE,
+    ]
     return [
         Permission(
             name=f"{project}-fv",
@@ -229,10 +257,14 @@ def client(monkeypatch) -> TestClient:
     store.config.data_quality_monitoring_config = {"enabled": True}
     store.registry = registry
 
-    # Replace the real service with the canary (imported lazily inside the route).
+    # Replace the real services with canaries (imported lazily inside routes).
     monkeypatch.setattr(
         "feast.monitoring.monitoring_service.MonitoringService",
         _CanaryMonitoringService,
+    )
+    monkeypatch.setattr(
+        "feast.monitoring.consistency_service.ConsistencyService",
+        _CanaryConsistencyService,
     )
 
     sm = SecurityManager(project=DEFAULT_PROJECT, registry=registry)
@@ -456,6 +488,105 @@ def test_job_status_authorized(client):
 
 
 # --------------------------------------------------------------------------- #
+#  Consistency endpoint (returns actual feature values: READ_OFFLINE +
+#  READ_ONLINE, and must bind to the authorized project)
+# --------------------------------------------------------------------------- #
+
+
+def test_consistency_anonymous_unauthorized(client):
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+    )
+    assert resp.status_code == 401
+
+
+def test_consistency_requires_project(client):
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"feature_service_name": VICTIM_FS},
+        headers=_auth("admin"),
+    )
+    # 'project' is required on the body.
+    assert resp.status_code == 422
+
+
+def test_consistency_authorized_reaches_service(client):
+    # admin holds READ_OFFLINE + READ_ONLINE on the victim service, so authz
+    # passes and the (canary) service runs, bound to the requested project.
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+        headers=_auth("admin"),
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["reached_service"] is True
+    assert body["project"] == VICTIM_PROJECT
+    # The service is bound to the authorized project, never the server default.
+    assert _CanaryConsistencyService.last_kwargs["project"] == VICTIM_PROJECT
+
+
+def test_consistency_denied_for_unauthorized_role(client):
+    # restricted is not granted on the victim project -> 403, service never runs.
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+        headers=_auth("restricted"),
+    )
+    assert resp.status_code == 403
+
+
+def test_consistency_describe_only_is_insufficient(client):
+    # A principal with only DESCRIBE/UPDATE (no READ_OFFLINE/READ_ONLINE) must be
+    # denied: this endpoint returns real feature values, so metadata rights are
+    # not enough. The client fixture is function-scoped, so mutating its mock
+    # registry here does not leak to other tests.
+    from feast.permissions.security_manager import get_security_manager
+
+    def _describe_only(project, **kw):
+        return [
+            Permission(
+                name=f"{project}-fs-meta",
+                types=FeatureService,
+                policy=RoleBasedPolicy(roles=["admin"]),
+                actions=[AuthzedAction.DESCRIBE, AuthzedAction.UPDATE],
+            ),
+        ]
+
+    get_security_manager()._registry.list_permissions.side_effect = _describe_only
+
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+        headers=_auth("admin"),
+    )
+    assert resp.status_code == 403
+
+
+def test_consistency_unknown_service_not_found(client):
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": "does_not_exist"},
+        headers=_auth("admin"),
+    )
+    assert resp.status_code == 404
+
+
+def test_consistency_victim_service_named_only_in_body_denied(client):
+    # Cross-project: the body names the victim project/service with no ?project
+    # query. Permissions must be scoped to the victim project (admin-only), so
+    # the restricted caller is denied rather than evaluated against the default
+    # project's policies.
+    resp = client.post(
+        "/monitoring/consistency",
+        json={"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+        headers=_auth("restricted"),
+    )
+    assert resp.status_code == 403
+
+
+# --------------------------------------------------------------------------- #
 #  Cross-project scoping (the core of the report)
 # --------------------------------------------------------------------------- #
 
@@ -532,6 +663,10 @@ def test_conflicting_body_and_query_project_rejected(client):
             "/monitoring/compute/transient",
             {"project": VICTIM_PROJECT, "feature_view_name": VICTIM_FV},
         ),
+        (
+            "/monitoring/consistency",
+            {"project": VICTIM_PROJECT, "feature_service_name": VICTIM_FS},
+        ),
     ],
     ids=[
         "compute",
@@ -539,6 +674,7 @@ def test_conflicting_body_and_query_project_rejected(client):
         "auto_compute_log",
         "compute_log",
         "compute_transient",
+        "consistency",
     ],
 )
 def test_all_post_routes_reject_project_mismatch(client, path, body):

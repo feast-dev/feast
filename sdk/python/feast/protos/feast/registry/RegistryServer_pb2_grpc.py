@@ -163,9 +163,19 @@ class RegistryServerStub(object):
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetSavedDatasetRequest.SerializeToString,
                 response_deserializer=feast_dot_core_dot_SavedDataset__pb2.SavedDataset.FromString,
                 )
+        self.GetSavedDatasetByUuid = channel.unary_unary(
+                '/feast.registry.RegistryServer/GetSavedDatasetByUuid',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.GetSavedDatasetByUuidRequest.SerializeToString,
+                response_deserializer=feast_dot_core_dot_SavedDataset__pb2.SavedDataset.FromString,
+                )
         self.ListSavedDatasets = channel.unary_unary(
                 '/feast.registry.RegistryServer/ListSavedDatasets',
                 request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsRequest.SerializeToString,
+                response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.FromString,
+                )
+        self.ListSavedDatasetsByLabel = channel.unary_unary(
+                '/feast.registry.RegistryServer/ListSavedDatasetsByLabel',
+                request_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsByLabelRequest.SerializeToString,
                 response_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.FromString,
                 )
         self.DeleteSavedDataset = channel.unary_unary(
@@ -484,7 +494,19 @@ class RegistryServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetSavedDatasetByUuid(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ListSavedDatasets(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListSavedDatasetsByLabel(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -802,9 +824,19 @@ def add_RegistryServerServicer_to_server(servicer, server):
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetSavedDatasetRequest.FromString,
                     response_serializer=feast_dot_core_dot_SavedDataset__pb2.SavedDataset.SerializeToString,
             ),
+            'GetSavedDatasetByUuid': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetSavedDatasetByUuid,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.GetSavedDatasetByUuidRequest.FromString,
+                    response_serializer=feast_dot_core_dot_SavedDataset__pb2.SavedDataset.SerializeToString,
+            ),
             'ListSavedDatasets': grpc.unary_unary_rpc_method_handler(
                     servicer.ListSavedDatasets,
                     request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsRequest.FromString,
+                    response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.SerializeToString,
+            ),
+            'ListSavedDatasetsByLabel': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListSavedDatasetsByLabel,
+                    request_deserializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsByLabelRequest.FromString,
                     response_serializer=feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.SerializeToString,
             ),
             'DeleteSavedDataset': grpc.unary_unary_rpc_method_handler(
@@ -1417,6 +1449,23 @@ class RegistryServer(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def GetSavedDatasetByUuid(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/GetSavedDatasetByUuid',
+            feast_dot_registry_dot_RegistryServer__pb2.GetSavedDatasetByUuidRequest.SerializeToString,
+            feast_dot_core_dot_SavedDataset__pb2.SavedDataset.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def ListSavedDatasets(request,
             target,
             options=(),
@@ -1429,6 +1478,23 @@ class RegistryServer(object):
             metadata=None):
         return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/ListSavedDatasets',
             feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsRequest.SerializeToString,
+            feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def ListSavedDatasetsByLabel(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/feast.registry.RegistryServer/ListSavedDatasetsByLabel',
+            feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsByLabelRequest.SerializeToString,
             feast_dot_registry_dot_RegistryServer__pb2.ListSavedDatasetsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
