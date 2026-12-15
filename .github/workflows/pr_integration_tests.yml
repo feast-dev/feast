@@ -124,7 +124,7 @@ jobs:
       - name: Start feature server (MCP HTTP)
         run: |
           cd examples/mcp_feature_store
-          uv run python -m feast.cli.cli serve --host 127.0.0.1 --port 6566 --workers 1 --no-access-log &
+          uv run --no-sync python -m feast.cli.cli serve --host 127.0.0.1 --port 6566 --workers 1 --no-access-log &
           SERVER_PID=$!
           echo $SERVER_PID > /tmp/feast_server_pid
           for i in $(seq 1 60); do
