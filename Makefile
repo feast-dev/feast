@@ -219,6 +219,9 @@ test-python-integration-parallel: ## Run integration tests with enhanced paralle
 		--timeout=300 --tb=short -v \
 		--integration --color=yes --durations=20
 
+test-python-integration-rest-api: ## Run registry REST API integration tests
+	uv run pytest -c sdk/python/pytest.ini sdk/python/tests/integration/rest_api/test_registry_rest_api.py --integration -s --timeout=600
+
 test-python-integration-local: ## Run Python integration tests (local dev mode)
 	FEAST_IS_LOCAL_TEST=True \
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
