@@ -121,11 +121,14 @@ class FeatureServiceNotFoundException(FeastObjectNotFoundException):
 
 
 class FeatureViewNotFoundException(FeastObjectNotFoundException):
-    def __init__(self, name, project=None):
+    def __init__(self, name, project=None, suggestions: Optional[List[str]] = None):
         if project:
-            super().__init__(f"Feature view {name} does not exist in project {project}")
+            message = f"Feature view {name} does not exist in project {project}"
         else:
-            super().__init__(f"Feature view {name} does not exist")
+            message = f"Feature view {name} does not exist"
+        if suggestions:
+            message += f". Did you mean: {', '.join(suggestions)}?"
+        super().__init__(message)
 
 
 class FeatureViewVersionNotFound(FeastObjectNotFoundException):
@@ -566,6 +569,10 @@ class ZeroColumnQueryResult(FeastError):
 
 
 class FeastPermissionError(FeastError, PermissionError):
+    # Stable, machine-readable code so API clients can branch on the kind of
+    # denial without parsing the message text.
+    error_code: str = "ACCESS_DENIED"
+
     def __init__(self, details: str):
         super().__init__(f"Permission error:\n{details}")
 
@@ -576,3 +583,16 @@ class FeastPermissionError(FeastError, PermissionError):
 
     def http_status_code(self) -> int:
         return HttpStatusCode.HTTP_403_FORBIDDEN
+
+
+class FeastProjectPermissionsNotConfiguredError(FeastPermissionError):
+    """Raised when the registry enforces permissions (some project defines them)
+    but the requested project has none of its own, so no policy can grant access.
+
+    This is distinct from an ordinary denial: the remedy is to configure
+    permissions for the project (or apply an ``AllowAll`` permission to open it),
+    not to grant the current user a role. API clients branch on ``error_code``
+    to surface that difference (e.g. prompt an admin to create permissions).
+    """
+
+    error_code: str = "PROJECT_PERMISSIONS_NOT_CONFIGURED"

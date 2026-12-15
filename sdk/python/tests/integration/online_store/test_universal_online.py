@@ -141,7 +141,7 @@ def test_entity_ttl_online_store(environment, universal_data_sources, fake_inges
 
 # TODO: make this work with all universal (all online store types)
 @pytest.mark.integration
-@pytest.mark.universal_online_stores(only=["redis"])
+@pytest.mark.universal_online_stores(only=["redis", "pgvector"])
 def test_write_to_online_store_event_check(environment):
     if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
         return

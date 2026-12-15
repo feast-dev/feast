@@ -17,6 +17,7 @@ from feast.api.registry.rest.rest_utils import (
     grpc_call,
     parse_tags,
 )
+from feast.errors import FeastObjectNotFoundException, FeastPermissionError
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
 from feast.protos.feast.core.SavedDataset_pb2 import (
     SavedDataset as SavedDatasetProto,
@@ -92,6 +93,13 @@ class RegisterDatasetRequest(BaseModel):
     namespace: str = ""
     collection: str = ""
     description: str = ""
+    # Catalog fields (open-table compatible). Empty strings leave proto defaults.
+    asset_type: str = ""
+    format: str = ""
+    metadata_location: str = ""
+    uuid: str = ""
+    display_name: str = ""
+    labels: List[str] = []
 
 
 class CreateDatasetRequest(BaseModel):
@@ -131,6 +139,15 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
         collection: Optional[str] = Query(
             None, description="Filter by collection (sub-grouping within namespace)"
         ),
+        asset_type: Optional[str] = Query(
+            None,
+            description="Filter by catalog asset type (e.g. table, volume, feature_retrieval)",
+        ),
+        format: Optional[str] = Query(
+            None,
+            description="Filter by storage/table format (e.g. iceberg, parquet, delta)",
+            alias="format",
+        ),
         include_relationships: bool = Query(
             False, description="Include relationships for each saved dataset"
         ),
@@ -140,6 +157,10 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             extra_params["namespace"] = namespace
         if collection is not None:
             extra_params["collection"] = collection
+        if asset_type is not None:
+            extra_params["asset_type"] = asset_type
+        if format is not None:
+            extra_params["storage_format"] = format
 
         result = aggregate_across_projects(
             grpc_handler=grpc_handler,
@@ -253,6 +274,61 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             ]
         }
 
+    @router.get("/saved_datasets/by_uuid/{uuid}")
+    def get_saved_dataset_by_uuid(
+        uuid: str,
+        project: str = Query(...),
+        include_relationships: bool = Query(
+            False, description="Include relationships for this saved dataset"
+        ),
+        allow_cache: bool = Query(True),
+    ):
+        req = RegistryServer_pb2.GetSavedDatasetByUuidRequest(
+            uuid=uuid,
+            project=project,
+            allow_cache=allow_cache,
+        )
+        saved_dataset = grpc_call(grpc_handler.GetSavedDatasetByUuid, req)
+        result = saved_dataset
+        if include_relationships:
+            spec = result.get("spec", result)
+            name = spec.get("name", "")
+            if name:
+                result["relationships"] = get_object_relationships(
+                    grpc_handler, "savedDataset", name, project, allow_cache
+                )
+        return result
+
+    @router.get("/saved_datasets/by_label/{label}")
+    def list_saved_datasets_by_label(
+        label: str,
+        project: str = Query(...),
+        allow_cache: bool = Query(default=True),
+        include_relationships: bool = Query(
+            False, description="Include relationships for each saved dataset"
+        ),
+        pagination_params: dict = Depends(get_pagination_params),
+        sorting_params: dict = Depends(get_sorting_params),
+    ):
+        req = RegistryServer_pb2.ListSavedDatasetsByLabelRequest(
+            project=project,
+            label=label,
+            allow_cache=allow_cache,
+            pagination=create_grpc_pagination_params(pagination_params),
+            sorting=create_grpc_sorting_params(sorting_params),
+        )
+        response = grpc_call(grpc_handler.ListSavedDatasetsByLabel, req)
+        saved_datasets = response.get("savedDatasets", [])
+        result = {
+            "savedDatasets": saved_datasets,
+            "pagination": response.get("pagination", {}),
+        }
+        if include_relationships:
+            result["relationships"] = get_relationships_for_objects(
+                grpc_handler, saved_datasets, "savedDataset", project, allow_cache
+            )
+        return result
+
     @router.get("/saved_datasets/{name}")
     def get_saved_dataset(
         name: str,
@@ -322,6 +398,14 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
         collection: Optional[str] = Query(
             None, description="Filter by collection (sub-grouping within namespace)"
         ),
+        asset_type: Optional[str] = Query(
+            None,
+            description="Filter by catalog asset type (e.g. table, volume, feature_retrieval)",
+        ),
+        format: Optional[str] = Query(
+            None,
+            description="Filter by storage/table format (e.g. iceberg, parquet, delta)",
+        ),
         include_relationships: bool = Query(
             False, description="Include relationships for each saved dataset"
         ),
@@ -334,6 +418,8 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             tags=tags,
             namespace=namespace or "",
             collection=collection or "",
+            asset_type=asset_type or "",
+            storage_format=format or "",
             pagination=create_grpc_pagination_params(pagination_params),
             sorting=create_grpc_sorting_params(sorting_params),
         )
@@ -388,8 +474,12 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
                 )
             except HTTPException:
                 raise
-            except Exception:
+            except FeastPermissionError:
+                raise
+            except FeastObjectNotFoundException:
                 pass
+            except Exception:
+                raise
 
         storage_proto = SavedDatasetStorageProto()
         path = payload.storage_path.strip()
@@ -478,6 +568,18 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             except Exception:
                 pass
 
+        # Prefer explicit metadata_location; otherwise use the storage path.
+        metadata_location = (
+            payload.metadata_location.strip() if payload.metadata_location else path
+        )
+        format_value = payload.format or (payload.storage_file_format or "")
+        asset_type = payload.asset_type
+        if not asset_type and (
+            payload.namespace or payload.collection or payload.labels or payload.uuid
+        ):
+            # Catalog-oriented registration without an explicit type → table.
+            asset_type = "table"
+
         spec = SavedDatasetSpec(
             name=payload.name,
             project=payload.project,
@@ -489,6 +591,12 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             namespace=payload.namespace,
             collection=payload.collection,
             description=payload.description,
+            asset_type=asset_type,
+            format=format_value,
+            metadata_location=metadata_location,
+            uuid=payload.uuid,
+            display_name=payload.display_name,
+            labels=payload.labels or [],
         )
         if payload.feature_service_name:
             spec.feature_service_name = payload.feature_service_name
@@ -504,7 +612,13 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
             commit=True,
         )
         grpc_call(grpc_handler.ApplySavedDataset, apply_req)
-        return {"status": "ok", "name": payload.name, "project": payload.project}
+        return {
+            "status": "ok",
+            "name": payload.name,
+            "project": payload.project,
+            "uuid": payload.uuid or "",
+            "asset_type": asset_type,
+        }
 
     @router.delete("/saved_datasets/{name}")
     def delete_saved_dataset(
@@ -572,6 +686,10 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
         )
         try:
             result = grpc_call(grpc_handler.CreateDatasetFromRetrieval, req)
+        except FeastPermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             raise HTTPException(
                 status_code=500,

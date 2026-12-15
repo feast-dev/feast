@@ -157,7 +157,14 @@ class GrpcFeatureServer(GrpcFeatureServerServicer):
         return result
 
     def _async_refresh(self):
-        self.fs.refresh_registry()
+        try:
+            self.fs.refresh_registry()
+        except Exception:
+            logger.warning(
+                "Failed to refresh feature registry; will retry in %s seconds",
+                self.registry_ttl_sec,
+                exc_info=True,
+            )
         if self._shuting_down:
             return
         self._active_timer = threading.Timer(self.registry_ttl_sec, self._async_refresh)

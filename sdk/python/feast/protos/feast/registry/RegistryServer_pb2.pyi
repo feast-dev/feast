@@ -470,6 +470,74 @@ class DeleteDataSourceRequest(google.protobuf.message.Message):
 
 global___DeleteDataSourceRequest = DeleteDataSourceRequest
 
+class ValidateDataSourceRequest(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    NAME_FIELD_NUMBER: builtins.int
+    PROJECT_FIELD_NUMBER: builtins.int
+    ALLOW_CACHE_FIELD_NUMBER: builtins.int
+    name: builtins.str
+    project: builtins.str
+    allow_cache: builtins.bool
+    def __init__(
+        self,
+        *,
+        name: builtins.str = ...,
+        project: builtins.str = ...,
+        allow_cache: builtins.bool = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["allow_cache", b"allow_cache", "name", b"name", "project", b"project"]) -> None: ...
+
+global___ValidateDataSourceRequest = ValidateDataSourceRequest
+
+class ValidateDataSourceColumn(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    NAME_FIELD_NUMBER: builtins.int
+    TYPE_FIELD_NUMBER: builtins.int
+    name: builtins.str
+    type: builtins.str
+    def __init__(
+        self,
+        *,
+        name: builtins.str = ...,
+        type: builtins.str = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["name", b"name", "type", b"type"]) -> None: ...
+
+global___ValidateDataSourceColumn = ValidateDataSourceColumn
+
+class ValidateDataSourceResponse(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    NAME_FIELD_NUMBER: builtins.int
+    PROJECT_FIELD_NUMBER: builtins.int
+    STATUS_FIELD_NUMBER: builtins.int
+    MESSAGE_FIELD_NUMBER: builtins.int
+    TESTED_AT_FIELD_NUMBER: builtins.int
+    COLUMNS_FIELD_NUMBER: builtins.int
+    name: builtins.str
+    project: builtins.str
+    status: builtins.str
+    """One of: "success", "failed", "not_applicable", "unavailable"."""
+    message: builtins.str
+    tested_at: builtins.str
+    @property
+    def columns(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___ValidateDataSourceColumn]: ...
+    def __init__(
+        self,
+        *,
+        name: builtins.str = ...,
+        project: builtins.str = ...,
+        status: builtins.str = ...,
+        message: builtins.str = ...,
+        tested_at: builtins.str = ...,
+        columns: collections.abc.Iterable[global___ValidateDataSourceColumn] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["columns", b"columns", "message", b"message", "name", b"name", "project", b"project", "status", b"status", "tested_at", b"tested_at"]) -> None: ...
+
+global___ValidateDataSourceResponse = ValidateDataSourceResponse
+
 class ApplyFeatureViewRequest(google.protobuf.message.Message):
     """FeatureViews"""
 
@@ -1195,6 +1263,26 @@ class GetSavedDatasetRequest(google.protobuf.message.Message):
 
 global___GetSavedDatasetRequest = GetSavedDatasetRequest
 
+class GetSavedDatasetByUuidRequest(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    UUID_FIELD_NUMBER: builtins.int
+    PROJECT_FIELD_NUMBER: builtins.int
+    ALLOW_CACHE_FIELD_NUMBER: builtins.int
+    uuid: builtins.str
+    project: builtins.str
+    allow_cache: builtins.bool
+    def __init__(
+        self,
+        *,
+        uuid: builtins.str = ...,
+        project: builtins.str = ...,
+        allow_cache: builtins.bool = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["allow_cache", b"allow_cache", "project", b"project", "uuid", b"uuid"]) -> None: ...
+
+global___GetSavedDatasetByUuidRequest = GetSavedDatasetByUuidRequest
+
 class ListSavedDatasetsRequest(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
@@ -1220,6 +1308,8 @@ class ListSavedDatasetsRequest(google.protobuf.message.Message):
     SORTING_FIELD_NUMBER: builtins.int
     NAMESPACE_FIELD_NUMBER: builtins.int
     COLLECTION_FIELD_NUMBER: builtins.int
+    ASSET_TYPE_FIELD_NUMBER: builtins.int
+    STORAGE_FORMAT_FIELD_NUMBER: builtins.int
     project: builtins.str
     allow_cache: builtins.bool
     @property
@@ -1232,6 +1322,15 @@ class ListSavedDatasetsRequest(google.protobuf.message.Message):
     """Optional logical namespace filter. Empty string means no filter."""
     collection: builtins.str
     """Optional collection filter. Empty string means no filter."""
+    asset_type: builtins.str
+    """Optional catalog asset type filter (e.g. table, volume, feature_retrieval).
+    Empty string means no filter.
+    """
+    storage_format: builtins.str
+    """Optional storage/table format filter (e.g. iceberg, parquet, delta).
+    Empty string means no filter. "format" is reserved in some generators,
+    so the field is named storage_format on the wire as field 9.
+    """
     def __init__(
         self,
         *,
@@ -1242,11 +1341,42 @@ class ListSavedDatasetsRequest(google.protobuf.message.Message):
         sorting: global___SortingParams | None = ...,
         namespace: builtins.str = ...,
         collection: builtins.str = ...,
+        asset_type: builtins.str = ...,
+        storage_format: builtins.str = ...,
     ) -> None: ...
     def HasField(self, field_name: typing_extensions.Literal["pagination", b"pagination", "sorting", b"sorting"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing_extensions.Literal["allow_cache", b"allow_cache", "collection", b"collection", "namespace", b"namespace", "pagination", b"pagination", "project", b"project", "sorting", b"sorting", "tags", b"tags"]) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["allow_cache", b"allow_cache", "asset_type", b"asset_type", "collection", b"collection", "namespace", b"namespace", "pagination", b"pagination", "project", b"project", "sorting", b"sorting", "storage_format", b"storage_format", "tags", b"tags"]) -> None: ...
 
 global___ListSavedDatasetsRequest = ListSavedDatasetsRequest
+
+class ListSavedDatasetsByLabelRequest(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    PROJECT_FIELD_NUMBER: builtins.int
+    LABEL_FIELD_NUMBER: builtins.int
+    ALLOW_CACHE_FIELD_NUMBER: builtins.int
+    PAGINATION_FIELD_NUMBER: builtins.int
+    SORTING_FIELD_NUMBER: builtins.int
+    project: builtins.str
+    label: builtins.str
+    allow_cache: builtins.bool
+    @property
+    def pagination(self) -> global___PaginationParams: ...
+    @property
+    def sorting(self) -> global___SortingParams: ...
+    def __init__(
+        self,
+        *,
+        project: builtins.str = ...,
+        label: builtins.str = ...,
+        allow_cache: builtins.bool = ...,
+        pagination: global___PaginationParams | None = ...,
+        sorting: global___SortingParams | None = ...,
+    ) -> None: ...
+    def HasField(self, field_name: typing_extensions.Literal["pagination", b"pagination", "sorting", b"sorting"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing_extensions.Literal["allow_cache", b"allow_cache", "label", b"label", "pagination", b"pagination", "project", b"project", "sorting", b"sorting"]) -> None: ...
+
+global___ListSavedDatasetsByLabelRequest = ListSavedDatasetsByLabelRequest
 
 class ListSavedDatasetsResponse(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor

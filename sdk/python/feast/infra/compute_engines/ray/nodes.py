@@ -20,6 +20,7 @@ from feast.infra.compute_engines.dag.node import DAGNode
 from feast.infra.compute_engines.dag.value import DAGValue
 from feast.infra.compute_engines.ray.config import RayComputeEngineConfig
 from feast.infra.compute_engines.ray.utils import (
+    _is_empty_batch,
     safe_batch_processor,
     write_to_online_store,
 )
@@ -50,6 +51,7 @@ class RayReadNode(DAGNode):
         config: RayComputeEngineConfig,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -57,6 +59,7 @@ class RayReadNode(DAGNode):
         self.config = config
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the read operation to load data from the offline store."""
@@ -67,6 +70,7 @@ class RayReadNode(DAGNode):
                 context=context,
                 start_time=self.start_time,
                 end_time=self.end_time,
+                allow_pull_latest=self.allow_pull_latest,
             )
 
             if hasattr(retrieval_job, "to_ray_dataset"):
@@ -329,11 +333,13 @@ class RayAggregationNode(DAGNode):
         config: RayComputeEngineConfig,
         enable_tiling: bool = False,
         hop_size: Optional[timedelta] = None,
+        created_timestamp_col: Optional[str] = None,
     ):
         super().__init__(name)
         self.aggregations = aggregations
         self.group_by_keys = group_by_keys
         self.timestamp_col = timestamp_col
+        self.created_timestamp_col = created_timestamp_col
         self.config = config
         self.enable_tiling = enable_tiling
         self.hop_size = hop_size
@@ -443,6 +449,21 @@ class RayAggregationNode(DAGNode):
                     final_pdf, self.group_by_keys, self.timestamp_col
                 )
 
+            # Tiling drops the created timestamp; add back the latest per group.
+            if (
+                self.created_timestamp_col
+                and self.created_timestamp_col in input_pdf.columns
+                and not final_pdf.empty
+            ):
+                latest_created = (
+                    input_pdf.groupby(self.group_by_keys)[self.created_timestamp_col]
+                    .max()
+                    .reset_index()
+                )
+                final_pdf = final_pdf.merge(
+                    latest_created, on=self.group_by_keys, how="left"
+                )
+
             aggregated_dataset = ray_wrapper.from_pandas(final_pdf)
 
         return DAGValue(
@@ -543,6 +564,10 @@ class RayAggregationNode(DAGNode):
 
         # Combine aggregation results
         if agg_results:
+            # Keep the latest timestamps per group; the online write needs them.
+            for ts_col in (self.timestamp_col, self.created_timestamp_col):
+                if ts_col and ts_col in df.columns:
+                    agg_results.append(grouped[ts_col].max())
             result_df = pd.concat(agg_results, axis=1)
 
             # Reset index to make group keys regular columns
@@ -568,6 +593,8 @@ class RayDedupNode(DAGNode):
       the online store, which does an UPSERT and therefore naturally keeps the
       last-written value.  This avoids the ``groupby().map_groups()`` full
       shuffle that would otherwise block until every single block was produced.
+      Sequence-mode views keep ``keep`` rows per entity in each block; the
+      online store trims each entity to its max_length after appending.
 
     * **Historical retrieval** (``is_materialization=False``): global
       ``groupby().map_groups()``.  Correctness is required here because the
@@ -581,11 +608,13 @@ class RayDedupNode(DAGNode):
         column_info,
         config: RayComputeEngineConfig,
         is_materialization: bool = False,
+        keep: int = 1,
     ):
         super().__init__(name)
         self.column_info = column_info
         self.config = config
         self.is_materialization = is_materialization
+        self.keep = keep
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the deduplication operation."""
@@ -610,14 +639,27 @@ class RayDedupNode(DAGNode):
                 # a worker per block without interfering with streaming.
                 _join_keys = list(join_keys)
                 _ts_col = timestamp_col
+                _keep = self.keep
 
                 def _dedup_block(block: pd.DataFrame) -> pd.DataFrame:
                     available = [k for k in _join_keys if k in block.columns]
                     if not available:
                         return block
-                    if _ts_col and _ts_col in block.columns:
+                    has_ts = bool(_ts_col) and _ts_col in block.columns
+                    if has_ts:
                         block = block.sort_values(_ts_col, ascending=False)
-                    return block.drop_duplicates(subset=available)
+                    if _keep == 1:
+                        return block.drop_duplicates(subset=available)
+                    if not has_ts:
+                        return block.groupby(available, sort=False, dropna=False).head(
+                            _keep
+                        )
+                    # Dense-rank by event timestamp so duplicate rows of the
+                    # same event share a rank instead of each consuming a slot.
+                    rank = block.groupby(available, sort=False, dropna=False)[
+                        _ts_col
+                    ].rank(method="dense", ascending=False)
+                    return block[rank.to_numpy() <= _keep]
 
                 dataset = dataset.map_batches(_dedup_block, batch_format="pandas")
             else:
@@ -708,11 +750,14 @@ class RayTransformationNode(DAGNode):
             elif callable(self.transformation):
                 transformation_serialized = dill.dumps(self.transformation)
 
-            @safe_batch_processor
+            # Not wrapped in safe_batch_processor: a failed UDF must fail the job.
             def apply_transformation_with_serialized_udf(
                 batch: pd.DataFrame,
             ) -> pd.DataFrame:
                 """Apply the transformation using pre-serialized UDF."""
+                if _is_empty_batch(batch):
+                    return batch
+
                 if transformation_serialized:
                     transformation_func = dill.loads(transformation_serialized)
                     transformed_batch = transformation_func(batch)
@@ -861,9 +906,12 @@ class RayWriteNode(DAGNode):
             feature_view=self.feature_view, repo_config=context.repo_config
         )
 
-        @safe_batch_processor
+        # Not wrapped in safe_batch_processor: a failed write must fail the job.
         def write_batch_with_serialized_artifacts(batch: pd.DataFrame) -> pd.DataFrame:
             """Write each batch using pre-serialized artifacts."""
+            if _is_empty_batch(batch):
+                return batch
+
             (
                 feature_view,
                 online_store,

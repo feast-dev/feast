@@ -705,6 +705,8 @@ class BaseRegistry(ABC):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         """
         Retrieves a list of all saved datasets in specified project
@@ -715,11 +717,48 @@ class BaseRegistry(ABC):
             tags: Filter by tags
             namespace: Filter by logical namespace grouping
             collection: Filter by collection sub-grouping within namespace
+            asset_type: Filter by catalog asset type (e.g. table, volume)
+            format: Filter by storage/table format (e.g. iceberg, parquet)
 
         Returns:
             Returns the list of SavedDatasets
         """
         raise NotImplementedError
+
+    def get_saved_dataset_by_uuid(
+        self, asset_uuid: str, project: str, allow_cache: bool = False
+    ) -> SavedDataset:
+        """Look up a SavedDataset by stable ``uuid``.
+
+        Default implementation scans ``list_saved_datasets`` (file / Snowflake /
+        unmigrated SQL). SqlRegistry overrides with an indexed lookup when
+        catalog columns are present.
+        """
+        from feast.errors import SavedDatasetNotFound
+
+        if not asset_uuid:
+            raise SavedDatasetNotFound(asset_uuid, project)
+        for dataset in self.list_saved_datasets(project, allow_cache=allow_cache):
+            if dataset.uuid == asset_uuid:
+                return dataset
+        raise SavedDatasetNotFound(asset_uuid, project)
+
+    def list_saved_datasets_by_label(
+        self, project: str, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        """List SavedDatasets that carry a given catalog label.
+
+        Default implementation filters ``list_saved_datasets`` in memory.
+        SqlRegistry overrides with the ``saved_dataset_labels`` side table when
+        available.
+        """
+        if not label:
+            return []
+        return [
+            dataset
+            for dataset in self.list_saved_datasets(project, allow_cache=allow_cache)
+            if label in (dataset.labels or [])
+        ]
 
     # Validation reference operations
     @abstractmethod
@@ -946,7 +985,7 @@ class BaseRegistry(ABC):
         Deletes a project or raises an ProjectNotFoundException exception if not found.
 
         Args:
-            project: Feast project name that needs to be deleted
+            name: Feast project name that needs to be deleted
             commit: Whether the change should be persisted immediately
         """
         raise NotImplementedError

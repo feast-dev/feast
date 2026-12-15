@@ -8,7 +8,6 @@ from typing import (
     Any,
     Callable,
     Iterable,
-    Iterator,
     Optional,
     TypeVar,
 )
@@ -16,14 +15,8 @@ from typing import (
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-from trino.exceptions import TrinoConnectionError, TrinoQueryError
 
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
-    Trino,
-)
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_type_map import (
-    trino_to_pa_value_type,
-)
+from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import Trino
 from feast.types import (
     Array,
     PrimitiveFeastType,
@@ -211,53 +204,6 @@ def get_or_create_trino_client(config: Any) -> Trino:
         extra_credential=getattr(config, "extra_credential", None),
         auth=auth,
     )
-
-
-def stream_trino_arrow_batches(
-    client: Trino,
-    query_text: str,
-    batch_size: int = 10000,
-) -> Iterator[pa.RecordBatch]:
-    """Execute a query and yield PyArrow RecordBatches in streaming chunks.
-
-    Maintains a strictly bounded memory footprint O(batch_size) without
-    accumulating the entire dataset in Python memory.
-    """
-    cursor = client.get_cursor()
-    try:
-        cursor.execute(query_text)
-
-        if not cursor.description:
-            return
-
-        arrow_schema = pa.schema(
-            [
-                pa.field(str(col[0]), trino_to_pa_value_type(str(col[1])))
-                for col in cursor.description
-            ]
-        )
-
-        while rows := cursor.fetchmany(batch_size):
-            arrays = [
-                pa.array(
-                    [row[col_idx] for row in rows],
-                    type=arrow_schema.field(col_idx).type,
-                )
-                for col_idx in range(len(cursor.description))
-            ]
-            yield pa.RecordBatch.from_arrays(arrays, schema=arrow_schema)
-    except TrinoConnectionError:
-        # Never swallow connection errors; bubble up immediately to caller
-        logger.error("Trino connection dropped while streaming batches.")
-        raise
-    except TrinoQueryError as e:
-        logger.debug("Trino query failed during streaming execution: %s", e)
-        raise
-    finally:
-        try:
-            cursor.close()
-        except Exception:
-            pass
 
 
 def write_arrow_batches_to_online_store(
