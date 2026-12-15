@@ -1062,16 +1062,20 @@ class DynamoDBOnlineStore(OnlineStore):
         progress: Optional[Callable[[int], Any]],
         config: RepoConfig,
     ):
-        """Deduplicate write batch request items on ``entity_id`` primary key."""
+        """Deduplicate write batch request items on ``entity_id`` primary key.
+
+        When an entity appears more than once, only its row with the latest event
+        timestamp is written, the same as in ``online_write_batch_async``.
+        """
         with table_instance.batch_writer(overwrite_by_pkeys=["entity_id"]) as batch:
-            for entity_key, features, timestamp, created_ts in data:
+            for entity_key, features, timestamp, _ in _latest_data_to_write(data):
                 batch.put_item(
                     Item=_to_resource_write_item(
                         config, entity_key, features, timestamp
                     )
                 )
-                if progress:
-                    progress(1)
+        if progress:
+            progress(len(data))
 
     def _process_batch_get_response(
         self,
