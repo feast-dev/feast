@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -234,6 +235,106 @@ def test_delete_project_evicts_project_from_cache(registry):
         registry.get_project("other_project", allow_cache=True)
     # Evicting must not reset the TTL of the rest of the cache.
     assert registry.cached_registry_proto_created == cache_created
+
+
+class _ObservedLock:
+    """Lock that sets ``contended`` when an acquire has to wait for the holder."""
+
+    def __init__(self, contended: threading.Event):
+        self._lock = threading.Lock()
+        self.contended = contended
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if self._lock.acquire(blocking=False):
+            return True
+        if not blocking:
+            return False
+        self.contended.set()
+        return self._lock.acquire(timeout=timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def _registry_proto(entities_by_project: dict) -> RegistryProto:
+    registry_proto = RegistryProto()
+    for project, entity_names in entities_by_project.items():
+        registry_proto.projects.append(Project(name=project).to_proto())
+        for entity_name in entity_names:
+            entity_proto = Entity(
+                name=entity_name, value_type=ValueType.STRING
+            ).to_proto()
+            entity_proto.spec.project = project
+            registry_proto.entities.append(entity_proto)
+    return registry_proto
+
+
+def test_delete_project_eviction_keeps_concurrent_refresh(registry):
+    registry.cached_registry_proto = _registry_proto(
+        {"test_project": ["driver"], "other_project": ["driver"]}
+    )
+    # Expired, so the next cached read refreshes.
+    registry.cached_registry_proto_created = datetime.now(timezone.utc) - timedelta(
+        days=1
+    )
+    # What the registry tables hold after the delete, plus a new entity in the
+    # surviving project that only a refresh would pick up.
+    registry.proto = lambda: _registry_proto({"test_project": ["driver", "customer"]})
+
+    refresh_waiting_or_done = threading.Event()
+    registry._refresh_lock = _ObservedLock(refresh_waiting_or_done)
+
+    def cached_read():
+        try:
+            registry.list_entities("test_project", allow_cache=True)
+        finally:
+            refresh_waiting_or_done.set()
+
+    reader = threading.Thread(target=cached_read)
+    filter_proto = SnowflakeRegistry._registry_proto_without_project
+
+    def filter_with_concurrent_refresh(cached, project):
+        # A cached read refreshes after the eviction has read the cached proto
+        # but before it swaps in the filtered copy.
+        reader.start()
+        assert refresh_waiting_or_done.wait(timeout=10)
+        return filter_proto(cached, project)
+
+    mock_conn = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=MagicMock())
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    with (
+        patch(
+            "feast.infra.registry.snowflake.GetSnowflakeConnection",
+            return_value=mock_conn,
+        ),
+        patch("feast.infra.registry.snowflake.execute_snowflake_statement"),
+        patch.object(
+            registry, "get_project", return_value=Project(name="other_project")
+        ),
+        patch.object(
+            registry,
+            "_registry_proto_without_project",
+            side_effect=filter_with_concurrent_refresh,
+        ),
+    ):
+        registry.delete_project("other_project")
+    reader.join(timeout=10)
+    assert not reader.is_alive()
+
+    assert [p.name for p in registry.list_projects(allow_cache=True)] == [
+        "test_project"
+    ]
+    assert sorted(
+        e.name for e in registry.list_entities("test_project", allow_cache=True)
+    ) == ["customer", "driver"]
 
 
 class TestSyncFeastMetadataToProjectsTable:
