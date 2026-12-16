@@ -125,7 +125,8 @@ Usage: feast monitor run [OPTIONS]
 
 Options:
   -p, --project TEXT         Feast project name (defaults to feature_store.yaml)
-  -v, --feature-view TEXT    Feature view name (omit for all)
+  -v, --feature-view TEXT    Feature view name for batch metrics (omit for all)
+  -s, --feature-service TEXT Feature service name for log metrics
   -f, --feature-name TEXT    Feature name(s), repeatable (omit for all)
   --start-date TEXT          Start date YYYY-MM-DD (omit for auto-detect)
   --end-date TEXT            End date YYYY-MM-DD (omit for auto-detect)
@@ -141,20 +142,18 @@ If your feature services have logging configured, you can compute metrics from t
 
 ### Setting up feature service logging
 
-In your feature definitions:
+This example configures `driver_service` to log to a local directory. It assumes you have already defined the `driver_stats_fv` feature view.
 
 ```python
 from feast import FeatureService
 from feast.feature_logging import LoggingConfig
-from feast.infra.offline_stores.contrib.postgres_offline_store.postgres_source import (
-    PostgreSQLLoggingDestination,
-)
+from feast.infra.offline_stores.file_source import FileLoggingDestination
 
 driver_service = FeatureService(
     name="driver_service",
     features=[driver_stats_fv],
     logging_config=LoggingConfig(
-        destination=PostgreSQLLoggingDestination(table_name="feast_driver_logs"),
+        destination=FileLoggingDestination(path="data/driver_logs"),
         sample_rate=1.0,
     ),
 )
@@ -171,7 +170,7 @@ feast monitor run --source-type log
 **Specific feature service:**
 
 ```bash
-feast monitor run --source-type log --feature-view driver_service
+feast monitor run --source-type log --feature-service driver_service
 ```
 
 **Both batch and log in one run:**
