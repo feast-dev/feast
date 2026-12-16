@@ -16,9 +16,10 @@ import logging
 import shutil
 import sys
 import tempfile
+import threading
 import types
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import dill
 import pytest
@@ -466,6 +467,58 @@ def test_delete_project_with_lagging_read_path(tmp_path):
     assert registry.list_entities("other_project", allow_cache=True) == []
     # The stale replica snapshot must not be marked fresh for another TTL.
     assert registry.cached_registry_proto_created == cache_created
+
+
+def test_delete_project_eviction_keeps_concurrent_refresh(tmp_path):
+    config = SqlRegistryConfig(
+        registry_type="sql",
+        path=f"sqlite:///{tmp_path / 'registry.db'}",
+        purge_feast_metadata=False,
+    )
+    registry = SqlRegistry(config, "test_project", None)
+    registry.apply_project(Project(name="test_project"))
+    registry.apply_project(Project(name="other_project"))
+    registry.apply_entity(Entity(name="driver"), "test_project")
+    registry.apply_entity(Entity(name="driver"), "other_project")
+    registry.refresh()
+
+    # Another client adds an entity that only a refresh would pick up.
+    writer = SqlRegistry(config, "test_project", None)
+    writer.apply_entity(Entity(name="customer"), "test_project")
+    writer.write_engine.dispose()
+    # Expired, so the next cached read refreshes.
+    registry.cached_registry_proto_created = datetime.now(timezone.utc) - timedelta(
+        days=1
+    )
+
+    filter_proto = SqlRegistry._registry_proto_without_project
+
+    def filter_with_concurrent_refresh(cached, project):
+        # A cached read refreshes after the eviction has read the cached proto
+        # but before it swaps in the filtered copy.
+        reader = threading.Thread(
+            target=registry.list_entities,
+            args=("test_project",),
+            kwargs={"allow_cache": True},
+        )
+        reader.start()
+        reader.join(timeout=10)
+        assert not reader.is_alive()
+        return filter_proto(cached, project)
+
+    with patch.object(
+        registry,
+        "_registry_proto_without_project",
+        side_effect=filter_with_concurrent_refresh,
+    ):
+        registry.delete_project("other_project")
+
+    assert "other_project" not in [
+        p.name for p in registry.list_projects(allow_cache=True)
+    ]
+    assert sorted(
+        e.name for e in registry.list_entities("test_project", allow_cache=True)
+    ) == ["customer", "driver"]
 
 
 def test_delete_project_removes_feature_view_version_history(sqlite_registry):

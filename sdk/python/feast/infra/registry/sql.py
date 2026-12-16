@@ -2868,7 +2868,18 @@ class SqlRegistry(CachingRegistry):
         raise ProjectNotFoundException(name)
 
     def _evict_project_from_cache(self, project: str):
-        cached = self.cached_registry_proto
+        # Hold the refresh lock so a cached read can't publish a newer proto
+        # and timestamp between reading the cache and swapping in the filtered
+        # copy; the eviction then always filters the latest published proto.
+        with self._refresh_lock:
+            self.cached_registry_proto = self._registry_proto_without_project(
+                self.cached_registry_proto, project
+            )
+
+    @staticmethod
+    def _registry_proto_without_project(
+        cached: RegistryProto, project: str
+    ) -> RegistryProto:
         # Build a new proto rather than editing the cached one in place, so the
         # memoized proto_registry_utils lookups don't keep serving old results.
         evicted = RegistryProto()
@@ -2894,7 +2905,7 @@ class SqlRegistry(CachingRegistry):
             )
         del evicted.projects[:]
         evicted.projects.extend(p for p in cached.projects if p.spec.name != project)
-        self.cached_registry_proto = evicted
+        return evicted
 
     def set_project_metadata(self, project: str, key: str, value: str, conn=None):
         """Set a custom project metadata key-value pair in the feast_metadata table."""
