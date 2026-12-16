@@ -12,6 +12,15 @@ from fastmcp import FastMCP
 from feast.mcp.auth import get_auth_token
 from feast.mcp.client import FeastClient, path_segment
 
+#: snake_case names for the lineage object types, mapped to the camelCase
+#: names ``/api/v1/lineage/objects/{object_type}/...`` expects.
+_LINEAGE_OBJECT_TYPES = {
+    "data_source": "dataSource",
+    "feature_view": "featureView",
+    "feature_service": "featureService",
+    "saved_dataset": "savedDataset",
+}
+
 
 def create_registry_mcp(client: FeastClient) -> FastMCP:
     registry_mcp = FastMCP("feast-registry")
@@ -279,10 +288,13 @@ def create_registry_mcp(client: FeastClient) -> FastMCP:
 
         Args:
             project: Feast project name.
-            object_type: Filter by object type (e.g. 'feature_view', 'entity').
+            object_type: Filter by object type: 'entity', 'feature_view',
+                'feature_service', 'data_source', 'feature' or 'saved_dataset'.
             object_name: Filter by object name.
         """
         if object_type and object_name:
+            # The REST endpoint only accepts the camelCase type names.
+            object_type = _LINEAGE_OBJECT_TYPES.get(object_type, object_type)
             return await client.request(
                 "GET",
                 f"/api/v1/lineage/objects/{path_segment(object_type)}/{path_segment(object_name)}",
