@@ -255,7 +255,9 @@ def create_registry_mcp(client: FeastClient) -> FastMCP:
         """
         params: Dict[str, str] = {"query": query}
         if project is not None:
-            params["project"] = project
+            # /search takes a repeatable ``projects`` param and ignores
+            # ``project``, which would search every project.
+            params["projects"] = project
         return await client.request(
             "GET",
             "/api/v1/search",

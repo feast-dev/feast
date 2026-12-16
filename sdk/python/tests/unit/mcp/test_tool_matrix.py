@@ -544,7 +544,7 @@ REGISTRY_CASES = [
         args={"query": "driver", "project": "demo"},
         method="GET",
         path="/api/v1/search",
-        params={"query": "driver", "project": "demo"},
+        params={"query": "driver", "projects": "demo"},
     ),
     ToolCase(
         id="get_lineage:complete",
