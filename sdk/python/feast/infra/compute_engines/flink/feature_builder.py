@@ -104,6 +104,8 @@ class FlinkFeatureBuilder(FeatureBuilder):
             view.aggregations,
             self.table_env,
             self.split_num,
+            timestamp_col=column_info.timestamp_column,
+            hop_size=getattr(view, "tiling_hop_size", None),
             inputs=[input_node],
         )
         self.nodes.append(node)

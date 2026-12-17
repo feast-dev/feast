@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import pandas as pd
 import pyarrow as pa
@@ -75,6 +75,36 @@ def _subtract_flink_intervals(timestamp_expr: str, value: timedelta) -> str:
     for interval in _flink_interval_literals(value):
         result = f"{result} - {interval}"
     return result
+
+
+_FLINK_SQL_AGG_FUNCTIONS: Dict[str, str] = {
+    "mean": "AVG",
+    "avg": "AVG",
+    "sum": "SUM",
+    "min": "MIN",
+    "max": "MAX",
+    "count": "COUNT",
+    "nunique": "COUNT_DISTINCT",
+    "count_distinct": "COUNT_DISTINCT",
+    "std": "STDDEV_SAMP",
+    "var": "VAR_SAMP",
+}
+
+
+def _flink_aggregate_expr(function: str, column: str, alias: str) -> str:
+    """Build a Flink SQL aggregate expression ``FUNC(col) AS alias``."""
+    sql_function = _FLINK_SQL_AGG_FUNCTIONS.get(function, function.upper())
+    quoted_column = _quote_identifier(column)
+    quoted_alias = _quote_identifier(alias)
+    if sql_function == "COUNT_DISTINCT":
+        return f"COUNT(DISTINCT {quoted_column}) AS {quoted_alias}"
+    return f"{sql_function}({quoted_column}) AS {quoted_alias}"
+
+
+def _flink_interval_seconds(value: timedelta) -> str:
+    """Render a Flink ``INTERVAL 'n' SECOND`` literal for a positive duration."""
+    total_seconds = int(value.total_seconds())
+    return f"INTERVAL '{total_seconds}' SECOND"
 
 
 def _get_columns_from_schema(table: Any) -> Optional[List[str]]:
@@ -528,6 +558,8 @@ class FlinkAggregationNode(DAGNode):
         aggregations: List[Aggregation],
         table_env: Any,
         split_num: int,
+        timestamp_col: Optional[str] = None,
+        hop_size: Optional[timedelta] = None,
         inputs: Optional[List[DAGNode]] = None,
     ) -> None:
         super().__init__(name, inputs=inputs)
@@ -535,8 +567,18 @@ class FlinkAggregationNode(DAGNode):
         self.aggregations = aggregations
         self.table_env = table_env
         self.split_num = split_num
+        self.timestamp_col = timestamp_col
+        self.hop_size = hop_size
 
     def execute(self, context: ExecutionContext) -> DAGValue:
+        input_value = self.get_single_input_value(context)
+        input_value.assert_format(DAGFormat.FLINK)
+        _require_sql(self.table_env, self.name)
+
+        has_time_windows = any(agg.time_window is not None for agg in self.aggregations)
+        if has_time_windows:
+            return self._execute_windowed_aggregation(input_value)
+
         agg_ops = aggregation_specs_to_agg_ops(
             self.aggregations,
             time_window_unsupported_error_message=(
@@ -544,10 +586,6 @@ class FlinkAggregationNode(DAGNode):
                 "engine. Use non-windowed aggregations or pre-window upstream in Flink."
             ),
         )
-        input_value = self.get_single_input_value(context)
-        input_value.assert_format(DAGFormat.FLINK)
-
-        _require_sql(self.table_env, self.name)
         return self._execute_sql_aggregation(input_value, agg_ops)
 
     def _execute_sql_aggregation(
@@ -556,28 +594,7 @@ class FlinkAggregationNode(DAGNode):
         view_name = _register_table(self.table_env, input_value.data, "aggregate")
         select_exprs = [_quote_identifier(key) for key in self.group_keys]
         for alias, (function, column) in agg_ops.items():
-            sql_function = {
-                "mean": "AVG",
-                "avg": "AVG",
-                "sum": "SUM",
-                "min": "MIN",
-                "max": "MAX",
-                "count": "COUNT",
-                "nunique": "COUNT_DISTINCT",
-                "std": "STDDEV_SAMP",
-                "var": "VAR_SAMP",
-            }.get(function, function.upper())
-            if sql_function == "COUNT_DISTINCT":
-                expr = (
-                    f"COUNT(DISTINCT {_quote_identifier(column)}) "
-                    f"AS {_quote_identifier(alias)}"
-                )
-            else:
-                expr = (
-                    f"{sql_function}({_quote_identifier(column)}) "
-                    f"AS {_quote_identifier(alias)}"
-                )
-            select_exprs.append(expr)
+            select_exprs.append(_flink_aggregate_expr(function, column, alias))
 
         query = (
             f"SELECT {', '.join(select_exprs)} "
@@ -588,6 +605,149 @@ class FlinkAggregationNode(DAGNode):
             self.table_env,
             query,
             [*self.group_keys, *agg_ops.keys()],
+            metadata={"aggregated": True},
+        )
+
+    def _execute_windowed_aggregation(self, input_value: DAGValue) -> DAGValue:
+        """Compute time-windowed aggregations with native Flink windowing TVFs.
+
+        Each distinct ``time_window`` is evaluated with a ``HOP`` (sliding)
+        window whose size is the window and whose slide is ``hop_size``
+        (defaulting to 5 minutes), matching the sawtooth tiling produced by the
+        Spark and Ray engines: a trailing-window value is emitted at every hop
+        boundary, with ``window_end`` carried through as the event timestamp so
+        the downstream dedup keeps the latest window per entity.
+
+        Note: Flink windowing TVFs require the ``DESCRIPTOR`` column to be a
+        time attribute; the upstream view must expose ``timestamp_col`` as a
+        rowtime/watermarked attribute for this SQL to run on a real cluster.
+        """
+        if not self.timestamp_col:
+            raise ValueError(
+                f"Flink node '{self.name}' requires a timestamp column for "
+                "time-windowed aggregation, but none was provided."
+            )
+
+        timestamp_col = self.timestamp_col
+        hop_size = self.hop_size or timedelta(minutes=5)
+
+        # Preserve definition order while grouping aggregations by window.
+        window_to_aggs: Dict[timedelta, List[Aggregation]] = {}
+        for agg in self.aggregations:
+            window = agg.time_window
+            if window is None:
+                raise ValueError(
+                    f"Flink node '{self.name}' mixes windowed and non-windowed "
+                    f"aggregations; aggregation on column '{agg.column}' has no "
+                    "time_window. Set time_window for all aggregations."
+                )
+            window_to_aggs.setdefault(window, []).append(agg)
+
+        view_name = _register_table(self.table_env, input_value.data, "aggregate")
+
+        window_queries: List[Tuple[List[str], str]] = [
+            self._hop_window_query(view_name, timestamp_col, window, hop_size, aggs)
+            for window, aggs in window_to_aggs.items()
+        ]
+
+        if len(window_queries) == 1:
+            feature_columns, query = window_queries[0]
+            return _sql_value(
+                self.table_env,
+                query,
+                [*self.group_keys, timestamp_col, *feature_columns],
+                metadata={"aggregated": True},
+            )
+
+        return self._join_window_results(timestamp_col, window_queries)
+
+    def _hop_window_query(
+        self,
+        view_name: str,
+        timestamp_col: str,
+        window: timedelta,
+        hop_size: timedelta,
+        aggregations: List[Aggregation],
+    ) -> Tuple[List[str], str]:
+        """Build one HOP windowing query, returning (feature_columns, sql)."""
+        feature_columns = [agg.resolved_name(window) for agg in aggregations]
+        select_exprs = [_quote_identifier(key) for key in self.group_keys]
+        select_exprs.append(f"window_end AS {_quote_identifier(timestamp_col)}")
+        for agg in aggregations:
+            select_exprs.append(
+                _flink_aggregate_expr(
+                    agg.function, agg.column, agg.resolved_name(window)
+                )
+            )
+
+        group_by = ", ".join(
+            [
+                *(_quote_identifier(key) for key in self.group_keys),
+                "window_start",
+                "window_end",
+            ]
+        )
+        query = (
+            f"SELECT {', '.join(select_exprs)} "
+            f"FROM TABLE(HOP("
+            f"TABLE {_quote_identifier(view_name)}, "
+            f"DESCRIPTOR({_quote_identifier(timestamp_col)}), "
+            f"{_flink_interval_seconds(hop_size)}, "
+            f"{_flink_interval_seconds(window)})) "
+            f"GROUP BY {group_by}"
+        )
+        return feature_columns, query
+
+    def _join_window_results(
+        self, timestamp_col: str, window_queries: List[Tuple[List[str], str]]
+    ) -> DAGValue:
+        """Full-outer-join per-window HOP results on entity keys + timestamp.
+
+        Different window sizes share the same hop grid, so their ``window_end``
+        boundaries align; joining on (entity keys, timestamp) reproduces the
+        outer-merge the Spark and Ray engines perform across windows.
+        """
+        join_keys = [*self.group_keys, timestamp_col]
+        aliases: List[str] = []
+        all_feature_columns: List[str] = []
+        for feature_columns, query in window_queries:
+            table = self.table_env.sql_query(query)
+            alias = _register_table(self.table_env, table, "aggregate_window")
+            aliases.append(alias)
+            all_feature_columns.extend(feature_columns)
+
+        def qualified(alias: str, column: str) -> str:
+            return f"{_quote_identifier(alias)}.{_quote_identifier(column)}"
+
+        select_exprs: List[str] = []
+        for key in join_keys:
+            coalesced = ", ".join(qualified(alias, key) for alias in aliases)
+            select_exprs.append(f"COALESCE({coalesced}) AS {_quote_identifier(key)}")
+        for (feature_columns, _), alias in zip(window_queries, aliases):
+            for column in feature_columns:
+                select_exprs.append(qualified(alias, column))
+
+        from_clause = f"{_quote_identifier(aliases[0])}"
+        for index in range(1, len(aliases)):
+            current = aliases[index]
+            prior = aliases[:index]
+            on_conditions = []
+            for key in join_keys:
+                left = ", ".join(qualified(alias, key) for alias in prior)
+                left_expr = (
+                    f"COALESCE({left})" if len(prior) > 1 else qualified(prior[0], key)
+                )
+                on_conditions.append(f"{left_expr} = {qualified(current, key)}")
+            from_clause += (
+                f" FULL OUTER JOIN {_quote_identifier(current)} "
+                f"ON {' AND '.join(on_conditions)}"
+            )
+
+        query = f"SELECT {', '.join(select_exprs)} FROM {from_clause}"
+        return _sql_value(
+            self.table_env,
+            query,
+            [*join_keys, *all_feature_columns],
             metadata={"aggregated": True},
         )
 
