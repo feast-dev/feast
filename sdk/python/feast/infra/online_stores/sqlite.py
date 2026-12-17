@@ -16,6 +16,7 @@ import logging
 import os
 import sqlite3
 import sys
+import threading
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -228,6 +229,12 @@ class SqliteOnlineStore(OnlineStore):
 
     _conn: Optional[sqlite3.Connection] = None
     _table_has_value_num: Optional[Dict[str, bool]] = None
+    # Searches build their index in the connection's temp schema
+    # (temp.vec_table / temp.search_table) and then query it. The connection is
+    # shared across threads (the feature server runs searches in a thread pool),
+    # so a search holds this lock from building its index until it has fetched
+    # its rows; otherwise a concurrent search could replace the index in between.
+    _search_lock = threading.Lock()
 
     @staticmethod
     def _get_db_path(config: RepoConfig) -> str:
@@ -568,35 +575,36 @@ class SqliteOnlineStore(OnlineStore):
         )
         vector_field = _get_vector_field(table)
 
-        _build_vec_table(conn, table_name, vector_field, vector_field_length)
+        with self._search_lock:
+            _build_vec_table(conn, table_name, vector_field, vector_field_length)
 
-        # Have to join this with the main table to get the feature name and entity_key
-        # Also the `top_k` doesn't appear to be working for some reason
-        cur.execute(
-            f"""
-            select
-                fv.entity_key,
-                f.vector_value,
-                fv.value,
-                f.distance,
-                fv.event_ts
-            from (
+            # Have to join this with the main table to get the feature name and entity_key
+            # Also the `top_k` doesn't appear to be working for some reason
+            cur.execute(
+                f"""
                 select
-                    rowid,
-                    vector_value,
-                    distance
-                from vec_table
-                where vector_value match ?
-                order by distance
-                limit ?
-            ) f
-            left join {_quote_id(table_name)} fv
-            on f.rowid = fv.rowid
-        """,
-            (query_embedding_bin, top_k),
-        )
+                    fv.entity_key,
+                    f.vector_value,
+                    fv.value,
+                    f.distance,
+                    fv.event_ts
+                from (
+                    select
+                        rowid,
+                        vector_value,
+                        distance
+                    from vec_table
+                    where vector_value match ?
+                    order by distance
+                    limit ?
+                ) f
+                left join {_quote_id(table_name)} fv
+                on f.rowid = fv.rowid
+            """,
+                (query_embedding_bin, top_k),
+            )
 
-        rows = cur.fetchall()
+            rows = cur.fetchall()
 
         result: List[
             Tuple[
@@ -695,106 +703,111 @@ class SqliteOnlineStore(OnlineStore):
             table_name, alias="fv2"
         ).translate(filters)
 
-        if online_store.vector_enabled:
-            query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
-            _build_vec_table(conn, table_name, vector_field, vector_field_length)
-        elif online_store.text_search_enabled:
-            string_field_list = [
-                f.name for f in table.features if f.dtype == PrimitiveFeastType.STRING
-            ]
-            string_fields = ", ".join(string_field_list)
-            BM25_DEFAULT_WEIGHTS = ", ".join(
-                [
-                    str(1.0)
+        with self._search_lock:
+            if online_store.vector_enabled:
+                query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
+                _build_vec_table(conn, table_name, vector_field, vector_field_length)
+            elif online_store.text_search_enabled:
+                string_field_list = [
+                    f.name
                     for f in table.features
                     if f.dtype == PrimitiveFeastType.STRING
                 ]
-            )
-            _build_search_table(conn, table_name, string_field_list)
-            filter_clause, filter_params = SqliteFilterTranslator(
-                table_name, alias="fv"
-            ).translate(filters)
+                string_fields = ", ".join(string_field_list)
+                BM25_DEFAULT_WEIGHTS = ", ".join(
+                    [
+                        str(1.0)
+                        for f in table.features
+                        if f.dtype == PrimitiveFeastType.STRING
+                    ]
+                )
+                _build_search_table(conn, table_name, string_field_list)
+                filter_clause, filter_params = SqliteFilterTranslator(
+                    table_name, alias="fv"
+                ).translate(filters)
 
-        else:
-            raise ValueError(
-                "Neither vector search nor text search are enabled in the online store config"
-            )
+            else:
+                raise ValueError(
+                    "Neither vector search nor text search are enabled in the online store config"
+                )
 
-        if online_store.vector_enabled:
-            where_parts = ["fv2.feature_name != ?"]
-            vector_params = [vector_field]
-            if filter_clause:
-                where_parts.append(filter_clause)
-            where_sql = " AND ".join(where_parts)
+            if online_store.vector_enabled:
+                where_parts = ["fv2.feature_name != ?"]
+                vector_params = [vector_field]
+                if filter_clause:
+                    where_parts.append(filter_clause)
+                where_sql = " AND ".join(where_parts)
 
-            cur.execute(
-                f"""
-                select
-                    fv2.entity_key,
-                    fv2.feature_name,
-                    fv2.value,
-                    fv.vector_value,
-                    f.distance,
-                    fv.event_ts,
-                    fv.created_ts
-                from (
+                cur.execute(
+                    f"""
                     select
-                        rowid,
-                        vector_value,
-                        distance
-                    from vec_table
-                    where vector_value match ?
-                    order by distance
-                    limit ?
-                ) f
-                left join {_quote_id(table_name)} fv
-                    on f.rowid = fv.rowid
-                left join {_quote_id(table_name)} fv2
-                    on fv.entity_key = fv2.entity_key
-                where {where_sql}
-                """,
-                [query_embedding_bin, top_k] + vector_params + filter_params,
-            )
-        elif online_store.text_search_enabled:
-            where_parts_text = []
-            if filter_clause:
-                where_parts_text.append(filter_clause)
-            where_sql_text = (
-                "where " + " AND ".join(where_parts_text) if where_parts_text else ""
-            )
+                        fv2.entity_key,
+                        fv2.feature_name,
+                        fv2.value,
+                        fv.vector_value,
+                        f.distance,
+                        fv.event_ts,
+                        fv.created_ts
+                    from (
+                        select
+                            rowid,
+                            vector_value,
+                            distance
+                        from vec_table
+                        where vector_value match ?
+                        order by distance
+                        limit ?
+                    ) f
+                    left join {_quote_id(table_name)} fv
+                        on f.rowid = fv.rowid
+                    left join {_quote_id(table_name)} fv2
+                        on fv.entity_key = fv2.entity_key
+                    where {where_sql}
+                    """,
+                    [query_embedding_bin, top_k] + vector_params + filter_params,
+                )
+            elif online_store.text_search_enabled:
+                where_parts_text = []
+                if filter_clause:
+                    where_parts_text.append(filter_clause)
+                where_sql_text = (
+                    "where " + " AND ".join(where_parts_text)
+                    if where_parts_text
+                    else ""
+                )
 
-            cur.execute(
-                f"""
-                select
-                    fv.entity_key,
-                    fv.feature_name,
-                    fv.value,
-                    fv.vector_value,
-                    f.distance,
-                    fv.event_ts,
-                    fv.created_ts
-                from {_quote_id(table_name)} fv
-                inner join (
+                cur.execute(
+                    f"""
                     select
-                        fv_rowid,
-                        entity_key,
-                        {string_fields},
-                        bm25(search_table, {BM25_DEFAULT_WEIGHTS}) as distance
-                    from search_table
-                    where search_table match ? order by distance limit ?
-                ) f
-                    on f.entity_key = fv.entity_key
-                {where_sql_text}
-                """,
-                [query_string, top_k] + filter_params,
-            )
+                        fv.entity_key,
+                        fv.feature_name,
+                        fv.value,
+                        fv.vector_value,
+                        f.distance,
+                        fv.event_ts,
+                        fv.created_ts
+                    from {_quote_id(table_name)} fv
+                    inner join (
+                        select
+                            fv_rowid,
+                            entity_key,
+                            {string_fields},
+                            bm25(search_table, {BM25_DEFAULT_WEIGHTS}) as distance
+                        from search_table
+                        where search_table match ? order by distance limit ?
+                    ) f
+                        on f.entity_key = fv.entity_key
+                    {where_sql_text}
+                    """,
+                    [query_string, top_k] + filter_params,
+                )
 
-        else:
-            raise ValueError(
-                "Neither vector search nor text search are enabled in the online store config"
-            )
+            else:
+                raise ValueError(
+                    "Neither vector search nor text search are enabled in the online store config"
+                )
 
-        rows = cur.fetchall()
+            rows = cur.fetchall()
         results: List[
             Tuple[
                 Optional[datetime],
