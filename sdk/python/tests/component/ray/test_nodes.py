@@ -21,6 +21,7 @@ from feast.infra.compute_engines.ray.nodes import (
     RayReadNode,
     RayTransformationNode,
     RayWriteNode,
+    _tile_and_window_entity_group,
 )
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.infra.ray_initializer import (
@@ -294,6 +295,170 @@ def test_ray_tiled_aggregation_distributes_per_entity(
     }
     # The 1-day window covers all of each entity's events; entities stay separate.
     assert sums == {1: 3.0, 2: 10.0, 3: 7.0}
+
+
+def test_ray_tiled_aggregation_inactive_entity_matches_whole_frame(
+    ray_session, ray_config, mock_context
+):
+    """Distributing per entity must match a single whole-frame pass.
+
+    An entity inactive longer than the window must tile to the same final hop
+    as every other entity (the global cutoff), so its window has correctly
+    decayed to 0 instead of dedup keeping a stale, older window. This is the
+    scenario that requires sharing the global hop range across entity groups.
+    """
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    window = timedelta(hours=1)
+    hop = timedelta(minutes=10)
+    feature_col = "sum_conv_rate_3600s"
+    data = pd.DataFrame(
+        [
+            # Entity 1: active within the window at the global cutoff.
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=5),
+                "conv_rate": 3.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=50),
+                "conv_rate": 4.0,
+            },
+            # Entity 2: last seen 3h ago, far longer than the 1h window.
+            {
+                "driver_id": 2,
+                "event_timestamp": now - timedelta(hours=3),
+                "conv_rate": 9.0,
+            },
+        ]
+    )
+
+    agg = Aggregation(column="conv_rate", function="sum", time_window=window)
+
+    def _by_entity(df: pd.DataFrame) -> dict:
+        out = {}
+        for row in df.itertuples():
+            out[int(row.driver_id)] = (
+                round(float(getattr(row, feature_col)), 6),
+                pd.Timestamp(row.event_timestamp).tz_localize(None),
+            )
+        return out
+
+    # Reference: tile the whole frame in one pass (its own min/max already spans
+    # every entity, so no explicit hop_range is needed).
+    reference = _by_entity(
+        _tile_and_window_entity_group(
+            data.copy(),
+            aggregations=[agg],
+            group_by_keys=["driver_id"],
+            timestamp_col="event_timestamp",
+            created_timestamp_col=None,
+            hop_size=hop,
+        )
+    )
+
+    input_value = DAGValue(data=ray.data.from_pandas(data), format=DAGFormat.RAY)
+    node = RayAggregationNode(
+        name="aggregation",
+        aggregations=[agg],
+        group_by_keys=["driver_id"],
+        timestamp_col="event_timestamp",
+        config=ray_config,
+        enable_tiling=True,
+        hop_size=hop,
+    )
+    node.add_input(DummyInputNode("input_node", input_value))
+    mock_context.node_outputs = {"input_node": input_value}
+
+    distributed_df = node.execute(mock_context).data.to_pandas()
+    distributed_df["driver_id"] = distributed_df["driver_id"].astype("int64")
+    distributed = _by_entity(distributed_df)
+
+    # Distributed per-entity output matches the whole-frame path in both the
+    # windowed values and their timestamps.
+    assert distributed == reference
+    # The inactive entity's window has decayed to 0 at the global cutoff.
+    assert reference[2][0] == 0.0
+
+
+def test_ray_tiled_aggregation_ignores_null_key_rows_for_hop_range(
+    ray_session, ray_config, mock_context
+):
+    """A null-key row must not advance the shared cutoff for valid entities.
+
+    Whole-frame tiling's pandas groupby drops rows with a null grouping key
+    before deriving the final hop. The distributed path must take its global hop
+    range over the same eligible rows; otherwise a later null-key event advances
+    every valid entity's cutoff and expires values the whole-frame path keeps.
+    """
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    window = timedelta(hours=1)
+    hop = timedelta(minutes=10)
+    feature_col = "sum_conv_rate_3600s"
+    data = pd.DataFrame(
+        [
+            # Valid entity: single in-window event.
+            {
+                "driver_id": 1.0,
+                "event_timestamp": now - timedelta(minutes=5),
+                "conv_rate": 5.0,
+            },
+            # Null-key event 2h in the future: dropped by whole-frame groupby, so
+            # it must not push the shared cutoff past entity 1's window.
+            {
+                "driver_id": None,
+                "event_timestamp": now + timedelta(hours=2),
+                "conv_rate": 100.0,
+            },
+        ]
+    )
+
+    agg = Aggregation(column="conv_rate", function="sum", time_window=window)
+
+    def _by_entity(df: pd.DataFrame) -> dict:
+        out = {}
+        for row in df.itertuples():
+            out[int(row.driver_id)] = (
+                round(float(getattr(row, feature_col)), 6),
+                pd.Timestamp(row.event_timestamp).tz_localize(None),
+            )
+        return out
+
+    # Reference: the whole-frame pass drops the null-key row before deriving the
+    # hop range, so entity 1 keeps its in-window value.
+    reference = _by_entity(
+        _tile_and_window_entity_group(
+            data.copy(),
+            aggregations=[agg],
+            group_by_keys=["driver_id"],
+            timestamp_col="event_timestamp",
+            created_timestamp_col=None,
+            hop_size=hop,
+        )
+    )
+
+    input_value = DAGValue(data=ray.data.from_pandas(data), format=DAGFormat.RAY)
+    node = RayAggregationNode(
+        name="aggregation",
+        aggregations=[agg],
+        group_by_keys=["driver_id"],
+        timestamp_col="event_timestamp",
+        config=ray_config,
+        enable_tiling=True,
+        hop_size=hop,
+    )
+    node.add_input(DummyInputNode("input_node", input_value))
+    mock_context.node_outputs = {"input_node": input_value}
+
+    distributed_df = node.execute(mock_context).data.to_pandas()
+    distributed_df = distributed_df[distributed_df["driver_id"].notna()]
+    distributed_df["driver_id"] = distributed_df["driver_id"].astype("int64")
+    distributed = _by_entity(distributed_df)
+
+    # Entity 1's value is preserved (the future null-key event did not advance
+    # its cutoff), matching the whole-frame reference.
+    assert distributed == reference
+    assert reference[1][0] == 5.0
 
 
 def test_ray_join_node(ray_session, ray_config, mock_context, sample_data, column_info):

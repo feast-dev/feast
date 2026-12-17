@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import dill
 import pandas as pd
@@ -327,6 +327,7 @@ def _tile_and_window_entity_group(
     timestamp_col: str,
     created_timestamp_col: Optional[str],
     hop_size: Optional[timedelta],
+    hop_range: Optional[Tuple[int, int]] = None,
 ) -> pd.DataFrame:
     """Compute windowed tiled aggregations for a single entity group.
 
@@ -336,6 +337,12 @@ def _tile_and_window_entity_group(
     pulling the entire dataset to the driver. Returns an empty frame with the
     expected columns when a group yields no windowed rows, so the output schema
     stays consistent across groups.
+
+    ``hop_range`` is the ``(first_hop_ms, last_hop_ms)`` of the whole dataset. It
+    is passed so every entity's hop grid runs to the same final hop as a single
+    whole-frame pass would. Without it, an entity that has been inactive longer
+    than the window would stop tiling at its own last event, and dedup would keep
+    that stale window instead of the current (decayed) value.
     """
     from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
     from feast.aggregation.tiling.tile_subtraction import (
@@ -371,6 +378,7 @@ def _tile_and_window_entity_group(
             timestamp_col=timestamp_col,
             window_size=window_size,
             hop_size=effective_hop,
+            hop_range=hop_range,
         )
         if tiles_pdf.empty:
             continue
@@ -473,6 +481,12 @@ class RayAggregationNode(DAGNode):
                 )
 
         if self.group_by_keys:
+            # Every entity group must tile over the same hop grid as a single
+            # whole-frame pass; otherwise an entity inactive longer than the
+            # window stops tiling at its own last event and dedup keeps a stale
+            # window. Compute the global hop range once, distributed, and share
+            # it across groups.
+            hop_range = self._compute_global_hop_range(dataset)
             aggregated_dataset = dataset.groupby(self.group_by_keys).map_groups(
                 # Remaining args are supplied at runtime via fn_kwargs below.
                 _tile_and_window_entity_group,  # type: ignore[arg-type]
@@ -483,6 +497,7 @@ class RayAggregationNode(DAGNode):
                     "timestamp_col": self.timestamp_col,
                     "created_timestamp_col": self.created_timestamp_col,
                     "hop_size": self.hop_size,
+                    "hop_range": hop_range,
                 },
             )
         else:
@@ -507,6 +522,46 @@ class RayAggregationNode(DAGNode):
                 "tiled": True,
             },
         )
+
+    def _compute_global_hop_range(self, dataset: Dataset) -> Optional[Tuple[int, int]]:
+        """Global ``(first_hop_ms, last_hop_ms)`` across the whole dataset.
+
+        Computed once via Ray's distributed min/max so every entity group tiles
+        over the same hop grid, matching a single whole-frame pass. The hop size
+        must match the one ``_tile_and_window_entity_group`` uses. Returns None
+        when the dataset has no usable timestamps, leaving each group to fall
+        back to its own range.
+
+        The range is taken only over rows with valid grouping keys, matching
+        whole-frame tiling, whose pandas ``groupby`` drops null-key rows before
+        deriving the final hop. Otherwise a later null-key event would advance
+        every valid entity's cutoff and expire values the whole-frame path keeps.
+        """
+        from feast.aggregation.tiling.orchestrator import compute_hop_range
+
+        effective_hop = self.hop_size or timedelta(minutes=5)
+        timestamp_col = self.timestamp_col
+        group_by_keys = self.group_by_keys
+
+        def _valid_key_timestamps(batch: pd.DataFrame) -> pd.DataFrame:
+            if group_by_keys:
+                mask = batch[group_by_keys].notna().all(axis=1)
+                batch = batch.loc[mask]
+            return batch[[timestamp_col]]
+
+        try:
+            eligible = dataset.map_batches(_valid_key_timestamps, batch_format="pandas")
+            min_ts = eligible.min(timestamp_col)
+            max_ts = eligible.max(timestamp_col)
+        except Exception as e:
+            logger.warning(
+                f"Could not compute global hop range for tiling, falling back to "
+                f"per-entity ranges: {e}"
+            )
+            return None
+        if min_ts is None or max_ts is None:
+            return None
+        return compute_hop_range(pd.Series([min_ts, max_ts]), effective_hop)
 
     def _execute_standard_aggregation(self, dataset: Dataset) -> DAGValue:
         """Execute standard aggregation without tiling."""
