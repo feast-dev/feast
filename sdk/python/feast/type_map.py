@@ -657,7 +657,17 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.UNIX_TIMESTAMP_LIST: (
         Int64List,
         "int64_list_val",
-        [np.datetime64, np.int64, np.int32, int, datetime, Timestamp],
+        [
+            np.datetime64,
+            np.int64,
+            np.int32,
+            int,
+            datetime,
+            # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
+            pd.Timestamp,
+            type(pd.NaT),
+            Timestamp,
+        ],
     ),
     ValueType.STRING_LIST: (StringList, "string_list_val", [np.str_, str]),
     ValueType.BOOL_LIST: (BoolList, "bool_list_val", [np.bool_, bool]),
@@ -697,7 +707,17 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.UNIX_TIMESTAMP_SET: (
         Int64Set,
         "unix_timestamp_set_val",
-        [np.datetime64, np.int64, np.int32, int, datetime, Timestamp],
+        [
+            np.datetime64,
+            np.int64,
+            np.int32,
+            int,
+            datetime,
+            # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
+            pd.Timestamp,
+            type(pd.NaT),
+            Timestamp,
+        ],
     ),
     ValueType.STRING_SET: (StringSet, "string_set_val", [np.str_, str]),
     ValueType.BOOL_SET: (BoolSet, "bool_set_val", [np.bool_, bool]),
