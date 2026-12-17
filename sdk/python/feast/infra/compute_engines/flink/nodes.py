@@ -732,8 +732,10 @@ class FlinkAggregationNode(DAGNode):
         window whose size is the window and whose slide is ``hop_size``
         (defaulting to 5 minutes), matching the sawtooth tiling produced by the
         Spark and Ray engines: a trailing-window value is emitted at every hop
-        boundary, with ``window_end`` carried through as the event timestamp so
-        the downstream dedup keeps the latest window per entity.
+        boundary, with ``window_end`` carried through as the event timestamp.
+        The output is bounded to the tiling horizon (see ``_hop_window_query``)
+        so the latest window the downstream dedup keeps is the one at the same
+        cutoff the shared tiling path uses.
 
         Note: Flink windowing TVFs require the ``DESCRIPTOR`` column to be a
         time attribute; the upstream view must expose ``timestamp_col`` as a
@@ -786,7 +788,20 @@ class FlinkAggregationNode(DAGNode):
         hop_size: timedelta,
         aggregations: List[Aggregation],
     ) -> Tuple[List[str], str]:
-        """Build one HOP windowing query, returning (feature_columns, sql)."""
+        """Build one HOP windowing query, returning (feature_columns, sql).
+
+        ``HOP`` keeps emitting sliding windows after the last input hop (each
+        trailing window drops the oldest events), so the window with the largest
+        ``window_end`` can hold only the most recent event rather than every
+        event in the trailing window. ``FlinkDedupNode`` keeps that largest
+        ``window_end``, which would disagree with the shared tiling path. Bound
+        the output to the tiling horizon -- the first hop boundary after the last
+        event -- so dedup keeps the window ending there, matching tiling.
+
+        Window ends land on hop boundaries, so ``window_end <= MAX(ts) + hop``
+        keeps every boundary up to and including that horizon and drops the
+        later, decaying windows.
+        """
         feature_columns = [agg.resolved_name(window) for agg in aggregations]
         select_exprs = [_quote_identifier(key) for key in self.group_keys]
         select_exprs.append(f"window_end AS {_quote_identifier(timestamp_col)}")
@@ -804,6 +819,11 @@ class FlinkAggregationNode(DAGNode):
                 "window_end",
             ]
         )
+        horizon = (
+            f"TIMESTAMPADD(SECOND, {int(hop_size.total_seconds())}, "
+            f"(SELECT MAX({_quote_identifier(timestamp_col)}) "
+            f"FROM {_quote_identifier(view_name)}))"
+        )
         query = (
             f"SELECT {', '.join(select_exprs)} "
             f"FROM TABLE(HOP("
@@ -811,7 +831,8 @@ class FlinkAggregationNode(DAGNode):
             f"DESCRIPTOR({_quote_identifier(timestamp_col)}), "
             f"{_flink_interval_seconds(hop_size)}, "
             f"{_flink_interval_seconds(window)})) "
-            f"GROUP BY {group_by}"
+            f"GROUP BY {group_by} "
+            f"HAVING window_end <= {horizon}"
         )
         return feature_columns, query
 
