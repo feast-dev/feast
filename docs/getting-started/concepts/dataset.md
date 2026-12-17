@@ -59,4 +59,4 @@ dataset.to_df()
 
 ***
 
-Check out our [tutorial on validating historical features](../../tutorials/validating-historical-features.md) to see how this concept can be applied in a real-world use case.
+To monitor feature distributions and null rates in batch data, see [Feature Quality Monitoring](../../how-to-guides/feature-monitoring.md).
