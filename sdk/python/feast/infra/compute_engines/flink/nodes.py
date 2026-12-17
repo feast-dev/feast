@@ -17,6 +17,7 @@ from feast.infra.compute_engines.dag.node import DAGNode
 from feast.infra.compute_engines.dag.value import DAGValue
 from feast.infra.compute_engines.flink.utils import (
     flink_table_to_arrow_batches,
+    flink_table_to_pandas,
     pandas_to_flink_table,
     register_flink_temporary_view,
 )
@@ -560,6 +561,8 @@ class FlinkAggregationNode(DAGNode):
         split_num: int,
         timestamp_col: Optional[str] = None,
         hop_size: Optional[timedelta] = None,
+        created_timestamp_col: Optional[str] = None,
+        windowing_mode: str = "tiling",
         inputs: Optional[List[DAGNode]] = None,
     ) -> None:
         super().__init__(name, inputs=inputs)
@@ -569,16 +572,24 @@ class FlinkAggregationNode(DAGNode):
         self.split_num = split_num
         self.timestamp_col = timestamp_col
         self.hop_size = hop_size
+        self.created_timestamp_col = created_timestamp_col
+        self.windowing_mode = windowing_mode
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.FLINK)
-        _require_sql(self.table_env, self.name)
 
         has_time_windows = any(agg.time_window is not None for agg in self.aggregations)
         if has_time_windows:
-            return self._execute_windowed_aggregation(input_value)
+            # "tiling" (default) runs the shared pandas tiling for online/offline
+            # consistency; "native" uses Flink SQL HOP windowing (distributed,
+            # but requires a rowtime/watermarked time attribute).
+            if self.windowing_mode == "native":
+                _require_sql(self.table_env, self.name)
+                return self._execute_windowed_aggregation(input_value)
+            return self._execute_tiled_windowed_aggregation(input_value)
 
+        _require_sql(self.table_env, self.name)
         agg_ops = aggregation_specs_to_agg_ops(
             self.aggregations,
             time_window_unsupported_error_message=(
@@ -606,6 +617,112 @@ class FlinkAggregationNode(DAGNode):
             query,
             [*self.group_keys, *agg_ops.keys()],
             metadata={"aggregated": True},
+        )
+
+    def _execute_tiled_windowed_aggregation(self, input_value: DAGValue) -> DAGValue:
+        """Compute time-windowed aggregations with the shared pandas tiling.
+
+        Collects the input table and runs the same cumulative-tile -> windowed ->
+        dedup pipeline the Spark and Ray engines use, so online and offline values
+        stay consistent by construction. Requires no Flink time attribute and runs
+        wherever PyFlink runs, at the cost of collecting the data (not
+        distributed). This is the default windowing mode; ``native`` opts into the
+        distributed Flink ``HOP`` path instead.
+        """
+        from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
+        from feast.aggregation.tiling.tile_subtraction import (
+            convert_cumulative_to_windowed,
+            deduplicate_keep_latest,
+        )
+
+        if not self.timestamp_col:
+            raise ValueError(
+                f"Flink node '{self.name}' requires a timestamp column for "
+                "time-windowed aggregation, but none was provided."
+            )
+        for agg in self.aggregations:
+            if agg.time_window is None:
+                raise ValueError(
+                    f"Flink node '{self.name}' mixes windowed and non-windowed "
+                    f"aggregations; aggregation on column '{agg.column}' has no "
+                    "time_window. Set time_window for all aggregations."
+                )
+
+        timestamp_col = self.timestamp_col
+        hop_size = self.hop_size or timedelta(minutes=5)
+        input_pdf = flink_table_to_pandas(input_value.data)
+
+        window_to_aggs: Dict[timedelta, List[Aggregation]] = {}
+        for agg in self.aggregations:
+            if agg.time_window is not None:
+                window_to_aggs.setdefault(agg.time_window, []).append(agg)
+
+        feature_columns: List[str] = []
+        windowed_pdfs: List[pd.DataFrame] = []
+        for window_size, window_aggs in window_to_aggs.items():
+            feature_columns.extend(
+                agg.resolved_name(window_size) for agg in window_aggs
+            )
+            tiles_pdf = apply_sawtooth_window_tiling(
+                df=input_pdf,
+                aggregations=window_aggs,
+                group_by_keys=self.group_keys,
+                timestamp_col=timestamp_col,
+                window_size=window_size,
+                hop_size=hop_size,
+            )
+            if tiles_pdf.empty:
+                continue
+            windowed_pdf = convert_cumulative_to_windowed(
+                tiles_df=tiles_pdf,
+                entity_keys=self.group_keys,
+                timestamp_col=timestamp_col,
+                window_size=window_size,
+                aggregations=window_aggs,
+            )
+            if not windowed_pdf.empty:
+                windowed_pdfs.append(windowed_pdf)
+
+        output_columns = [*self.group_keys, timestamp_col, *feature_columns]
+        if self.created_timestamp_col:
+            output_columns.append(self.created_timestamp_col)
+
+        if not windowed_pdfs:
+            final_pdf = pd.DataFrame(columns=output_columns)
+        else:
+            final_pdf = windowed_pdfs[0]
+            join_keys = self.group_keys + [timestamp_col]
+            for pdf in windowed_pdfs[1:]:
+                final_pdf = pd.merge(
+                    final_pdf, pdf, on=join_keys, how="outer", suffixes=("", "_dup")
+                )
+                final_pdf = final_pdf.loc[:, ~final_pdf.columns.str.endswith("_dup")]
+
+            if timestamp_col in final_pdf.columns and not final_pdf.empty:
+                final_pdf = deduplicate_keep_latest(
+                    final_pdf, self.group_keys, timestamp_col
+                )
+
+            # Tiling drops the created timestamp; add back the latest per group.
+            if (
+                self.created_timestamp_col
+                and self.created_timestamp_col in input_pdf.columns
+                and not final_pdf.empty
+            ):
+                latest_created = (
+                    input_pdf.groupby(self.group_keys)[self.created_timestamp_col]
+                    .max()
+                    .reset_index()
+                )
+                final_pdf = final_pdf.merge(
+                    latest_created, on=self.group_keys, how="left"
+                )
+
+        flink_table = pandas_to_flink_table(self.table_env, final_pdf, self.split_num)
+        return DAGValue(
+            data=flink_table,
+            format=DAGFormat.FLINK,
+            metadata={"aggregated": True, "columns": output_columns, "tiled": True},
         )
 
     def _execute_windowed_aggregation(self, input_value: DAGValue) -> DAGValue:
