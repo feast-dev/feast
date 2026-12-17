@@ -13,6 +13,7 @@
 # limitations under the License.
 import asyncio
 import copy
+import inspect
 import itertools
 import logging
 import os
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -2208,7 +2210,9 @@ class FeatureStore:
             kwargs["end_date"] = end_date
         if filter_by_created_timestamp:
             kwargs["filter_by_created_timestamp"] = filter_by_created_timestamp
-        if on_demand_feature_views:
+        if on_demand_feature_views and _accepts_keyword_argument(
+            provider.get_historical_features, "on_demand_feature_views"
+        ):
             kwargs["on_demand_feature_views"] = on_demand_feature_views
 
         _retrieval_start = time.monotonic()
@@ -5234,6 +5238,22 @@ def _print_materialization_log(
             f" to {Style.BRIGHT + Fore.GREEN}{utils.make_tzaware(end_date.replace(microsecond=0))}{Style.RESET_ALL}"
             f" into the {Style.BRIGHT + Fore.GREEN}{online_store}{Style.RESET_ALL} online store.\n"
         )
+
+
+def _accepts_keyword_argument(func: Callable[..., Any], name: str) -> bool:
+    """Return True if ``func`` can be called with the keyword argument ``name``.
+
+    Used to pass newer optional arguments only to providers that support them,
+    so providers written against an older signature keep working.
+    """
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters or any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
 
 
 def _validate_feature_views(feature_views: List[BaseFeatureView]):

@@ -72,6 +72,27 @@ class _LegacyProvider:
         return RetrievalJob()
 
 
+class _KwargsOnlyProvider:
+    """A provider that accepts extra arguments only through ``**kwargs``."""
+
+    def __init__(self):
+        self.calls = []
+
+    def get_historical_features(
+        self,
+        config,
+        feature_views,
+        feature_refs,
+        entity_df,
+        registry,
+        project,
+        full_feature_names,
+        **kwargs,
+    ):
+        self.calls.append(kwargs.get("on_demand_feature_views"))
+        return RetrievalJob()
+
+
 @pytest.fixture
 def store(tmp_path):
     fs = FeatureStore(
@@ -132,3 +153,30 @@ def test_provider_without_on_demand_feature_views_argument_still_works(store):
         )
 
     assert provider.call_count == 1
+
+
+def test_provider_without_on_demand_feature_views_argument_handles_odfv_request(
+    store,
+):
+    provider = _LegacyProvider()
+
+    with patch.object(FeatureStore, "_get_provider", return_value=provider):
+        store.get_historical_features(
+            entity_df=_entity_df(),
+            features=["driver_stats_plus_one:conv_rate_plus_one"],
+        )
+
+    assert provider.call_count == 1
+
+
+def test_provider_with_only_kwargs_receives_on_demand_feature_views(store):
+    provider = _KwargsOnlyProvider()
+
+    with patch.object(FeatureStore, "_get_provider", return_value=provider):
+        store.get_historical_features(
+            entity_df=_entity_df(),
+            features=["driver_stats_plus_one:conv_rate_plus_one"],
+        )
+
+    assert len(provider.calls) == 1
+    assert [odfv.name for odfv in provider.calls[0]] == ["driver_stats_plus_one"]
