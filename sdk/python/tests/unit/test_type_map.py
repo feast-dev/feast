@@ -234,6 +234,50 @@ def test_nat_and_none_unix_timestamps():
     assert feast_value_type_to_python_type(set_proto) == {ts, None}
 
 
+@pytest.mark.parametrize(
+    "value_type, values, expected",
+    [
+        (
+            ValueType.UNIX_TIMESTAMP_LIST,
+            [
+                pd.Timestamp("2024-01-01 12:00", tz="US/Eastern"),
+                pd.Timestamp("1969-12-31 23:59:59.5"),
+                pd.NaT,
+                None,
+            ],
+            [
+                datetime(2024, 1, 1, 17, 0, 0, tzinfo=timezone.utc),
+                datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+                None,
+                None,
+            ],
+        ),
+        (
+            ValueType.UNIX_TIMESTAMP_SET,
+            {pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2024-01-02")},
+            {
+                datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                datetime(2024, 1, 2, 0, 0, 0, tzinfo=timezone.utc),
+            },
+        ),
+        (
+            ValueType.UNKNOWN,
+            [pd.Timestamp("2024-01-01", tz="UTC")],
+            [datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)],
+        ),
+    ],
+)
+def test_pandas_timestamps_in_unix_timestamp_collections(value_type, values, expected):
+    """pd.Timestamp and pd.NaT items are accepted, as in a scalar UNIX_TIMESTAMP.
+
+    A python-mode on demand feature view can return them for an
+    Array(UnixTimestamp) field.
+    """
+    [proto] = python_values_to_proto_values([values], value_type)
+
+    assert feast_value_type_to_python_type(proto) == expected
+
+
 def test_python_datetime_to_int_timestamp_ndarray_fast_path():
     """1D datetime64 ndarrays use the vectorized int64 fast path; higher-D arrays raise ValueError."""
     from feast.type_map import (
