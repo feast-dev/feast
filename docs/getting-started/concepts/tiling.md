@@ -246,6 +246,13 @@ customer_features = StreamFeatureView(
 
 - **Spark Compute Engine**: Fully supported for streaming and batch
 - **Ray Compute Engine**: Fully supported for streaming and batch
+- **Flink Compute Engine**: Supports time-windowed aggregations via native Flink
+  SQL windowing (`HOP`). Each distinct `time_window` is evaluated as a sliding
+  window whose size is the window and whose slide is `tiling_hop_size`
+  (defaulting to 5 minutes), so the trailing-window values and hop-aligned
+  boundaries match the pandas tiling produced by the Spark and Ray engines.
+  Because Flink windowing TVFs require the timestamp column to be a time
+  attribute, the input must expose it as a rowtime/watermarked column.
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---
