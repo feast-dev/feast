@@ -23,6 +23,7 @@ from feast.aggregation.tiling.tile_store import (
     FeastOnlineTileStore,
     OnlineTileStore,
     read_online_window,
+    read_online_window_async,
     write_online_tiles,
 )
 from feast.aggregation.tiling.tile_subtraction import (
@@ -43,5 +44,6 @@ __all__ = [
     "FeastOnlineTileStore",
     "write_online_tiles",
     "read_online_window",
+    "read_online_window_async",
     "produce_tiles_for_feature_view",
 ]
