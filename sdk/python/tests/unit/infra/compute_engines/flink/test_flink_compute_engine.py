@@ -1050,6 +1050,7 @@ def test_flink_aggregation_node_single_window_uses_hop(tmp_path: Path) -> None:
         split_num=1,
         timestamp_col="event_timestamp",
         hop_size=timedelta(minutes=5),
+        windowing_mode="native",
         inputs=[input_node],
     )
     context = _execution_context(
@@ -1091,6 +1092,7 @@ def test_flink_aggregation_node_window_defaults_hop_to_five_minutes(
         table_env=table_env,
         split_num=1,
         timestamp_col="event_timestamp",
+        windowing_mode="native",
         inputs=[input_node],
     )
     context = _execution_context(
@@ -1125,6 +1127,7 @@ def test_flink_aggregation_node_multiple_windows_full_outer_join(
         split_num=1,
         timestamp_col="event_timestamp",
         hop_size=timedelta(minutes=5),
+        windowing_mode="native",
         inputs=[input_node],
     )
     context = _execution_context(
@@ -1198,6 +1201,151 @@ def test_flink_aggregation_node_mixed_windows_raise(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="mixes windowed and non-windowed"):
         node.execute(context)
+
+
+def _windowed_sum_df() -> pd.DataFrame:
+    now = datetime(2024, 1, 2, 12, 0, 0)
+    return pd.DataFrame(
+        [
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=10),
+                "conv_rate": 1.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=20),
+                "conv_rate": 2.0,
+            },
+            {
+                "driver_id": 2,
+                "event_timestamp": now - timedelta(minutes=5),
+                "conv_rate": 10.0,
+            },
+        ]
+    )
+
+
+def test_flink_windowing_defaults_to_tiling(tmp_path: Path) -> None:
+    """Without windowing_mode set, the node uses the shared pandas tiling."""
+    table_env = RecordingTableEnvironment()
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(hours=1),
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(tmp_path, {"input": _flink_value(_windowed_sum_df())})
+
+    result = node.execute(context)
+
+    # Tiling path runs in pandas and never emits a HOP windowing query.
+    assert all("TABLE(HOP(" not in query for query in table_env.queries)
+    assert result.metadata["tiled"] is True
+
+
+def test_flink_tiling_mode_matches_pandas_reference(tmp_path: Path) -> None:
+    """Tiling mode produces the shared pandas-tiling windowed values."""
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        table_env=FakeTableEnvironment(),
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(hours=1),
+        windowing_mode="tiling",
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(tmp_path, {"input": _flink_value(_windowed_sum_df())})
+
+    result = node.execute(context)
+
+    assert result.metadata["columns"] == [
+        "driver_id",
+        "event_timestamp",
+        "sum_conv_rate_86400s",
+    ]
+    out = result.data.to_pandas()
+    sums = {
+        int(row.driver_id): round(float(row.sum_conv_rate_86400s), 6)
+        for row in out.itertuples()
+    }
+    # 1-day window covers all of each entity's events; entities stay separate.
+    assert sums == {1: 3.0, 2: 10.0}
+
+
+@pytest.mark.xfail(
+    reason=(
+        "Native Flink HOP needs the timestamp registered as a time attribute "
+        "(watermark/rowtime); pending that fix and validation on a live Flink "
+        "cluster. Runs where PyFlink is installed (CI flink extra)."
+    ),
+    strict=False,
+)
+def test_flink_native_hop_parity_with_pandas_reference(tmp_path: Path) -> None:
+    """Parity check: native HOP windowed values match the pandas tiling reference.
+
+    Gated on PyFlink (skips where it is unavailable, e.g. local dev) and marked
+    xfail until the native path registers the timestamp as a Flink time attribute.
+    The 1-day window covers every event, so the latest window per entity equals
+    the entity's total — the same values the tiling mode and shared pandas tiling
+    produce, so matching them proves online/offline consistency for native mode.
+    """
+    pytest.importorskip("pyflink")
+    from pyflink.table import EnvironmentSettings, TableEnvironment
+
+    from feast.infra.compute_engines.flink.utils import pandas_to_flink_table
+
+    df = _windowed_sum_df()
+    table_env = TableEnvironment.create(EnvironmentSettings.in_batch_mode())
+    input_table = pandas_to_flink_table(table_env, df)
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(hours=1),
+        windowing_mode="native",
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(
+        tmp_path,
+        {
+            "input": DAGValue(
+                data=input_table,
+                format=DAGFormat.FLINK,
+                metadata={"columns": list(df.columns)},
+            )
+        },
+    )
+
+    out = node.execute(context).data.to_pandas()
+    # Keep the latest window per entity and compare its sum to the reference.
+    latest = out.sort_values("event_timestamp").groupby("driver_id").tail(1)
+    sums = {
+        int(row.driver_id): round(float(row.sum_conv_rate_86400s), 6)
+        for row in latest.itertuples()
+    }
+    assert sums == {1: 3.0, 2: 10.0}
 
 
 def test_flink_dedup_node_uses_entity_row_id_for_historical_retrieval(
