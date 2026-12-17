@@ -232,7 +232,7 @@ jobs:
         if: always()
         run: |
           # Delete the KIND cluster after tests
-          kind delete cluster --name kind-$KIND_CLUSTER
+          kind delete cluster --name "$KIND_CLUSTER"
   operator-previous-version-tests:
     timeout-minutes: 40
     if:
@@ -324,4 +324,4 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          kind delete cluster --name kind-$KIND_CLUSTER
+          kind delete cluster --name "$KIND_CLUSTER"
