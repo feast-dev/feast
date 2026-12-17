@@ -60,6 +60,29 @@ batch_engine:
 | `parallelism` | integer | `null` | Default Flink parallelism for jobs created by the engine. |
 | `table_config` | map | `null` | Additional PyFlink table configuration entries. |
 | `pandas_split_num` | integer | `1` | Number of PyFlink Arrow source splits when converting pandas entity DataFrames into Flink tables. |
+| `windowing_mode` | string | `tiling` | Time-windowed aggregation strategy: `tiling` (shared pandas tiling, consistent with the Spark/Ray engines, no time attribute required) or `native` (distributed Flink SQL cutoff aggregation, no time attribute required). See [Windowed aggregations](#windowed-aggregations). |
+
+## Windowed aggregations
+
+Feast aggregations with a `time_window` are supported in two modes, selected by
+the `windowing_mode` engine option:
+
+- `tiling` (default): runs the shared pandas tiling used by the Spark and Ray
+  engines (cumulative tile → windowed → dedup), so online and offline values
+  stay consistent by construction. It requires no Flink time attribute and runs
+  wherever PyFlink runs, but collects the data per aggregation (not distributed).
+- `native`: computes each `time_window` with distributed Flink SQL. Online and
+  offline serving keep only the latest window per entity, so each window is
+  evaluated at a single cutoff — the tiling horizon, the first hop boundary
+  (`tiling_hop_size`, default 5 minutes) after the last event — as a grouped
+  aggregation over the trailing window. It emits one row per entity at that
+  common cutoff, so an entity whose events are all older than the window decays
+  to the same value the tiling path produces (0 for sum/count, NULL for
+  avg/min/max/…). Being a plain grouped aggregation (no windowing TVF), it needs
+  no rowtime/watermark time attribute.
+
+See [Tiling with Intermediate Representations](../../getting-started/concepts/tiling.md)
+for the windowing semantics and the online/offline consistency guarantee.
 
 ## Flink Transformations
 
@@ -102,8 +125,10 @@ The Flink engine implements Feast's compute DAG with Flink-specific nodes:
 - Join nodes use Flink SQL temporary views for feature joins and entity joins.
 - Filter nodes apply point-in-time, TTL, and custom filter expressions in Flink
   SQL.
-- Aggregate nodes support non-windowed Feast aggregations using Flink SQL
-  aggregate functions.
+- Aggregate nodes support both non-windowed and time-windowed Feast
+  aggregations. Non-windowed aggregations use Flink SQL aggregate functions;
+  time-windowed aggregations use the strategy chosen by `windowing_mode` (see
+  [Windowed aggregations](#windowed-aggregations)).
 - Dedupe nodes use `ROW_NUMBER()` over entity keys or internal entity-row ids so
   historical retrieval keeps one latest feature row per entity row.
 - Validation nodes check required output columns. JSON value validation must be
@@ -194,8 +219,9 @@ In addition to the shared operator fields (`image_pull_secrets`, `env`,
 
 ## Current Limitations
 
-- Windowed aggregations are not yet implemented in the Flink compute engine. Use
-  non-windowed Feast aggregations or pre-window upstream in Flink.
+- Both windowing modes emit only the latest window per entity (the value online
+  and offline serving use), not a historical series of windows. See
+  [Windowed aggregations](#windowed-aggregations).
 - JSON value validation is not implemented inside the Flink compute engine
   because the engine does not collect intermediate data out of Flink for
   validation.

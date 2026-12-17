@@ -255,12 +255,14 @@ customer_features = StreamFeatureView(
     offline values stay consistent by construction. Requires no Flink time
     attribute and runs wherever PyFlink runs, but collects the data (not
     distributed).
-  - `native`: uses native Flink SQL windowing (`HOP`). Each distinct
-    `time_window` is a sliding window whose size is the window and whose slide is
-    `tiling_hop_size` (default 5 minutes), so trailing-window values and
-    hop-aligned boundaries match the pandas tiling. It is distributed, but Flink
-    windowing TVFs require the timestamp column to be a rowtime/watermarked time
-    attribute.
+  - `native`: computes each `time_window` with distributed Flink SQL. Since
+    online and offline serving keep only the latest window per entity, each
+    window is evaluated at a single cutoff -- the tiling horizon, the first hop
+    boundary (`tiling_hop_size`, default 5 minutes) after the last event -- as a
+    grouped aggregation over the trailing window. It emits one row per entity at
+    that common cutoff, so an entity with no events in the window decays to the
+    same value the tiling path produces. Being a plain grouped aggregation (no
+    windowing TVF), it needs no rowtime/watermark time attribute.
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---

@@ -59,9 +59,11 @@ class FlinkComputeEngineConfig(FeastConfigBaseModel):
       windowed -> dedup), identical to the Spark and Ray engines, so online and
       offline values stay consistent by construction. Requires no Flink time
       attribute. Collects per aggregation, so it is not distributed.
-    - ``native``: use Flink SQL ``HOP`` windowing, which is distributed but
-      requires the timestamp column to be a rowtime/watermarked time attribute
-      and computes values through Flink rather than the shared tiling.
+    - ``native``: compute each window at the tiling cutoff with distributed
+      Flink SQL (a grouped aggregation over the trailing window, one row per
+      entity at the common cutoff). Needs no Flink time attribute and matches
+      the tiling cutoff, but computes values through Flink rather than the
+      shared tiling.
     """
 
 

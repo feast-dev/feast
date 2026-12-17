@@ -102,10 +102,60 @@ def _flink_aggregate_expr(function: str, column: str, alias: str) -> str:
     return f"{sql_function}({quoted_column}) AS {quoted_alias}"
 
 
-def _flink_interval_seconds(value: timedelta) -> str:
-    """Render a Flink ``INTERVAL 'n' SECOND`` literal for a positive duration."""
-    total_seconds = int(value.total_seconds())
-    return f"INTERVAL '{total_seconds}' SECOND"
+def _epoch_ms(ts: datetime) -> int:
+    """Milliseconds since the epoch, matching the shared tiling path.
+
+    Mirrors ``orchestrator._hop_intervals_ms``: measure from an epoch anchored in
+    the timestamp's own tz so a tz-aware and a naive timestamp bucket the same
+    way the pandas tiling does.
+    """
+    moment = pd.Timestamp(ts)
+    epoch = pd.Timestamp(0, tz=moment.tz)
+    return int((moment - epoch) // pd.Timedelta(milliseconds=1))
+
+
+def _floor_to_hop_ms(timestamp_ms: int, hop_ms: int) -> int:
+    """Floor epoch-millis down to the hop grid (the tiling ``_hop_interval``)."""
+    return (timestamp_ms // hop_ms) * hop_ms
+
+
+def _flink_timestamp_literal(timestamp_ms: int) -> str:
+    """A Flink ``TIMESTAMP '...'`` literal for an epoch-millis value.
+
+    Flink SQL has no ``MILLISECOND`` unit for ``TIMESTAMPADD``/``TIMESTAMPDIFF``
+    and no timestamp-to-epoch-millis function, so a sub-second hop grid cannot be
+    computed in SQL. The hop-aligned cutoff is therefore computed in Python (at
+    full millisecond precision, matching the shared tiling path) and injected as
+    a literal. ``pd.to_datetime(ms, unit="ms")`` yields the same wall-clock the
+    tiling path emits via ``pd.to_datetime(tile_end, unit="ms")``.
+    """
+    moment = pd.Timestamp(pd.to_datetime(timestamp_ms, unit="ms"))
+    return f"TIMESTAMP '{moment.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}'"
+
+
+def _flink_cutoff_aggregate_expr(
+    function: str, column: str, alias: str, window_predicate: str
+) -> str:
+    """Aggregate a column only over rows satisfying ``window_predicate``.
+
+    Used to compute the trailing window at a single cutoff: the column is gated
+    by a ``CASE`` so rows outside the window are ignored. An entity with no rows
+    in the window decays the same way the shared tiling path does -- ``sum`` and
+    ``count`` to 0, holistic/extremal aggregations (``avg``/``min``/``max``/...)
+    to NULL.
+    """
+    sql_function = _FLINK_SQL_AGG_FUNCTIONS.get(function, function.upper())
+    quoted_column = _quote_identifier(column)
+    quoted_alias = _quote_identifier(alias)
+    gated = f"CASE WHEN {window_predicate} THEN {quoted_column} END"
+    if sql_function == "COUNT_DISTINCT":
+        expr = f"COUNT(DISTINCT {gated})"
+    else:
+        expr = f"{sql_function}({gated})"
+    if sql_function == "SUM":
+        # SUM over an all-NULL (empty) window is NULL in SQL; tiling yields 0.
+        expr = f"COALESCE({expr}, 0)"
+    return f"{expr} AS {quoted_alias}"
 
 
 def _get_columns_from_schema(table: Any) -> Optional[List[str]]:
@@ -582,8 +632,8 @@ class FlinkAggregationNode(DAGNode):
         has_time_windows = any(agg.time_window is not None for agg in self.aggregations)
         if has_time_windows:
             # "tiling" (default) runs the shared pandas tiling for online/offline
-            # consistency; "native" uses Flink SQL HOP windowing (distributed,
-            # but requires a rowtime/watermarked time attribute).
+            # consistency; "native" computes each window at the tiling cutoff
+            # with distributed Flink SQL (no time attribute required).
             if self.windowing_mode == "native":
                 _require_sql(self.table_env, self.name)
                 return self._execute_windowed_aggregation(input_value)
@@ -627,7 +677,7 @@ class FlinkAggregationNode(DAGNode):
         stay consistent by construction. Requires no Flink time attribute and runs
         wherever PyFlink runs, at the cost of collecting the data (not
         distributed). This is the default windowing mode; ``native`` opts into the
-        distributed Flink ``HOP`` path instead.
+        distributed Flink SQL cutoff aggregation instead.
         """
         from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
         from feast.aggregation.tiling.tile_subtraction import (
@@ -726,18 +776,20 @@ class FlinkAggregationNode(DAGNode):
         )
 
     def _execute_windowed_aggregation(self, input_value: DAGValue) -> DAGValue:
-        """Compute time-windowed aggregations with native Flink windowing TVFs.
+        """Compute time-windowed aggregations natively in Flink SQL.
 
-        Each distinct ``time_window`` is evaluated with a ``HOP`` (sliding)
-        window whose size is the window and whose slide is ``hop_size``
-        (defaulting to 5 minutes), matching the sawtooth tiling produced by the
-        Spark and Ray engines: a trailing-window value is emitted at every hop
-        boundary, with ``window_end`` carried through as the event timestamp so
-        the downstream dedup keeps the latest window per entity.
+        Online and offline serving keep only the latest window per entity (the
+        shared tiling path ends in ``deduplicate_keep_latest``), so each distinct
+        ``time_window`` is evaluated at a single cutoff -- the tiling horizon, the
+        first hop boundary after the last event -- as one grouped aggregation
+        over the trailing window ``(horizon - window, horizon]``. Grouping by the
+        entity keys emits exactly one row per entity at that common cutoff, so an
+        entity whose events are all older than the window decays to the same
+        value the shared tiling path advances it to (0 for sum/count, NULL for
+        avg/min/max/...), rather than keeping a stale older window.
 
-        Note: Flink windowing TVFs require the ``DESCRIPTOR`` column to be a
-        time attribute; the upstream view must expose ``timestamp_col`` as a
-        rowtime/watermarked attribute for this SQL to run on a real cluster.
+        This is a plain grouped aggregation (no windowing TVF), so it needs no
+        rowtime/watermark time attribute and runs wherever Flink SQL runs.
         """
         if not self.timestamp_col:
             raise ValueError(
@@ -762,8 +814,23 @@ class FlinkAggregationNode(DAGNode):
 
         view_name = _register_table(self.table_env, input_value.data, "aggregate")
 
+        # The shared cutoff is floor(MAX(ts)) + hop: the hop boundary ending the
+        # last event's hop (the tiling path's ``tile_end``). It is computed in
+        # Python at millisecond precision -- see :func:`_flink_timestamp_literal`
+        # for why it cannot be done in Flink SQL -- and injected as a literal.
+        hop_ms = int(hop_size.total_seconds() * 1000)
+        max_ts = self._max_timestamp(view_name, timestamp_col)
+        horizon_ms = (
+            _floor_to_hop_ms(_epoch_ms(max_ts), hop_ms) + hop_ms
+            if max_ts is not None
+            else 0
+        )
+        horizon = _flink_timestamp_literal(horizon_ms)
+
         window_queries: List[Tuple[List[str], str]] = [
-            self._hop_window_query(view_name, timestamp_col, window, hop_size, aggs)
+            self._cutoff_window_query(
+                view_name, timestamp_col, horizon, horizon_ms, hop_ms, window, aggs
+            )
             for window, aggs in window_to_aggs.items()
         ]
 
@@ -778,51 +845,91 @@ class FlinkAggregationNode(DAGNode):
 
         return self._join_window_results(timestamp_col, window_queries)
 
-    def _hop_window_query(
+    def _max_timestamp(self, view_name: str, timestamp_col: str) -> Optional[datetime]:
+        """Fetch ``MAX(timestamp_col)`` from the view as a Python timestamp.
+
+        Collected eagerly (one cheap aggregation) so the hop-aligned cutoff can
+        be computed at millisecond precision in Python; returns ``None`` for an
+        empty input.
+        """
+        query = (
+            f"SELECT MAX({_quote_identifier(timestamp_col)}) AS {_quote_identifier('_max_ts')} "
+            f"FROM {_quote_identifier(view_name)}"
+        )
+        rows = list(self.table_env.sql_query(query).execute().collect())
+        if not rows or rows[0][0] is None:
+            return None
+        return rows[0][0]
+
+    def _cutoff_window_query(
         self,
         view_name: str,
         timestamp_col: str,
+        horizon: str,
+        horizon_ms: int,
+        hop_ms: int,
         window: timedelta,
-        hop_size: timedelta,
         aggregations: List[Aggregation],
     ) -> Tuple[List[str], str]:
-        """Build one HOP windowing query, returning (feature_columns, sql)."""
+        """Build one trailing-window aggregation at the cutoff.
+
+        Returns ``(feature_columns, sql)``. The query groups by the entity keys
+        over every row with a non-null key (matching the shared tiling path,
+        whose pandas ``groupby`` drops null keys), aggregates each feature only
+        over the trailing window via :func:`_flink_cutoff_aggregate_expr`, and
+        carries the horizon as the event timestamp. Every entity therefore gets
+        exactly one row at the common cutoff -- including entities with no events
+        in the window.
+
+        The window includes events whose hop ends after ``horizon - window``,
+        matching the shared tiling path, which keeps the hops whose ``tile_end``
+        lands in ``(horizon - window, horizon]``. That lower edge is the
+        hop-aligned ``floor(horizon - window)``: a raw ``ts > horizon - window``
+        bound would drop events that sit earlier in the boundary hop but whose
+        hop is still inside the window. Both bounds are hop-aligned millisecond
+        literals computed in Python.
+        """
         feature_columns = [agg.resolved_name(window) for agg in aggregations]
+        window_ms = int(window.total_seconds() * 1000)
+        window_lower = _flink_timestamp_literal(
+            _floor_to_hop_ms(horizon_ms - window_ms, hop_ms)
+        )
+        window_predicate = (
+            f"{_quote_identifier(timestamp_col)} >= {window_lower} "
+            f"AND {_quote_identifier(timestamp_col)} <= {horizon}"
+        )
+
         select_exprs = [_quote_identifier(key) for key in self.group_keys]
-        select_exprs.append(f"window_end AS {_quote_identifier(timestamp_col)}")
+        select_exprs.append(f"{horizon} AS {_quote_identifier(timestamp_col)}")
         for agg in aggregations:
             select_exprs.append(
-                _flink_aggregate_expr(
-                    agg.function, agg.column, agg.resolved_name(window)
+                _flink_cutoff_aggregate_expr(
+                    agg.function,
+                    agg.column,
+                    agg.resolved_name(window),
+                    window_predicate,
                 )
             )
 
-        group_by = ", ".join(
-            [
-                *(_quote_identifier(key) for key in self.group_keys),
-                "window_start",
-                "window_end",
-            ]
-        )
-        query = (
-            f"SELECT {', '.join(select_exprs)} "
-            f"FROM TABLE(HOP("
-            f"TABLE {_quote_identifier(view_name)}, "
-            f"DESCRIPTOR({_quote_identifier(timestamp_col)}), "
-            f"{_flink_interval_seconds(hop_size)}, "
-            f"{_flink_interval_seconds(window)})) "
-            f"GROUP BY {group_by}"
-        )
+        query = f"SELECT {', '.join(select_exprs)} FROM {_quote_identifier(view_name)}"
+        if self.group_keys:
+            not_null = " AND ".join(
+                f"{_quote_identifier(key)} IS NOT NULL" for key in self.group_keys
+            )
+            query += (
+                f" WHERE {not_null} "
+                f"GROUP BY {', '.join(_quote_identifier(k) for k in self.group_keys)}"
+            )
         return feature_columns, query
 
     def _join_window_results(
         self, timestamp_col: str, window_queries: List[Tuple[List[str], str]]
     ) -> DAGValue:
-        """Full-outer-join per-window HOP results on entity keys + timestamp.
+        """Full-outer-join per-window cutoff results on entity keys + timestamp.
 
-        Different window sizes share the same hop grid, so their ``window_end``
-        boundaries align; joining on (entity keys, timestamp) reproduces the
-        outer-merge the Spark and Ray engines perform across windows.
+        Every window is evaluated at the same cutoff (the tiling horizon), so
+        their timestamps align; joining on (entity keys, timestamp) reproduces
+        the outer-merge the Spark and Ray engines perform across windows.
         """
         join_keys = [*self.group_keys, timestamp_col]
         aliases: List[str] = []
