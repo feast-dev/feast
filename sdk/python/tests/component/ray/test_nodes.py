@@ -221,10 +221,79 @@ def test_ray_tiled_aggregation_node_keeps_created_timestamp(
     node.add_input(DummyInputNode("input_node", input_value))
     mock_context.node_outputs = {"input_node": input_value}
 
-    result_df = node.execute(mock_context).data.to_pandas().set_index("driver_id")
+    result_df = node.execute(mock_context).data.to_pandas()
 
-    expected = sample_data.groupby("driver_id")["created"].max()
-    assert (result_df["created"] == expected.loc[result_df.index]).all()
+    # Tiling is distributed per entity via groupby().map_groups(), which returns
+    # Arrow-backed dtypes; normalize to numpy before comparing values.
+    result_created = (
+        result_df.assign(driver_id=result_df["driver_id"].astype("int64"))
+        .set_index("driver_id")["created"]
+        .astype("datetime64[ns]")
+        .sort_index()
+    )
+    expected = (
+        sample_data.groupby("driver_id")["created"]
+        .max()
+        .astype("datetime64[ns]")
+        .sort_index()
+    )
+    expected.index = expected.index.astype("int64")
+    pd.testing.assert_series_equal(result_created, expected, check_names=False)
+
+
+def test_ray_tiled_aggregation_distributes_per_entity(
+    ray_session, ray_config, mock_context
+):
+    """Distributed map_groups must compute each entity's window independently."""
+    now = datetime.now()
+    data = pd.DataFrame(
+        [
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=10),
+                "conv_rate": 1.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=20),
+                "conv_rate": 2.0,
+            },
+            {
+                "driver_id": 2,
+                "event_timestamp": now - timedelta(minutes=5),
+                "conv_rate": 10.0,
+            },
+            {
+                "driver_id": 3,
+                "event_timestamp": now - timedelta(minutes=30),
+                "conv_rate": 7.0,
+            },
+        ]
+    )
+    input_value = DAGValue(data=ray.data.from_pandas(data), format=DAGFormat.RAY)
+    node = RayAggregationNode(
+        name="aggregation",
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        group_by_keys=["driver_id"],
+        timestamp_col="event_timestamp",
+        config=ray_config,
+        enable_tiling=True,
+        hop_size=timedelta(hours=1),
+    )
+    node.add_input(DummyInputNode("input_node", input_value))
+    mock_context.node_outputs = {"input_node": input_value}
+
+    result_df = node.execute(mock_context).data.to_pandas()
+    sums = {
+        int(row.driver_id): round(float(row.sum_conv_rate_86400s), 6)
+        for row in result_df.itertuples()
+    }
+    # The 1-day window covers all of each entity's events; entities stay separate.
+    assert sums == {1: 3.0, 2: 10.0, 3: 7.0}
 
 
 def test_ray_join_node(ray_session, ray_config, mock_context, sample_data, column_info):
