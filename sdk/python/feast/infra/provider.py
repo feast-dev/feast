@@ -55,12 +55,14 @@ def _sequence_read_kwargs(
 ) -> Dict[str, Any]:
     """Return the sequence arguments to forward to get_online_features.
 
-    Returns nothing when all three are at their defaults, so latest-value reads
-    keep the call shape that providers and online stores written before these
-    arguments existed accept. A sequence read forwards all three, so an
-    extension without sequence support fails instead of returning latest values.
+    Returns nothing for a latest-value read: a sequence_length of 0 or 1, no
+    offset and "desc" order. 0 is what gRPC clients that predate these fields
+    send. Those reads keep the call shape that providers and online stores
+    written before these arguments existed accept. A sequence read forwards all
+    three, so an extension without sequence support fails instead of returning
+    latest values.
     """
-    if (sequence_length, sequence_offset, sequence_order) == (1, 0, "desc"):
+    if sequence_length in (0, 1) and sequence_offset == 0 and sequence_order == "desc":
         return {}
     return {
         "sequence_length": sequence_length,

@@ -2,19 +2,25 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pandas as pd
 import pytest
 
 from feast import Entity, FeatureStore, FeatureView, Field, OnlineConfig, ValueType
 from feast.errors import SequenceReadNotSupported
+from feast.infra.contrib.grpc_server import GrpcFeatureServer
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
 from feast.infra.passthrough_provider import PassthroughProvider
 from feast.online_response import OnlineResponse
-from feast.protos.feast.serving.ServingService_pb2 import GetOnlineFeaturesResponse
+from feast.protos.feast.serving.ServingService_pb2 import (
+    FeatureList,
+    GetOnlineFeaturesRequest,
+    GetOnlineFeaturesResponse,
+)
+from feast.protos.feast.types.Value_pb2 import RepeatedValue
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import RepoConfig
 from feast.types import Float32, Int64
@@ -260,6 +266,16 @@ def test_get_online_features_keeps_previous_extension_signature(
             store.get_online_features(
                 features=["event_latest:event_value"],
                 entity_rows=[{"event_id": 1}],
+            )
+            # gRPC clients that predate the sequence fields send sequence_length 0.
+            with patch("feast.infra.contrib.grpc_server.threading.Timer"):
+                grpc_server = GrpcFeatureServer(store)
+            grpc_server.GetOnlineFeatures(
+                GetOnlineFeaturesRequest(
+                    features=FeatureList(val=["event_latest:event_value"]),
+                    entities={"event_id": RepeatedValue(val=[ValueProto(int64_val=1)])},
+                ),
+                MagicMock(),
             )
         with patch.object(
             SqliteOnlineStore, "get_online_features", previous_online_store
