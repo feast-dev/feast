@@ -229,12 +229,13 @@ class SqliteOnlineStore(OnlineStore):
 
     _conn: Optional[sqlite3.Connection] = None
     _table_has_value_num: Optional[Dict[str, bool]] = None
-    # Searches build their index in the connection's temp schema
-    # (temp.vec_table / temp.search_table) and then query it. The connection is
-    # shared across threads (the feature server runs searches in a thread pool),
-    # so a search holds this lock from building its index until it has fetched
-    # its rows; otherwise a concurrent search could replace the index in between.
-    _search_lock = threading.Lock()
+    # The connection, and with it the open transaction and the temp schema, is
+    # shared across threads (the feature server runs searches and writes in a
+    # thread pool). A write holds this lock for its whole transaction, so a search
+    # can't commit or roll back part of a batch. A search holds it from building
+    # its index (temp.vec_table / temp.search_table) until it has fetched its rows,
+    # so another search can't replace the index in between.
+    _transaction_lock = threading.Lock()
 
     @staticmethod
     def _get_db_path(config: RepoConfig) -> str:
@@ -334,7 +335,7 @@ class SqliteOnlineStore(OnlineStore):
             f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
         )
 
-        with conn:
+        with self._transaction_lock, conn:
             for entity_key, values, timestamp, created_ts in data:
                 entity_key_bin = serialize_entity_key(
                     entity_key,
@@ -575,7 +576,7 @@ class SqliteOnlineStore(OnlineStore):
         )
         vector_field = _get_vector_field(table)
 
-        with self._search_lock:
+        with self._transaction_lock:
             _build_vec_table(conn, table_name, vector_field, vector_field_length)
 
             # Have to join this with the main table to get the feature name and entity_key
@@ -703,7 +704,7 @@ class SqliteOnlineStore(OnlineStore):
             table_name, alias="fv2"
         ).translate(filters)
 
-        with self._search_lock:
+        with self._transaction_lock:
             if online_store.vector_enabled:
                 query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
                 _build_vec_table(conn, table_name, vector_field, vector_field_length)

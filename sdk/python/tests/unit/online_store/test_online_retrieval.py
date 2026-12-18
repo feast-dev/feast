@@ -1219,6 +1219,81 @@ def test_sqlite_get_online_documents_v2_search_overlapping_views(monkeypatch) ->
         assert other_search["notes"] == ["note 0", "note 1"]
 
 
+def test_sqlite_search_overlapping_failed_write_batch() -> None:
+    """A search during a write batch doesn't commit the rows written so far."""
+    runner = CliRunner()
+    with runner.local_repo(
+        get_example_repo("example_feature_repo_1.py"), "file"
+    ) as store:
+        store.config.online_store.text_search_enabled = True
+        document_embeddings_fv = store.get_feature_view(name="document_embeddings")
+        provider = store._get_provider()
+
+        def document(item_id: int, title: str, event_ts: Any) -> tuple:
+            return (
+                EntityKeyProto(
+                    join_keys=["item_id"],
+                    entity_values=[ValueProto(int64_val=item_id)],
+                ),
+                {
+                    "content": ValueProto(string_val="a sentence"),
+                    "title": ValueProto(string_val=title),
+                },
+                event_ts,
+                _utc_now(),
+            )
+
+        def write(data: list, progress=None) -> None:
+            provider.online_write_batch(
+                config=store.config,
+                table=document_embeddings_fv,
+                data=data,
+                progress=progress,
+            )
+
+        def search_titles() -> list[str]:
+            result = store.retrieve_online_documents_v2(
+                features=["document_embeddings:content", "document_embeddings:title"],
+                query_string="sentence",
+                top_k=10,
+            ).to_dict()
+            return sorted(result["title"])
+
+        write([document(0, "original", _utc_now())])
+
+        # Start a search once the first row of the batch is written. If it can run
+        # inside the batch's transaction it finishes before the last row fails. If
+        # it has to wait, the join times out and it runs after the rollback.
+        search: dict[str, Any] = {}
+
+        def run_search() -> None:
+            try:
+                search["titles"] = search_titles()
+            except Exception as e:
+                search["error"] = e
+
+        def overlap_search(_: int) -> None:
+            if "thread" not in search:
+                search["thread"] = threading.Thread(target=run_search)
+                search["thread"].start()
+                search["thread"].join(timeout=2)
+
+        with pytest.raises(AttributeError):
+            write(
+                [
+                    document(0, "rewritten", _utc_now()),
+                    document(1, "added", _utc_now()),
+                    document(2, "invalid", None),  # fails without a timestamp
+                ],
+                progress=overlap_search,
+            )
+        search["thread"].join(timeout=30)
+
+        assert "error" not in search
+        assert search["titles"] == ["original"]
+        assert search_titles() == ["original"]
+
+
 @pytest.mark.skipif(
     sys.version_info[0:2] != (3, 10),
     reason="Only works on Python 3.10",
