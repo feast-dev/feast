@@ -665,6 +665,27 @@ class TestRemoteOnlineStoreGetOnlineFeatures:
                 project="test_project",
             )
 
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_sequence_read_against_older_server_raises(
+        self, mock_get, remote_store, config, server_response_json
+    ):
+        """A server that ignores sequence_length returns latest values without
+        timestamp columns. That must fail instead of passing them on."""
+        mock_resp = Mock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = server_response_json
+        mock_get.return_value = mock_resp
+
+        with pytest.raises(RuntimeError, match="ignored sequence_length"):
+            remote_store.get_online_features(
+                config=config,
+                features=["fv:f1"],
+                entity_rows=[{"user_id": 1}],
+                registry=Mock(),
+                project="test_project",
+                sequence_length=5,
+            )
+
     # ── full_feature_names passthrough ────────────────────────────────
 
     @patch("feast.infra.online_stores.remote.get_remote_online_features")

@@ -69,7 +69,10 @@ from feast.type_map import (
     feast_value_type_to_python_type,
     python_values_to_proto_values,
 )
-from feast.utils import _get_feature_view_vector_field_metadata
+from feast.utils import (
+    SEQUENCE_TIMESTAMPS_SUFFIX,
+    _get_feature_view_vector_field_metadata,
+)
 from feast.value_type import ValueType
 
 logger = logging.getLogger(__name__)
@@ -298,6 +301,18 @@ class RemoteOnlineStore(OnlineStore):
             )
 
         resp_json = response.json()
+        # A feature server without sequence support ignores the sequence fields
+        # and returns latest values. A server with it returns timestamp columns or
+        # rejects the request, so their absence means the server is too old.
+        feature_names = resp_json.get("metadata", {}).get("feature_names", [])
+        if sequence_length > 1 and not any(
+            name.endswith(SEQUENCE_TIMESTAMPS_SUFFIX) for name in feature_names
+        ):
+            raise RuntimeError(
+                "The remote feature server ignored sequence_length and returned "
+                "latest values. Upgrade it to a Feast version that supports "
+                "sequence reads."
+            )
         return self._build_online_response_from_json(resp_json)
 
     def _build_online_response_from_json(

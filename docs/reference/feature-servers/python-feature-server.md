@@ -197,7 +197,7 @@ curl -X POST \
   }' | jq
 ```
 
-For feature views with `online_config` mode `"sequence"`, set `sequence_length` to get the last N events per entity. Each value is then a list, and a `<feature>__timestamps` column holds the event time of each value in Unix seconds. `sequence_offset` skips events for paging, and `sequence_order` is `"desc"` (newest first, the default) or `"asc"`. A `sequence_length` above 1 on a feature view without sequence mode returns a 422 error. The gRPC `GetOnlineFeaturesRequest` has the same three fields.
+For feature views with `online_config` mode `"sequence"`, set `sequence_length` to get the last N events per entity. Each value is then a list, and a `<feature>__timestamps` column holds the event time of each value in Unix seconds. Every feature of a feature view gets the same timestamps list. In the gRPC response the timestamps are `unix_timestamp_val` values inside a `list_val`, and the Python SDK's `OnlineResponse.to_dict()` returns them as timezone-aware `datetime` objects. `sequence_offset` skips events for paging, and `sequence_order` is `"desc"` (newest first, the default) or `"asc"`. Feature views without sequence mode in the same request return their latest value; a 422 error is returned only when no requested feature view uses sequence mode. The gRPC `GetOnlineFeaturesRequest` has the same three fields.
 
 ```
 curl -X POST \

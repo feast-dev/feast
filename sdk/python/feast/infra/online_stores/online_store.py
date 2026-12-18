@@ -591,7 +591,11 @@ class OnlineStore(ABC):
         sequence_order: str,
     ) -> Tuple[List, List]:
         """Check the sequence arguments, then split grouped_refs into
-        latest-mode and sequence-mode feature views."""
+        latest-mode and sequence-mode feature views.
+
+        Latest-mode views ignore the sequence arguments, so one request can mix
+        both. A sequence_length above 1 with no sequence-mode view raises.
+        """
         if sequence_length < 0:
             raise ValueError("sequence_length must not be negative.")
         if sequence_offset < 0:
@@ -607,7 +611,7 @@ class OnlineStore(ABC):
             else:
                 latest_refs.append((table, requested_features))
 
-        if sequence_length > 1 and latest_refs:
+        if sequence_length > 1 and latest_refs and not sequence_refs:
             raise SequenceReadNotSupported([table.name for table, _ in latest_refs])
         return latest_refs, sequence_refs
 

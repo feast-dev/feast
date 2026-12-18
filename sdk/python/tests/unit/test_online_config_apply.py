@@ -195,6 +195,12 @@ def test_get_online_features_reads_sequences(tmp_path: Path) -> None:
                 features=["event_sequence:event_value"],
                 entity_rows=[{"event_id": 1}],
             ).to_dict()
+            mixed = store.get_online_features(
+                features=["event_sequence:event_value", "event_latest:event_value"],
+                entity_rows=[{"event_id": 1}],
+                sequence_length=2,
+                full_feature_names=True,
+            ).to_dict()
 
         assert sequences == {
             "event_id": [1, 2],
@@ -204,6 +210,12 @@ def test_get_online_features_reads_sequences(tmp_path: Path) -> None:
         assert latest == {"event_id": [1], "event_value": [2.0]}
         assert online_read_sequence.call_args_list[0].kwargs["order"] == "asc"
         assert online_read_sequence.call_args_list[1].kwargs["limit"] == 1
+        assert mixed == {
+            "event_id": [1],
+            "event_sequence__event_value": [[2.0, 1.0]],
+            "event_sequence__event_value__timestamps": [[t2, t1]],
+            "event_latest__event_value": [None],
+        }
 
         with pytest.raises(SequenceReadNotSupported, match="event_latest"):
             store.get_online_features(

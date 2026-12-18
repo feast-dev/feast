@@ -4142,7 +4142,8 @@ class FeatureStore:
             sequence_length: The number of events to return per entity for feature views with
                 online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
                 feature value is a list, with a "<feature>__timestamps" list of event times next to
-                it. Feature views without sequence mode raise an error when this is above 1.
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
             sequence_offset: The number of events to skip per entity, for paging through a sequence.
             sequence_order: "desc" for newest first, "asc" for oldest first.
 
@@ -4244,7 +4245,8 @@ class FeatureStore:
             sequence_length: The number of events to return per entity for feature views with
                 online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
                 feature value is a list, with a "<feature>__timestamps" list of event times next to
-                it. Feature views without sequence mode raise an error when this is above 1.
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
             sequence_offset: The number of events to skip per entity, for paging through a sequence.
             sequence_order: "desc" for newest first, "asc" for oldest first.
 
