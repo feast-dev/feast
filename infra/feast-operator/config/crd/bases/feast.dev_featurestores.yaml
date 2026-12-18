@@ -5017,8 +5017,10 @@ spec:
                             type: array
                           packages:
                             description: Packages is the list of pip requirements
-                              to install.
+                              to install (PEP 508 / pip requirement strings).
                             items:
+                              minLength: 1
+                              pattern: ^[^-].*$
                               type: string
                             maxItems: 50
                             minItems: 1
@@ -12922,8 +12924,10 @@ spec:
                                 type: array
                               packages:
                                 description: Packages is the list of pip requirements
-                                  to install.
+                                  to install (PEP 508 / pip requirement strings).
                                 items:
+                                  minLength: 1
+                                  pattern: ^[^-].*$
                                   type: string
                                 maxItems: 50
                                 minItems: 1

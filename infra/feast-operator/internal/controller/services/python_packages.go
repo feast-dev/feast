@@ -17,6 +17,7 @@ limitations under the License.
 package services
 
 import (
+	"fmt"
 	"strings"
 
 	feastdevv1 "github.com/feast-dev/feast/infra/feast-operator/api/v1"
@@ -36,17 +37,18 @@ const (
 
 // Fixed installer script. Package requirements are passed as argv after $0 so
 // shell metacharacters in requirements stay literal ("$@" is not re-parsed).
-// Mount path must stay in sync with pythonPackagesMountPath.
+// "--" ends installer option parsing so a leading-dash CR entry cannot override
+// --target / other flags. Mount path must stay in sync with pythonPackagesMountPath.
 const pythonPackagesInstallScript = `set -euo pipefail
 TARGET="/opt/feast/user-packages"
 mkdir -p "$TARGET"
 echo "Installing Python packages into $TARGET..."
 if command -v uv >/dev/null 2>&1; then
-  uv pip install --target "$TARGET" --no-cache-dir "$@"
+  uv pip install --target "$TARGET" --no-cache-dir -- "$@"
 elif python3 -m pip --version >/dev/null 2>&1; then
-  python3 -m pip install --target "$TARGET" --no-cache-dir "$@"
+  python3 -m pip install --target "$TARGET" --no-cache-dir -- "$@"
 elif python -m pip --version >/dev/null 2>&1; then
-  python -m pip install --target "$TARGET" --no-cache-dir "$@"
+  python -m pip install --target "$TARGET" --no-cache-dir -- "$@"
 else
   echo "Error: neither uv nor pip is available in the image" >&2
   exit 1
@@ -64,6 +66,32 @@ func (feast *FeastServices) getPythonPackagesConfig() *feastdevv1.PythonPackages
 		return nil
 	}
 	return cfg
+}
+
+// validatePythonPackagesConfig ensures CR package entries are pip requirements,
+// not installer options (e.g. leading "-") that could change --target.
+func (feast *FeastServices) validatePythonPackagesConfig() error {
+	cfg := feast.getPythonPackagesConfig()
+	if cfg == nil {
+		return nil
+	}
+	return validatePythonPackageRequirements(cfg.Packages)
+}
+
+func validatePythonPackageRequirements(packages []string) error {
+	for _, pkg := range packages {
+		trimmed := strings.TrimSpace(pkg)
+		if trimmed == "" {
+			return fmt.Errorf("services.runtime.pythonPackages.packages entries must be non-empty")
+		}
+		if strings.HasPrefix(trimmed, "-") {
+			return fmt.Errorf(
+				"services.runtime.pythonPackages.packages entry %q must be a pip requirement, not an installer option",
+				pkg,
+			)
+		}
+	}
+	return nil
 }
 
 // setPythonPackagesInitContainer adds the feast-pip-install init container.

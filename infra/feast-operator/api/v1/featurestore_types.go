@@ -593,9 +593,12 @@ type RuntimeConfig struct {
 
 // PythonPackagesConfig configures pip package installation at FeatureStore pod start.
 type PythonPackagesConfig struct {
-	// Packages is the list of pip requirements to install.
+	// Packages is the list of pip requirements to install (PEP 508 / pip requirement strings).
+	// Entries must not start with "-" so they cannot be interpreted as installer options.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^[^-].*$`
 	Packages []string `json:"packages"`
 	// Env is environment variables for the feast-pip-install init container.
 	// +optional

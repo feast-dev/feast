@@ -115,6 +115,7 @@ var _ = Describe("PythonPackages", func() {
 		Expect(cmd[0:4]).To(Equal([]string{"bash", "-c", pythonPackagesInstallScript, feastPipInstallContainerName}))
 		Expect(cmd[4:]).To(Equal([]string{"feast[trino]==0.69.0", "scikit-learn>=1.3"}))
 		Expect(pythonPackagesInstallScript).NotTo(ContainSubstring("feast[trino]"))
+		Expect(pythonPackagesInstallScript).To(ContainSubstring(`--no-cache-dir -- "$@"`))
 
 		Expect(hasVolume(podSpec.Volumes, pythonPackagesVolumeName)).To(BeTrue())
 
@@ -269,7 +270,46 @@ var _ = Describe("PythonPackages helpers", func() {
 		}))
 		Expect(cmd[2]).NotTo(ContainSubstring(evil))
 		Expect(cmd[2]).NotTo(ContainSubstring("feast[trino]"))
+		Expect(cmd[2]).To(ContainSubstring(`--no-cache-dir -- "$@"`))
 		Expect(podSpec.InitContainers[0].Args).To(BeEmpty())
+	})
+
+	It("validatePythonPackageRequirements should reject empty and leading-dash entries", func() {
+		Expect(validatePythonPackageRequirements([]string{"feast[trino]==0.69.0", "scikit-learn>=1.3"})).To(Succeed())
+		Expect(validatePythonPackageRequirements([]string{"", "ok"})).To(MatchError(ContainSubstring("non-empty")))
+		Expect(validatePythonPackageRequirements([]string{"  "})).To(MatchError(ContainSubstring("non-empty")))
+		Expect(validatePythonPackageRequirements([]string{"--target=/tmp"})).To(MatchError(ContainSubstring("installer option")))
+		Expect(validatePythonPackageRequirements([]string{"-r", "/evil/requirements.txt"})).To(MatchError(ContainSubstring("installer option")))
+		Expect(validatePythonPackageRequirements([]string{"-e", "."})).To(MatchError(ContainSubstring("installer option")))
+	})
+
+	It("ApplyDefaults should reject leading-dash pythonPackages entries", func() {
+		fs := &feastdevv1.FeatureStore{
+			ObjectMeta: metav1.ObjectMeta{Name: "bad-pkgs", Namespace: DefaultNs},
+			Spec: feastdevv1.FeatureStoreSpec{
+				FeastProject: "testproject",
+				Services: &feastdevv1.FeatureStoreServices{
+					OnlineStore: &feastdevv1.OnlineStore{
+						Server: &feastdevv1.ServerConfigs{
+							ContainerConfigs: feastdevv1.ContainerConfigs{
+								DefaultCtrConfigs: feastdevv1.DefaultCtrConfigs{
+									Image: ptr.To("test-image:latest"),
+								},
+							},
+						},
+					},
+					Runtime: &feastdevv1.RuntimeConfig{
+						PythonPackages: &feastdevv1.PythonPackagesConfig{
+							Packages: []string{"--target=/tmp", "harmless"},
+						},
+					},
+				},
+			},
+		}
+		feast := &FeastServices{Handler: handler.FeastHandler{FeatureStore: fs}}
+		err := feast.ApplyDefaults()
+		Expect(err).To(MatchError(ContainSubstring("installer option")))
+		Expect(err).To(MatchError(ContainSubstring("--target=/tmp")))
 	})
 })
 

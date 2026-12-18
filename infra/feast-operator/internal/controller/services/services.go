@@ -46,6 +46,9 @@ import (
 func (feast *FeastServices) ApplyDefaults() error {
 	ApplyDefaultsToStatus(feast.Handler.FeatureStore)
 	feast.applyMlflowDefaults()
+	if err := feast.validatePythonPackagesConfig(); err != nil {
+		return err
+	}
 	if err := feast.setTlsDefaults(); err != nil {
 		return err
 	}
