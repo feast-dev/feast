@@ -1,18 +1,20 @@
 """Integration tests for the sequence keys that online_append writes to Redis:
-materialization keeps the right events, and delete_table and teardown remove
-the keys only in their own project.
+materialization keeps the right events, get_online_features pages through them,
+and delete_table and teardown remove the keys only in their own project.
 
 Run with: pytest --integration sdk/python/tests/integration/online_store/test_redis_sequence_cleanup.py
 """
 
+import asyncio
 import shutil
 from datetime import datetime, timezone
+from typing import Any, Dict
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from feast import Entity, FeatureView, Field, FileSource, OnlineConfig
+from feast import Entity, FeatureStore, FeatureView, Field, FileSource, OnlineConfig
 from feast.infra.common.materialization_job import (
     MaterializationJobStatus,
     MaterializationTask,
@@ -175,3 +177,54 @@ def test_materialize_duplicate_rows_keeps_older_events(redis_port, tmp_path):
         for member in client.zrange(key, 0, -1)
     ]
     assert trips == [1, 2]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not shutil.which("docker"), reason="Docker not available")
+def test_get_online_features_pages_through_sequence(redis_port, tmp_path):
+    """Read a page of events through FeatureStore, sync and async, with full
+    feature names."""
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    view = FeatureView(
+        name="trips",
+        entities=[driver],
+        schema=[Field(name="driver_id", dtype=Int64), Field(name="trips", dtype=Int64)],
+        source=FileSource(path="unused.parquet", timestamp_field="event_timestamp"),
+        online_config=OnlineConfig(mode="sequence", write_mode="append"),
+    )
+    store = FeatureStore(
+        config=RepoConfig(
+            project="demo",
+            provider="local",
+            online_store=RedisOnlineStoreConfig(
+                connection_string=f"localhost:{redis_port}"
+            ),
+            registry=str(tmp_path / "registry.db"),
+            entity_key_serialization_version=3,
+        )
+    )
+    store.apply([driver, view])
+    times = [datetime(2026, 7, 1, hour, tzinfo=timezone.utc) for hour in (9, 10, 11)]
+    store.write_to_online_store(
+        "trips",
+        pd.DataFrame(
+            {"driver_id": [1001] * 3, "trips": [1, 2, 3], "event_timestamp": times}
+        ),
+    )
+
+    # Newest first, skipping the newest event.
+    request: Dict[str, Any] = {
+        "features": ["trips:trips"],
+        "entity_rows": [{"driver_id": 1001}],
+        "full_feature_names": True,
+        "sequence_length": 2,
+        "sequence_offset": 1,
+    }
+    expected = {
+        "driver_id": [1001],
+        "trips__trips": [[2, 1]],
+        "trips__trips__timestamps": [[times[1], times[0]]],
+    }
+    assert store.get_online_features(**request).to_dict() == expected
+    response = asyncio.run(store.get_online_features_async(**request))
+    assert response.to_dict() == expected

@@ -38,7 +38,7 @@ from feast.infra.infra_object import Infra, InfraObject
 from feast.infra.offline_stores.offline_store import RetrievalJob
 from feast.infra.offline_stores.offline_utils import get_offline_store_from_config
 from feast.infra.online_stores.helpers import get_online_store_from_config
-from feast.infra.provider import Provider
+from feast.infra.provider import Provider, _sequence_read_kwargs
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.supported_async_methods import ProviderAsyncMethods
 from feast.online_config import uses_append_write_mode
@@ -385,6 +385,9 @@ class PassthroughProvider(Provider):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         return self.online_store.get_online_features(
             config=config,
@@ -394,6 +397,7 @@ class PassthroughProvider(Provider):
             project=project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
     async def get_online_features_async(
@@ -408,6 +412,9 @@ class PassthroughProvider(Provider):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         return await self.online_store.get_online_features_async(
             config=config,
@@ -417,6 +424,7 @@ class PassthroughProvider(Provider):
             project=project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
     async def online_read_async(

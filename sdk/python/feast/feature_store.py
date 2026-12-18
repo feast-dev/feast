@@ -89,7 +89,12 @@ from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
 )
-from feast.infra.provider import Provider, RetrievalJob, get_provider
+from feast.infra.provider import (
+    Provider,
+    RetrievalJob,
+    _sequence_read_kwargs,
+    get_provider,
+)
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
 from feast.infra.registry.sql import SqlRegistry
@@ -4111,6 +4116,9 @@ class FeatureStore:
         ],
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         """
         Retrieves the latest online feature data.
@@ -4131,6 +4139,13 @@ class FeatureStore:
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            sequence_length: The number of events to return per entity for feature views with
+                online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
+                feature value is a list, with a "<feature>__timestamps" list of event times next to
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
+            sequence_offset: The number of events to skip per entity, for paging through a sequence.
+            sequence_order: "desc" for newest first, "asc" for oldest first.
 
         Returns:
             OnlineResponse containing the feature data in records.
@@ -4165,6 +4180,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         # Auto-log to MLflow if configured
@@ -4203,6 +4219,9 @@ class FeatureStore:
         ],
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         """
         [Alpha] Retrieves the latest online feature data asynchronously.
@@ -4223,6 +4242,13 @@ class FeatureStore:
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            sequence_length: The number of events to return per entity for feature views with
+                online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
+                feature value is a list, with a "<feature>__timestamps" list of event times next to
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
+            sequence_offset: The number of events to skip per entity, for paging through a sequence.
+            sequence_order: "desc" for newest first, "asc" for oldest first.
 
         Returns:
             OnlineResponse containing the feature data in records.
@@ -4242,6 +4268,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         try:
