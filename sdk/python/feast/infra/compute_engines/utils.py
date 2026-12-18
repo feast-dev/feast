@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from feast.data_source import DataSource
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
@@ -8,6 +8,11 @@ from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
     infer_event_timestamp_from_entity_df,
 )
+from feast.infra.online_stores.online_store import OnlineStore
+from feast.online_config import uses_append_write_mode
+from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
+from feast.protos.feast.types.Value_pb2 import Value as ValueProto
+from feast.repo_config import RepoConfig
 
 ENTITY_TS_ALIAS = "__entity_event_timestamp"
 ENTITY_ROW_ID = "__feast_entity_row_id"
@@ -89,3 +94,19 @@ def create_offline_store_retrieval_job(
         )
 
     return retrieval_job
+
+
+def write_rows_to_online_store(
+    online_store: OnlineStore,
+    config: RepoConfig,
+    feature_view: Any,
+    data: List[
+        Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
+    ],
+    progress: Optional[Callable[[int], Any]] = None,
+) -> None:
+    """Append rows for sequence-mode feature views, and upsert them otherwise."""
+    if uses_append_write_mode(feature_view):
+        online_store.online_append(config, feature_view, data, progress)
+    else:
+        online_store.online_write_batch(config, feature_view, data, progress)

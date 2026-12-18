@@ -81,7 +81,13 @@ class LocalFeatureBuilder(FeatureBuilder):
 
     def build_dedup_node(self, view, input_node):
         column_info = self.get_column_info(view)
-        node = LocalDedupNode("dedup", column_info, self.backend, inputs=[input_node])
+        node = LocalDedupNode(
+            "dedup",
+            column_info,
+            self.backend,
+            inputs=[input_node],
+            keep=self._dedup_keep(view),
+        )
         self.nodes.append(node)
         return node
 

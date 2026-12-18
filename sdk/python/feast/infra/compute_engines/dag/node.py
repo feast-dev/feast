@@ -50,6 +50,15 @@ class DAGNode(ABC):
     @abstractmethod
     def execute(self, context: ExecutionContext) -> DAGValue: ...
 
+    def validate_incremental(self, context: ExecutionContext) -> None:
+        if (
+            self.inputs
+            and type(self).execute_incremental is DAGNode.execute_incremental
+        ):
+            raise NotImplementedError(
+                f"DAGNode '{self.name}' does not support incremental execution"
+            )
+
     def initialize_incremental(
         self, context: ExecutionContext, primary_keys: tuple[str, ...]
     ) -> None:

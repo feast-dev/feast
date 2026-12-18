@@ -64,6 +64,8 @@ class ExecutionPlan:
         context.node_states = {}
         context.incremental_initialized = False
         for node in self.nodes:
+            node.validate_incremental(context)
+        for node in self.nodes:
             if node.name not in primary_keys:
                 raise ValueError(f"Missing primary keys for node '{node.name}'")
             output = node.execute(context)

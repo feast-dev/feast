@@ -23,6 +23,7 @@ from feast.infra.compute_engines.utils import (
     ENTITY_TS_ALIAS,
     create_offline_store_retrieval_job,
     infer_entity_timestamp_column,
+    write_rows_to_online_store,
 )
 from feast.utils import _convert_arrow_to_proto
 
@@ -122,9 +123,8 @@ class LocalJoinNode(LocalNode):
         result = self.backend.to_arrow(joined_df)
         return ArrowTableValue(result)
 
-    def initialize_incremental(
-        self, context: ExecutionContext, primary_keys: tuple[str, ...]
-    ) -> None:
+    def validate_incremental(self, context: ExecutionContext) -> None:
+        super().validate_incremental(context)
         if len(self.inputs) != 2:
             raise ValueError(
                 f"Incremental join '{self.name}' requires exactly two inputs"
@@ -137,6 +137,10 @@ class LocalJoinNode(LocalNode):
             raise ValueError(
                 f"Incremental join '{self.name}' does not support an entity dataframe"
             )
+
+    def initialize_incremental(
+        self, context: ExecutionContext, primary_keys: tuple[str, ...]
+    ) -> None:
         output = context.node_outputs[self.name]
         output.assert_format(DAGFormat.ARROW)
         input_names = (self.inputs[0].name, self.inputs[1].name)
@@ -241,11 +245,17 @@ class LocalAggregationNode(LocalNode):
 
 class LocalDedupNode(LocalNode):
     def __init__(
-        self, name: str, column_info: ColumnInfo, backend: DataFrameBackend, inputs=None
+        self,
+        name: str,
+        column_info: ColumnInfo,
+        backend: DataFrameBackend,
+        inputs=None,
+        keep: int = 1,
     ):
         super().__init__(name, inputs=inputs)
         self.column_info = column_info
         self.backend = backend
+        self.keep = keep
 
     def execute(self, context: ExecutionContext) -> ArrowTableValue:
         input_table = self.get_single_table(context).data
@@ -266,7 +276,11 @@ class LocalDedupNode(LocalNode):
                 sort_keys.append(self.column_info.created_timestamp_column)
 
             df = self.backend.drop_duplicates(
-                df, keys=dedup_keys, sort_by=sort_keys, ascending=False
+                df,
+                keys=dedup_keys,
+                sort_by=sort_keys,
+                ascending=False,
+                keep=self.keep,
             )
         result = self.backend.to_arrow(df)
         output = ArrowTableValue(result)
@@ -450,9 +464,10 @@ class LocalOutputNode(LocalNode):
                 rows_to_write = _convert_arrow_to_proto(
                     batch, self.feature_view, join_key_to_value_type
                 )
-                online_store.online_write_batch(
+                write_rows_to_online_store(
+                    online_store,
                     config=context.repo_config,
-                    table=self.feature_view,
+                    feature_view=self.feature_view,
                     data=rows_to_write,
                     progress=lambda x: None,
                 )

@@ -73,6 +73,57 @@ interface FeatureServiceMetric {
   max_null_rate: number;
 }
 
+interface ConsistencyRequest {
+  project: string;
+  feature_service_name: string;
+  start_date?: string;
+  end_date?: string;
+  sample_rate?: number;
+  tolerance?: number;
+}
+
+interface ConsistencySample {
+  online: number | string | boolean | null;
+  offline: number | string | boolean | null;
+  delta: number | null;
+  status: string;
+  reason: string;
+  // request id, entity join keys and the log timestamp vary by feature service.
+  [key: string]: unknown;
+}
+
+interface ConsistencyFeatureResult {
+  total: number;
+  matches: number;
+  mismatches: number;
+  online_null_offline_present: number;
+  online_present_offline_null: number;
+  both_null: number;
+  comparable: number;
+  null_divergence: number;
+  match_rate: number | null;
+  cause_breakdown?: Record<string, number>;
+  samples?: ConsistencySample[];
+}
+
+interface ConsistencyResult {
+  status: "success" | "skipped";
+  reason?: string;
+  feature_service: string;
+  project?: string;
+  rows_compared?: number;
+  sample_rate?: number;
+  features?: Record<string, ConsistencyFeatureResult>;
+  uncompared_features?: string[];
+  uncompared_reason?: string | null;
+  overall_consistency_score?: number | null;
+  total_comparable?: number;
+  total_matches?: number;
+  total_null_divergence?: number;
+  total_cells?: number;
+  duration_ms?: number;
+}
+
 interface MonitoringFilters {
   project: string;
   feature_view_name?: string;
@@ -119,6 +170,16 @@ class MonitoringApiError extends Error {
   }
 }
 
+// Feast may serialize NaN/Infinity (invalid JSON) for unpopulated metrics;
+// coerce them to null before parsing.
+const parseLenientJson = <T>(text: string): T =>
+  JSON.parse(
+    text
+      .replace(/:\s*NaN/g, ": null")
+      .replace(/:\s*Infinity/g, ": null")
+      .replace(/:\s*-Infinity/g, ": null"),
+  );
+
 const fetchMonitoring = async <T>(
   baseUrl: string,
   path: string,
@@ -140,12 +201,7 @@ const fetchMonitoring = async <T>(
       `Failed to fetch ${path}: ${res.status} ${res.statusText}`,
     );
   }
-  const text = await res.text();
-  const sanitized = text
-    .replace(/:\s*NaN/g, ": null")
-    .replace(/:\s*Infinity/g, ": null")
-    .replace(/:\s*-Infinity/g, ": null");
-  return JSON.parse(sanitized);
+  return parseLenientJson<T>(await res.text());
 };
 
 const isServiceUnavailable = (error: unknown): boolean =>
@@ -304,6 +360,35 @@ const useComputeMetrics = () => {
   );
 };
 
+const useConsistencyCheck = () => {
+  const { apiBaseUrl } = useContext(MonitoringContext);
+  const { fetchOptions } = useDataMode();
+  return useMutation<ConsistencyResult, Error, ConsistencyRequest>(
+    async (body: ConsistencyRequest) => {
+      const res = await fetch(`${apiBaseUrl}/monitoring/consistency`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...fetchOptions?.headers,
+        },
+        credentials: fetchOptions?.credentials,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        let detail = `${res.status} ${res.statusText}`;
+        try {
+          const err = await res.json();
+          if (err?.detail) detail = err.detail;
+        } catch {
+          // response body was not JSON; keep the status-based message
+        }
+        throw new MonitoringApiError(res.status, detail);
+      }
+      return parseLenientJson<ConsistencyResult>(await res.text());
+    },
+  );
+};
+
 export {
   isServiceUnavailable,
   useFeatureMetrics,
@@ -311,6 +396,7 @@ export {
   useFeatureServiceMetrics,
   useBaselineMetrics,
   useComputeMetrics,
+  useConsistencyCheck,
 };
 export type {
   FeatureMetric,
@@ -319,4 +405,8 @@ export type {
   NumericHistogram,
   CategoricalHistogram,
   MonitoringFilters,
+  ConsistencyRequest,
+  ConsistencyResult,
+  ConsistencyFeatureResult,
+  ConsistencySample,
 };

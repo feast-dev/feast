@@ -111,6 +111,7 @@ class AthenaSource(DataSource):
             query=data_source.athena_options.query,
             description=data_source.description,
             tags=tags,
+            owner=data_source.owner,
             connection_ref=ConnectionRef.from_tags(tags),
         )
 
@@ -166,6 +167,7 @@ class AthenaSource(DataSource):
             date_partition_column=self.date_partition_column,
             description=self.description,
             tags=self.tags,
+            owner=self.owner,
             athena_options=self.athena_options.to_proto(),
         )
 

@@ -58,6 +58,7 @@ def initialize_inner_join_state(
                         f"Incremental join '{node_name}' {side_name} input "
                         f"is missing join key '{column}'"
                     )
+            side.key_for(row, join_keys)
     return IncrementalInnerJoinState(
         left=left,
         right=right,
@@ -80,7 +81,7 @@ def _affected_join_keys(
                     f"Incremental join '{node_name}' change is missing join key "
                     f"'{missing[0]}'"
                 )
-            affected.add(tuple(row[column] for column in join_keys))
+            affected.add(KeyedRows(join_keys).key_for(row))
     return affected
 
 

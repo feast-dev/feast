@@ -689,6 +689,10 @@ class Registry(BaseRegistry):
             updated_fv, "singleton"
         ):
             existing_proto.spec.singleton = getattr(updated_fv, "singleton")
+        # track_metrics is stored as an internal tag, which the tags update
+        # above has cleared.
+        if isinstance(updated_fv, OnDemandFeatureView) and updated_fv.track_metrics:
+            existing_proto.spec.tags[OnDemandFeatureView._TRACK_METRICS_TAG] = "true"
 
         # StreamFeatureView tiling configuration
         if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
@@ -1411,6 +1415,8 @@ class Registry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         registry_proto = self._get_registry_proto(
             project=project, allow_cache=allow_cache
@@ -1421,6 +1427,8 @@ class Registry(BaseRegistry):
             tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     @_synchronized_mutation
@@ -1682,7 +1690,11 @@ class Registry(BaseRegistry):
             for fv in self.cached_registry_proto.stream_feature_views
             if fv.spec.project == project
         }
-        lvs = {lv.spec.name: lv for lv in self.cached_registry_proto.label_views}
+        lvs = {
+            lv.spec.name: lv
+            for lv in self.cached_registry_proto.label_views
+            if lv.spec.project == project
+        }
         return {**odfvs, **fvs, **sfv, **lvs}
 
     def get_permission(

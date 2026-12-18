@@ -26,6 +26,7 @@ from feast.infra.compute_engines.utils import (
     create_offline_store_retrieval_job,
     find_entity_timestamp_column,
     infer_entity_timestamp_column,
+    write_rows_to_online_store,
 )
 from feast.utils import _convert_arrow_to_proto
 
@@ -599,15 +600,23 @@ class FlinkDedupNode(DAGNode):
         table_env: Any,
         split_num: int,
         inputs: Optional[List[DAGNode]] = None,
+        keep: int = 1,
+        streaming: bool = False,
     ) -> None:
         super().__init__(name, inputs=inputs)
         self.column_info = column_info
         self.table_env = table_env
         self.split_num = split_num
+        self.keep = keep
+        self.streaming = streaming
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.FLINK)
+        if self.keep > 1 and self.streaming:
+            # Flink's streaming planner rejects DENSE_RANK. Send every row; the
+            # online store merges duplicate events and trims to max_length.
+            return input_value
 
         _require_sql(self.table_env, self.name)
         return self._execute_sql_dedup(input_value)
@@ -623,10 +632,12 @@ class FlinkDedupNode(DAGNode):
         if not dedup_keys:
             return input_value
 
-        order_columns = [
-            self.column_info.timestamp_column,
-            self.column_info.created_timestamp_column,
-        ]
+        # With keep > 1, rank on the event timestamp alone with DENSE_RANK, so
+        # duplicate rows of the same event share a rank instead of each
+        # consuming a slot of `keep`.
+        order_columns: List[Optional[str]] = [self.column_info.timestamp_column]
+        if self.keep == 1:
+            order_columns.append(self.column_info.created_timestamp_column)
         order_exprs = [
             f"{_quote_identifier(column)} DESC"
             for column in order_columns
@@ -634,17 +645,18 @@ class FlinkDedupNode(DAGNode):
         ]
         if not order_exprs:
             order_exprs = [f"{_quote_identifier(dedup_keys[0])} ASC"]
+        rank_fn = "ROW_NUMBER" if self.keep == 1 else "DENSE_RANK"
 
         view_name = _register_table(self.table_env, input_value.data, "dedup")
         select_columns = ", ".join(_quote_identifier(column) for column in columns)
         query = (
             f"SELECT {select_columns} FROM ("
-            f"SELECT *, ROW_NUMBER() OVER ("
+            f"SELECT *, {rank_fn}() OVER ("
             f"PARTITION BY {', '.join(_quote_identifier(key) for key in dedup_keys)} "
             f"ORDER BY {', '.join(order_exprs)}"
             f") AS {_quote_identifier(DEDUP_ROW_NUMBER)} "
             f"FROM {_quote_identifier(view_name)}"
-            f") WHERE {_quote_identifier(DEDUP_ROW_NUMBER)} = 1"
+            f") WHERE {_quote_identifier(DEDUP_ROW_NUMBER)} <= {int(self.keep)}"
         )
         return _sql_value(
             self.table_env,
@@ -782,9 +794,10 @@ class FlinkOutputNode(DAGNode):
                     rows_to_write = _convert_arrow_to_proto(
                         batch, self.feature_view, join_key_to_value_type
                     )
-                    context.online_store.online_write_batch(
+                    write_rows_to_online_store(
+                        context.online_store,
                         config=context.repo_config,
-                        table=self.feature_view,
+                        feature_view=self.feature_view,
                         data=rows_to_write,
                         progress=lambda x: None,
                     )

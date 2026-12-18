@@ -100,7 +100,7 @@ Below is a matrix indicating which functionality is supported by `TrinoRetrieval
 | ----------------------------------------------------- | ----- |
 | export to dataframe                                   | yes   |
 | export to arrow table                                 | yes   |
-| export to arrow batches                               | no    |
+| export to arrow batches                               | yes   |
 | export to SQL                                         | yes   |
 | export to data lake (S3, GCS, etc.)                   | no    |
 | export to data warehouse                              | no    |

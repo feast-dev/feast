@@ -52,6 +52,7 @@ BATCH_ENGINE_CLASS_FOR_TYPE = {
     "ray.engine": "feast.infra.compute_engines.ray.compute.RayComputeEngine",
     "flink.engine": "feast.infra.compute_engines.flink.compute.FlinkComputeEngine",
     "spark_application": "feast.infra.compute_engines.spark_application.compute.SparkApplicationComputeEngine",
+    "flink_application": "feast.infra.compute_engines.flink_application.compute.FlinkApplicationComputeEngine",
     "trino.engine": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
     "trino": "feast.infra.compute_engines.trino.compute.TrinoComputeEngine",
 }
@@ -1014,6 +1015,12 @@ def load_repo_config(repo_path: Path, fs_yaml_file: Path) -> RepoConfig:
 
     with open(config_path) as f:
         raw_config = yaml.safe_load(os.path.expandvars(f.read()))
+        if not isinstance(raw_config, dict) or any(
+            not isinstance(key, str) for key in raw_config
+        ):
+            raise FeastConfigError(
+                "Expected a YAML mapping with string keys.", config_path
+            )
         try:
             c = RepoConfig(**raw_config)
             c.repo_path = repo_path

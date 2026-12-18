@@ -217,7 +217,10 @@ class PostgreSQLOnlineStore(OnlineStore):
             finally:
                 self._conn_pool.putconn(connection)
         else:
-            if not self._conn:
+            # The server can drop the connection (restart, failover, an idle
+            # timeout in a proxy). psycopg doesn't reconnect by itself, so open
+            # a new one instead of failing on the dead one forever.
+            if not self._conn or self._conn.closed:
                 self._conn = _get_conn(config.online_store)
             self._conn.set_autocommit(autocommit)
             try:
@@ -251,7 +254,7 @@ class PostgreSQLOnlineStore(OnlineStore):
             finally:
                 await self._conn_pool_async.putconn(connection)
         else:
-            if not self._conn_async:
+            if not self._conn_async or self._conn_async.closed:
                 self._conn_async = await _get_conn_async(config.online_store)
             await self._conn_async.set_autocommit(autocommit)
             try:

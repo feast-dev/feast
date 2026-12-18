@@ -96,6 +96,11 @@ class SingleStoreOnlineStore(OnlineStore):
                             created_ts,
                         )
                     )
+            # Only replace a stored row with one at least as new, so a late or
+            # backfilled write can't roll the entity back to an older value.
+            # The assignments run left to right, so event_ts has to be last:
+            # the checks before it need to see the stored event_ts.
+            is_newer = "event_ts IS NULL OR VALUES(event_ts) >= event_ts"
             # Control the batch so that we can update the progress
             batch_size = 50000
             for i in range(0, len(insert_values), batch_size):
@@ -106,9 +111,9 @@ class SingleStoreOnlineStore(OnlineStore):
                     (entity_key, feature_name, value, event_ts, created_ts)
                     values (%s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
-                    value = VALUES(value),
-                    event_ts = VALUES(event_ts),
-                    created_ts = VALUES(created_ts);
+                    value = IF({is_newer}, VALUES(value), value),
+                    created_ts = IF({is_newer}, VALUES(created_ts), created_ts),
+                    event_ts = IF({is_newer}, VALUES(event_ts), event_ts);
                     """,
                     current_batch,
                 )

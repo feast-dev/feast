@@ -56,6 +56,11 @@ class MySQLOnlineStore(OnlineStore):
                 port=online_store_config.port or 3306,
                 autocommit=(not online_store_config.batch_write),
             )
+        else:
+            # MySQL closes connections that sit idle longer than wait_timeout
+            # (8 hours by default) and pymysql doesn't reconnect by itself, so
+            # without this every call after an idle night fails.
+            self._conn.ping(reconnect=True)
         return self._conn
 
     def online_write_batch(

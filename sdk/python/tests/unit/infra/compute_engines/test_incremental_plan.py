@@ -139,18 +139,14 @@ def test_execute_incremental_rolls_back_all_state_on_downstream_failure():
     assert context.node_states == before
 
 
-def test_batch_only_node_rejects_incremental_changes():
+def test_batch_only_node_rejected_before_initialization_executes_nodes():
     source = StaticNode("source", [{"id": 1}])
     sink = StaticNode("sink", [{"id": 1}], inputs=[source])
     plan = ExecutionPlan([source, sink])
     context = create_context()
-    plan.initialize_incremental(context, {"source": ("id",), "sink": ("id",)})
-
     with pytest.raises(NotImplementedError, match="does not support incremental"):
-        plan.execute_incremental(
-            context,
-            {"source": ChangeSet("source", (ChangeRecord.insert({"id": 2}),))},
-        )
+        plan.initialize_incremental(context, {"source": ("id",), "sink": ("id",)})
+    assert context.node_outputs == {}
 
 
 def test_incremental_result_requires_initialization():

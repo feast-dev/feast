@@ -191,6 +191,8 @@ store.materialize(start_date, end_date)
   └── Update last_updated_timestamp in registry
 ```
 
+Sequence-mode feature views (`online_config.write_mode="append"`) pull every row, keep the newest `max_length` rows per entity in the dedup node (`FeatureBuilder._dedup_keep`), and write through `write_rows_to_online_store` in `infra/compute_engines/utils.py`, which calls `online_append`. `ComputeEngine.materialize` fails early unless the engine sets `supports_append_materialization` (Local, Ray, Spark, Flink) and the online store implements `online_append`.
+
 ### `get_online_features`
 ```
 store.get_online_features(features, entity_rows)
@@ -200,6 +202,8 @@ store.get_online_features(features, entity_rows)
   ├── Apply OnDemandFeatureView transformations (if any)
   └── Return OnlineFeaturesResponse
 ```
+
+Feature views with `online_config.mode="sequence"` are read with `online_read_sequence` instead (`OnlineStore._read_sequence_features_per_fv`), paged by the `sequence_length`, `sequence_offset` and `sequence_order` arguments. When `sequence_length > 1`, `utils._populate_response_from_sequence_data` makes each value a `list_val` and adds a `<feature>__timestamps` column. Latest-mode views in the same request keep using `online_read`; `SequenceReadNotSupported` is raised only when no requested view uses sequence mode.
 
 ### `get_historical_features`
 ```
@@ -252,6 +256,14 @@ Key packages:
 
 The Go server reads the registry directly (proto file or remote) and calls the online store.
 It does not support `feast apply` or materialization — those remain Python-only.
+
+Online stores (`go/internal/feast/onlinestore/`):
+- Every store implements `onlinestore.OnlineStore`; `NewOnlineStore` picks one by `online_store.type`:
+  `sqlite` (default), `redis`, `dynamodb`, `postgres` or `bigtable`.
+- A store that needs entity names to locate data (Bigtable names its tables by entity set) also
+  implements `onlinestore.EntityAwareOnlineStore`. `FeatureStore.readFromOnlineStore` then calls
+  `OnlineReadWithEntities` with each view's entity names, taken from the same view snapshot the
+  request used to group its feature refs.
 
 ---
 
