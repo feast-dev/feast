@@ -5,17 +5,22 @@
 objects the registry returns, so they must fill it from the requested project too.
 """
 
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from google.protobuf.empty_pb2 import Empty
 
+from feast.api.registry.rest.saved_datasets import get_saved_dataset_router
 from feast.data_source import PushSource
 from feast.entity import Entity
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.field import Field
 from feast.infra.offline_stores.file_source import FileSource, SavedDatasetFileStorage
+from feast.infra.registry.registry import Registry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.permission import Permission
@@ -23,6 +28,7 @@ from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.registry import RegistryServer_pb2
 from feast.registry_server import RegistryServer
+from feast.repo_config import RegistryConfig
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.python_transformation import PythonTransformation
@@ -280,3 +286,51 @@ def test_proto_rpc_still_sets_spec_project_with_the_shared_helper():
         result.permissions,
     ):
         assert [o.spec.project for o in field] == [PROJECT]
+
+
+_DATASET_UUID = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.parametrize(
+    "path, params, is_list, expected_names",
+    [
+        ("/saved_datasets/customers", {}, False, ["customers"]),
+        (f"/saved_datasets/by_uuid/{_DATASET_UUID}", {}, False, ["customers"]),
+        ("/saved_datasets", {"format": "parquet"}, True, ["customers"]),
+        ("/saved_datasets/by_label/gold", {}, True, ["customers"]),
+        ("/saved_datasets/by_label/missing", {}, True, []),
+    ],
+    ids=["name", "uuid", "list", "label", "unmatched-label"],
+)
+def test_saved_dataset_rest_responses_include_project(
+    tmp_path: Path,
+    path: str,
+    params: dict[str, str],
+    is_list: bool,
+    expected_names: list[str],
+) -> None:
+    registry = Registry(
+        PROJECT, RegistryConfig(path=str(tmp_path / "registry.pb")), tmp_path
+    )
+    dataset = SavedDataset(
+        name="customers",
+        features=["fv:f"],
+        join_keys=["driver"],
+        storage=SavedDatasetFileStorage(path=str(tmp_path / "customers.parquet")),
+        uuid=_DATASET_UUID,
+        format="parquet",
+        labels=["gold"],
+    )
+    registry.apply_saved_dataset(dataset, project=PROJECT, commit=True)
+    app = FastAPI()
+    app.include_router(get_saved_dataset_router(RegistryServer(registry)))
+    with TestClient(app) as client:
+        response = client.get(path, params={"project": PROJECT, **params})
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    rows = payload["savedDatasets"] if is_list else [payload]
+    assert [row["spec"]["name"] for row in rows] == expected_names
+    assert [row["spec"].get("project", "") for row in rows] == [
+        PROJECT for _ in expected_names
+    ]

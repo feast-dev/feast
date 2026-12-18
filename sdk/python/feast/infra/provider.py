@@ -50,6 +50,27 @@ PROVIDERS_CLASS_FOR_TYPE = {
 }
 
 
+def _sequence_read_kwargs(
+    sequence_length: int, sequence_offset: int, sequence_order: str
+) -> Dict[str, Any]:
+    """Return the sequence arguments to forward to get_online_features.
+
+    Returns nothing for a latest-value read: a sequence_length of 0 or 1, no
+    offset and "desc" order. 0 is what gRPC clients that predate these fields
+    send. Those reads keep the call shape that providers and online stores
+    written before these arguments existed accept. A sequence read forwards all
+    three, so an extension without sequence support fails instead of returning
+    latest values.
+    """
+    if sequence_length in (0, 1) and sequence_offset == 0 and sequence_order == "desc":
+        return {}
+    return {
+        "sequence_length": sequence_length,
+        "sequence_offset": sequence_offset,
+        "sequence_order": sequence_order,
+    }
+
+
 class Provider(ABC):
     """
     A provider defines an implementation of a feature store object. It orchestrates the various
@@ -321,6 +342,9 @@ class Provider(ABC):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         pass
 
@@ -337,6 +361,9 @@ class Provider(ABC):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         pass
 

@@ -35,10 +35,25 @@ dataset = store.create_saved_dataset(
 dataset.to_df()
 ```
 
-Saved dataset can be retrieved later using the `get_saved_dataset` method in the feature store:
+`create_saved_dataset` also fills catalog metadata when unset: a stable `uuid`, `asset_type=feature_retrieval`, and best-effort `format` / `metadata_location` (and lakehouse hierarchy when storage carries Iceberg/Delta/Hudi/Lance `TableFormat`). Iceberg `catalog` + `namespace` map to SavedDataset `namespace` + `collection`.
+
+For open-table assets (not feature-retrieval persist), call `fill_open_table_catalog_defaults()` before `apply_saved_dataset` so `asset_type` defaults to `table` instead of `feature_retrieval`. You can look datasets up by uuid or label, and filter lists by catalog fields:
 
 ```python
+# Lakehouse table registration
+dataset = SavedDataset(
+    name="customers",
+    features=[],
+    join_keys=[],
+    storage=storage,
+)
+dataset.fill_open_table_catalog_defaults()
+store.registry.apply_saved_dataset(dataset, store.project)
+
 dataset = store.get_saved_dataset('my_training_dataset')
+dataset = store.get_saved_dataset_by_uuid(dataset.uuid)
+store.list_saved_datasets(asset_type="table", format="iceberg")
+store.list_saved_datasets_by_label("gold")
 dataset.to_df()
 ```
 

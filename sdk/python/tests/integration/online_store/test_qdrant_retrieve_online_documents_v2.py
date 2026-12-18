@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("qdrant_client")
 
 from feast import Entity, FeatureStore, FeatureView, Field, FileSource
+from feast.filter_models import ComparisonFilter, CompoundFilter
 from feast.types import Array, Float32, Int64, String
 from feast.value_type import ValueType
 
@@ -254,5 +255,109 @@ online_store:
                 query_string="feast",
                 top_k=1,
             )
+    finally:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+@pytest.mark.integration
+def test_qdrant_retrieve_online_documents_v2_filters() -> None:
+    """End-to-end: metadata filters narrow dense, text, and hybrid retrieval."""
+    pytest.importorskip("fastembed")
+
+    repo_dir = Path(tempfile.mkdtemp(prefix="feast_qdrant_v2_filters_"))
+    qdrant_path = repo_dir / "qdrant_data"
+    parquet_path = repo_dir / "docs.parquet"
+    registry_path = repo_dir / "registry.db"
+
+    vector_dim = 3
+    n_rows = 12
+    rng = np.random.default_rng(7)
+
+    df = pd.DataFrame(
+        {
+            "doc_id": list(range(n_rows)),
+            "embedding": [rng.random(vector_dim).tolist() for _ in range(n_rows)],
+            "text_field": [f"document {i} feast qdrant filter" for i in range(n_rows)],
+            "category": [f"cat-{i % 3}" for i in range(n_rows)],
+            "year": [2020 + i for i in range(n_rows)],
+            "event_timestamp": [datetime.now(UTC) for _ in range(n_rows)],
+        }
+    )
+    df.to_parquet(parquet_path)
+
+    feature_store_yaml = f"""
+project: qdrant_v2_filters_test
+registry: {registry_path}
+provider: local
+entity_key_serialization_version: 3
+online_store:
+  type: qdrant
+  path: {qdrant_path}
+  similarity: cosine
+  vector_enabled: true
+  text_search_enabled: true
+  text_feature: text_field
+  payload_indexes: [category, year]
+"""
+    (repo_dir / "feature_store.yaml").write_text(feature_store_yaml.strip() + "\n")
+
+    try:
+        item = Entity(name="doc_id", join_keys=["doc_id"], value_type=ValueType.INT64)
+        documents_fv = FeatureView(
+            name="documents",
+            entities=[item],
+            schema=[
+                Field(
+                    name="embedding",
+                    dtype=Array(Float32),
+                    vector_index=True,
+                    vector_length=vector_dim,
+                ),
+                Field(name="text_field", dtype=String),
+                Field(name="category", dtype=String),
+                Field(name="year", dtype=Int64),
+            ],
+            source=FileSource(
+                path=str(parquet_path),
+                timestamp_field="event_timestamp",
+            ),
+        )
+
+        store = FeatureStore(repo_path=str(repo_dir))
+        store.apply([item, documents_fv])
+        store.write_to_online_store("documents", df)
+
+        features = ["documents:category", "documents:year"]
+        filters = CompoundFilter(
+            type="and",
+            filters=[
+                ComparisonFilter(type="eq", key="category", value="cat-1"),
+                ComparisonFilter(type="gte", key="year", value=2024),
+            ],
+        )
+        # Rows 4, 7 and 10 are in cat-1 with year 2024 or later.
+        expected_years = {2024, 2027, 2030}
+        searches = {
+            "dense": {"query": rng.random(vector_dim).tolist()},
+            "text": {"query_string": "feast filter"},
+            "hybrid": {
+                "query": rng.random(vector_dim).tolist(),
+                "query_string": "feast filter",
+            },
+        }
+        for mode, search in searches.items():
+            result = store.retrieve_online_documents_v2(
+                features=features, top_k=10, filters=filters, **search
+            ).to_dict()
+            assert set(result["category"]) == {"cat-1"}, mode
+            assert set(result["year"]) == expected_years, mode
+
+        result = store.retrieve_online_documents_v2(
+            features=features,
+            query=rng.random(vector_dim).tolist(),
+            top_k=10,
+            filters=ComparisonFilter(type="in", key="category", value=["cat-9"]),
+        ).to_dict()
+        assert result["category"] == []
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)

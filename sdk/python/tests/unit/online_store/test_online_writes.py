@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pandas as pd
 import pytest
@@ -28,6 +29,7 @@ from feast import (
     FeatureStore,
     FeatureView,
     FileSource,
+    PushSource,
     RepoConfig,
     RequestSource,
 )
@@ -549,6 +551,113 @@ class TestEmptyDataFrameValidation(unittest.TestCase):
 
             # Verify that 4 out of 4 non-empty feature views were successfully materialized
             self.assertEqual(successful_materializations, 4)
+
+
+class TestFieldMappedOnlineWrites(unittest.TestCase):
+    """Online writes accept a feature under its batch source column name."""
+
+    def setUp(self):
+        self.data_dir = tempfile.mkdtemp()
+        self.store = FeatureStore(
+            config=RepoConfig(
+                project="test_field_mapped_online_writes",
+                registry=os.path.join(self.data_dir, "registry.db"),
+                provider="local",
+                entity_key_serialization_version=3,
+                online_store=SqliteOnlineStoreConfig(
+                    path=os.path.join(self.data_dir, "online.db")
+                ),
+            )
+        )
+        self.now = datetime.now().replace(microsecond=0)
+        source_path = os.path.join(self.data_dir, "scores.parquet")
+        pd.DataFrame(
+            {
+                "driver_id": [1001],
+                "raw_score": [0.1],
+                "event_timestamp": [self.now - timedelta(hours=1)],
+            }
+        ).to_parquet(source_path)
+
+        driver = Entity(name="driver", join_keys=["driver_id"])
+        batch_source = FileSource(
+            name="scores_source",
+            path=source_path,
+            timestamp_field="event_timestamp",
+            field_mapping={"raw_score": "score"},
+        )
+        push_source = PushSource(name="scores_push", batch_source=batch_source)
+        scores_fv = FeatureView(
+            name="scores",
+            entities=[driver],
+            ttl=timedelta(days=1),
+            schema=[Field(name="score", dtype=Float64)],
+            source=push_source,
+        )
+        self.store.apply([driver, batch_source, push_source, scores_fv])
+
+    def tearDown(self):
+        shutil.rmtree(self.data_dir, ignore_errors=True)
+
+    def _df(self, column: str, values: list) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "driver_id": [1001] * len(values),
+                column: values,
+                "event_timestamp": [self.now] * len(values),
+            }
+        )
+
+    def _online_score(self) -> Any:
+        return self.store.get_online_features(
+            features=["scores:score"], entity_rows=[{"driver_id": 1001}]
+        ).to_dict()["score"][0]
+
+    def test_write_with_source_column_name(self) -> None:
+        self.store.write_to_online_store("scores", self._df("raw_score", [0.9]))
+        assert self._online_score() == pytest.approx(0.9)
+
+    def test_write_async_with_source_column_name(self) -> None:
+        # SQLite has no async batch write, so stop at the provider call.
+        provider = self.store._get_provider()
+        provider.ingest_df_async = AsyncMock()
+        df = self._df("raw_score", [0.8])
+
+        asyncio.run(self.store.write_to_online_store_async("scores", df))
+
+        provider.ingest_df_async.assert_awaited_once()
+        assert provider.ingest_df_async.call_args.args[1] is df
+
+    def test_push_with_source_column_name(self) -> None:
+        self.store.push("scores_push", self._df("raw_score", [0.7]))
+        assert self._online_score() == pytest.approx(0.7)
+
+    def test_write_with_feature_name(self) -> None:
+        self.store.write_to_online_store("scores", self._df("score", [0.6]))
+        assert self._online_score() == pytest.approx(0.6)
+
+    @check_warnings(
+        expected_warnings=[
+            "Cannot write dataframe with empty feature columns to online store"
+        ],
+    )
+    def test_all_null_source_column_warns(self) -> None:
+        self.store.write_to_online_store("scores", self._df("raw_score", [None]))
+
+    def test_update_with_source_column_name(self) -> None:
+        provider = self.store._get_provider()
+        provider.online_store.update_online_store_async = AsyncMock()
+
+        asyncio.run(
+            self.store.update_online_store(
+                "scores",
+                self._df("raw_score", [0.5]),
+                update_expressions={"score": "list_append(score, :new_val)"},
+            )
+        )
+
+        rows = provider.online_store.update_online_store_async.call_args.kwargs["data"]
+        assert rows[0][1]["score"].double_val == pytest.approx(0.5)
 
 
 class TestOnlineWritesWithTransform(unittest.TestCase):

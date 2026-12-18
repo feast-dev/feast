@@ -28,14 +28,16 @@ from feast.infra.compute_engines.trino.job import (
 )
 from feast.infra.compute_engines.trino.utils import (
     get_or_create_trino_client,
-    stream_trino_arrow_batches,
     write_arrow_batches_to_online_store,
 )
 from feast.infra.offline_stores.contrib.trino_offline_store.trino import (
     AuthConfig,
     TrinoOfflineStoreConfig,
 )
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import Trino
+from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+    Trino,
+    stream_trino_arrow_batches,
+)
 from feast.infra.offline_stores.offline_store import OfflineStore, RetrievalJob
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.registry.base_registry import BaseRegistry

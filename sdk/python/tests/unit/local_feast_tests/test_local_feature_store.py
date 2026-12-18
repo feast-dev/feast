@@ -21,6 +21,7 @@ from feast.field import Field
 from feast.infra.offline_stores.file_source import FileSource, SavedDatasetFileStorage
 from feast.infra.online_stores.dynamodb import DynamoDBOnlineStore
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+from feast.infra.registry.sql import SqlRegistryConfig
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
@@ -1234,6 +1235,69 @@ def test_teardown_keeps_infra_of_other_projects_in_shared_registry(tmp_path):
     assert not gone_online_store_path.exists()
 
     kept_store.teardown()
+
+
+@pytest.mark.parametrize("registry_kind", ["file", "sql"])
+def test_teardown_only_deletes_current_project_in_shared_registry(
+    tmp_path, registry_kind
+):
+    """Tearing down one project in a shared registry must leave other projects intact."""
+    if registry_kind == "file":
+        shared_registry = RegistryConfig(
+            path=str(tmp_path / "shared_registry.db"), cache_ttl_seconds=0
+        )
+    else:
+        shared_registry = SqlRegistryConfig(
+            registry_type="sql",
+            path=f"sqlite:///{tmp_path / 'shared_registry.db'}",
+            cache_ttl_seconds=0,
+        )
+
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    gone_config = RepoConfig(
+        project="gone",
+        registry=shared_registry,
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "gone_online.db")),
+        entity_key_serialization_version=3,
+    )
+    kept_config = RepoConfig(
+        project="kept",
+        registry=shared_registry,
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "kept_online.db")),
+        entity_key_serialization_version=3,
+    )
+
+    gone_store = FeatureStore(config=gone_config)
+    _plan_and_apply(
+        gone_store, entity, [_driver_stats_view(tmp_path, entity, "gone_stats")]
+    )
+
+    kept_store = FeatureStore(config=kept_config)
+    _plan_and_apply(
+        kept_store, entity, [_driver_stats_view(tmp_path, entity, "kept_stats")]
+    )
+
+    gone_store.teardown()
+
+    # Re-open kept_store against the shared registry to verify persisted state.
+    kept_check = FeatureStore(config=kept_config)
+    assert [p.name for p in kept_check.list_projects()] == ["kept"]
+    assert [fv.name for fv in kept_check.list_feature_views()] == ["kept_stats"]
+    assert [e.name for e in kept_check.list_entities()] == ["driver"]
+    assert {
+        obj.name for obj in kept_check.registry.get_infra("kept").infra_objects
+    } == {"kept_kept_stats"}
+
+    # Tearing down the already-deleted project again is a no-op and still leaves `kept` intact.
+    FeatureStore(config=gone_config).teardown()
+    kept_after_repeat = FeatureStore(config=kept_config)
+    assert [p.name for p in kept_after_repeat.list_projects()] == ["kept"]
+    assert [fv.name for fv in kept_after_repeat.list_feature_views()] == ["kept_stats"]
+
+    kept_after_repeat.teardown()
+    assert FeatureStore(config=kept_config).list_projects() == []
 
 
 @pytest.mark.parametrize(

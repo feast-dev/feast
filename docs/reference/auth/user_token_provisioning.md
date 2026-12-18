@@ -13,9 +13,8 @@ Feast supports multiple methods for providing user tokens to authenticate with K
 - [API Usage (REST/gRPC)](#api-usage-restgrpc)
 - [Programmatic SDK Usage](#programmatic-sdk-usage)
 - [Configuration Priority](#configuration-priority)
-- [Security Best Practices](#security-best-practices)
-- [Complete Examples](#complete-examples)
 - [Troubleshooting](#troubleshooting)
+- [Related Documentation](#related-documentation)
 
 ## SDK Configuration (Python)
 
@@ -291,7 +290,7 @@ The system checks for tokens in this order:
 
 ## Related Documentation
 
-- [Groups and Namespaces Authentication](./groups_namespaces_auth.md)
+- [Groups and Namespaces Authentication](./kubernetes_auth_setup.md#group-and-namespace-based-auth-setup)
 - [Authorization Manager](../../getting-started/components/authz_manager.md)
 - [Permission Model](../../getting-started/concepts/permission.md)
 - [RBAC Architecture](../../getting-started/architecture/rbac.md)

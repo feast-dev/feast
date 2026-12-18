@@ -42,6 +42,7 @@ import useResourceQuery, {
 import RegistryPathContext from "../../contexts/RegistryPathContext";
 import { useDataMode } from "../../contexts/DataModeContext";
 import { restPost, restDelete } from "../../queries/restApiClient";
+import { getCatalogFields } from "./catalogFields";
 
 const useLoadSavedDataSets = () => {
   const { projectName } = useParams();
@@ -87,6 +88,9 @@ const Index = () => {
   const [sortBy, setSortBy] = useState("created_desc");
   const [viewMode, setViewMode] = useState("catalog");
   const [namespaceFilter, setNamespaceFilter] = useState("all");
+  const [assetTypeFilter, setAssetTypeFilter] = useState("all");
+  const [formatFilter, setFormatFilter] = useState("all");
+  const [labelFilter, setLabelFilter] = useState("all");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -204,6 +208,9 @@ const Index = () => {
         totalFeatures: 0,
         storageTypes: new Set<string>(),
         namespaces: [] as string[],
+        assetTypes: [] as string[],
+        formats: [] as string[],
+        labels: [] as string[],
       };
     const totalFeatures = data.reduce(
       (acc: number, ds: any) => acc + (ds.spec?.features?.length || 0),
@@ -211,6 +218,9 @@ const Index = () => {
     );
     const storageTypes = new Set<string>();
     const namespacesSet = new Set<string>();
+    const assetTypesSet = new Set<string>();
+    const formatsSet = new Set<string>();
+    const labelsSet = new Set<string>();
     data.forEach((ds: any) => {
       const storage = ds.spec?.storage;
       if (storage?.fileStorage) storageTypes.add("File");
@@ -223,10 +233,28 @@ const Index = () => {
       else if (storage?.customStorage) storageTypes.add("Custom");
       const ns = ds.spec?.namespace;
       if (ns) namespacesSet.add(ns);
+      const catalog = getCatalogFields(ds);
+      if (catalog.assetType) assetTypesSet.add(catalog.assetType);
+      if (catalog.format) formatsSet.add(catalog.format);
+      catalog.labels.forEach((label) => labelsSet.add(label));
     });
-    const namespaces = Array.from(namespacesSet).sort();
-    return { total: data.length, totalFeatures, storageTypes, namespaces };
+    return {
+      total: data.length,
+      totalFeatures,
+      storageTypes,
+      namespaces: Array.from(namespacesSet).sort(),
+      assetTypes: Array.from(assetTypesSet).sort(),
+      formats: Array.from(formatsSet).sort(),
+      labels: Array.from(labelsSet).sort(),
+    };
   }, [data]);
+
+  const hasActiveFilters =
+    searchQuery.trim() !== "" ||
+    namespaceFilter !== "all" ||
+    assetTypeFilter !== "all" ||
+    formatFilter !== "all" ||
+    labelFilter !== "all";
 
   // Filter and sort
   const processedData = useMemo(() => {
@@ -244,6 +272,34 @@ const Index = () => {
       }
     }
 
+    if (assetTypeFilter !== "all") {
+      if (assetTypeFilter === "_none") {
+        filtered = filtered.filter(
+          (ds: any) => !getCatalogFields(ds).assetType,
+        );
+      } else {
+        filtered = filtered.filter(
+          (ds: any) => getCatalogFields(ds).assetType === assetTypeFilter,
+        );
+      }
+    }
+
+    if (formatFilter !== "all") {
+      if (formatFilter === "_none") {
+        filtered = filtered.filter((ds: any) => !getCatalogFields(ds).format);
+      } else {
+        filtered = filtered.filter(
+          (ds: any) => getCatalogFields(ds).format === formatFilter,
+        );
+      }
+    }
+
+    if (labelFilter !== "all") {
+      filtered = filtered.filter((ds: any) =>
+        getCatalogFields(ds).labels.includes(labelFilter),
+      );
+    }
+
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       filtered = filtered.filter((ds: any) => {
@@ -258,6 +314,11 @@ const Index = () => {
         const ns = (ds.spec?.namespace || "").toLowerCase();
         const col = (ds.spec?.collection || "").toLowerCase();
         const desc = (ds.spec?.description || "").toLowerCase();
+        const catalog = getCatalogFields(ds);
+        const assetType = catalog.assetType.toLowerCase();
+        const format = catalog.format.toLowerCase();
+        const uuid = catalog.uuid.toLowerCase();
+        const labels = catalog.labels.join(" ").toLowerCase();
         return (
           name.includes(q) ||
           tags.includes(q) ||
@@ -265,7 +326,11 @@ const Index = () => {
           service.includes(q) ||
           ns.includes(q) ||
           col.includes(q) ||
-          desc.includes(q)
+          desc.includes(q) ||
+          assetType.includes(q) ||
+          format.includes(q) ||
+          uuid.includes(q) ||
+          labels.includes(q)
         );
       });
     }
@@ -282,7 +347,15 @@ const Index = () => {
     });
 
     return filtered;
-  }, [data, searchQuery, sortBy, namespaceFilter]);
+  }, [
+    data,
+    searchQuery,
+    sortBy,
+    namespaceFilter,
+    assetTypeFilter,
+    formatFilter,
+    labelFilter,
+  ]);
 
   const hasData = data && data.length > 0;
 
@@ -498,11 +571,11 @@ const Index = () => {
 
             <EuiSpacer size="m" />
 
-            {/* Search + Namespace Filter + Sort — shared toolbar */}
-            <EuiFlexGroup alignItems="center" gutterSize="m">
+            {/* Search + catalog filters + Sort — shared toolbar */}
+            <EuiFlexGroup alignItems="center" gutterSize="m" wrap>
               <EuiFlexItem>
                 <EuiFieldSearch
-                  placeholder="Search by name, description, namespace, collection, features, tags..."
+                  placeholder="Search by name, uuid, asset type, format, labels, namespace…"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   isClearable
@@ -510,7 +583,7 @@ const Index = () => {
                 />
               </EuiFlexItem>
               {stats.namespaces.length > 0 && (
-                <EuiFlexItem grow={false} style={{ width: 200 }}>
+                <EuiFlexItem grow={false} style={{ minWidth: 180 }}>
                   <EuiSelect
                     options={[
                       { value: "all", text: "All namespaces" },
@@ -527,7 +600,60 @@ const Index = () => {
                   />
                 </EuiFlexItem>
               )}
-              <EuiFlexItem grow={false} style={{ width: 180 }}>
+              {stats.assetTypes.length > 0 && (
+                <EuiFlexItem grow={false} style={{ minWidth: 170 }}>
+                  <EuiSelect
+                    options={[
+                      { value: "all", text: "All asset types" },
+                      { value: "_none", text: "(Unset)" },
+                      ...stats.assetTypes.map((t: string) => ({
+                        value: t,
+                        text: t,
+                      })),
+                    ]}
+                    value={assetTypeFilter}
+                    onChange={(e) => setAssetTypeFilter(e.target.value)}
+                    compressed
+                    prepend="Asset"
+                  />
+                </EuiFlexItem>
+              )}
+              {stats.formats.length > 0 && (
+                <EuiFlexItem grow={false} style={{ minWidth: 150 }}>
+                  <EuiSelect
+                    options={[
+                      { value: "all", text: "All formats" },
+                      { value: "_none", text: "(Unset)" },
+                      ...stats.formats.map((f: string) => ({
+                        value: f,
+                        text: f,
+                      })),
+                    ]}
+                    value={formatFilter}
+                    onChange={(e) => setFormatFilter(e.target.value)}
+                    compressed
+                    prepend="Format"
+                  />
+                </EuiFlexItem>
+              )}
+              {stats.labels.length > 0 && (
+                <EuiFlexItem grow={false} style={{ minWidth: 150 }}>
+                  <EuiSelect
+                    options={[
+                      { value: "all", text: "All labels" },
+                      ...stats.labels.map((label: string) => ({
+                        value: label,
+                        text: label,
+                      })),
+                    ]}
+                    value={labelFilter}
+                    onChange={(e) => setLabelFilter(e.target.value)}
+                    compressed
+                    prepend="Label"
+                  />
+                </EuiFlexItem>
+              )}
+              <EuiFlexItem grow={false} style={{ minWidth: 160 }}>
                 <EuiSelect
                   options={SORT_OPTIONS}
                   value={sortBy}
@@ -541,7 +667,7 @@ const Index = () => {
             <EuiSpacer size="m" />
 
             {/* Results count when filtering */}
-            {(searchQuery.trim() || namespaceFilter !== "all") && (
+            {hasActiveFilters && (
               <>
                 <EuiText size="xs" color="subdued">
                   Showing {processedData.length} of {data.length} datasets
@@ -552,6 +678,24 @@ const Index = () => {
                     </>
                   )}
                   {namespaceFilter === "_none" && <> with no namespace</>}
+                  {assetTypeFilter !== "all" && assetTypeFilter !== "_none" && (
+                    <>
+                      {" "}
+                      · asset <strong>{assetTypeFilter}</strong>
+                    </>
+                  )}
+                  {formatFilter !== "all" && formatFilter !== "_none" && (
+                    <>
+                      {" "}
+                      · format <strong>{formatFilter}</strong>
+                    </>
+                  )}
+                  {labelFilter !== "all" && (
+                    <>
+                      {" "}
+                      · label <strong>{labelFilter}</strong>
+                    </>
+                  )}
                 </EuiText>
                 <EuiSpacer size="s" />
               </>

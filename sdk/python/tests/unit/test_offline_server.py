@@ -3,13 +3,24 @@ import os
 import subprocess
 import sys
 import textwrap
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import MagicMock, mock_open, patch
 
 import assertpy
+import pandas as pd
 import pyarrow as pa
 import pyarrow.flight as fl
 import pytest
 
+from feast import (
+    Entity,
+    FeatureService,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+)
 from feast import offline_server as offline_server_module
 from feast.errors import DataSourceObjectNotFoundException, FeastPermissionError
 from feast.infra.offline_stores.remote import (
@@ -21,10 +32,14 @@ from feast.infra.offline_stores.remote import (
 from feast.offline_server import (
     OfflineServer,
     _configure_grpc_fips,
+    _init_auth_manager,
     _is_fips_enabled,
     _resolve_authorized_data_source,
 )
 from feast.permissions.action import AuthzedAction
+from feast.repo_config import RepoConfig
+from feast.types import Float64, Int64
+from feast.value_type import ValueType
 
 
 def test_create_retrieval_metadata_with_sql_string():
@@ -707,3 +722,119 @@ def test_split_oversized_splits_one_byte_over_cap(monkeypatch):
     batches = list(offline_server_module._split_oversized(batch))
 
     assert [b.num_rows for b in batches] == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# Join key maps of feature service projections over the remote offline store
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name_alias",
+    [
+        # The projection remaps the join key without an alias.
+        None,
+        # Another feature service uses the same alias for a different view.
+        "origin",
+    ],
+)
+def test_remote_historical_features_use_the_projection_join_key_map(
+    tmp_path, name_alias: Optional[str]
+) -> None:
+    now = datetime.now(tz=timezone.utc).replace(microsecond=0)
+    location_path = str(tmp_path / "location.parquet")
+    pd.DataFrame(
+        {
+            "location_id": [1, 2],
+            "temperature": [10.0, 20.0],
+            "event_timestamp": [now - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(location_path)
+    zone_path = str(tmp_path / "zone.parquet")
+    pd.DataFrame(
+        {
+            "zone_id": [1],
+            "demand": [5.0],
+            "event_timestamp": [now - timedelta(hours=1)],
+        }
+    ).to_parquet(zone_path)
+
+    location = Entity(
+        name="location", join_keys=["location_id"], value_type=ValueType.INT64
+    )
+    zone = Entity(name="zone", join_keys=["zone_id"], value_type=ValueType.INT64)
+    location_stats = FeatureView(
+        name="location_stats",
+        entities=[location],
+        ttl=timedelta(days=1),
+        schema=[
+            Field(name="location_id", dtype=Int64),
+            Field(name="temperature", dtype=Float64),
+        ],
+        source=FileSource(
+            name="location_source",
+            path=location_path,
+            timestamp_field="event_timestamp",
+        ),
+    )
+    zone_stats = FeatureView(
+        name="zone_stats",
+        entities=[zone],
+        ttl=timedelta(days=1),
+        schema=[
+            Field(name="zone_id", dtype=Int64),
+            Field(name="demand", dtype=Float64),
+        ],
+        source=FileSource(
+            name="zone_source", path=zone_path, timestamp_field="event_timestamp"
+        ),
+    )
+    trip_view = location_stats.with_name(name_alias) if name_alias else location_stats
+    trips = FeatureService(
+        name="trips",
+        features=[trip_view.with_join_key_map({"location_id": "origin_id"})],
+    )
+    zones = FeatureService(
+        name="zones",
+        features=[
+            zone_stats.with_name("origin").with_join_key_map({"zone_id": "origin_id"})
+        ],
+    )
+
+    def repo_config(offline_store) -> RepoConfig:
+        return RepoConfig(
+            project="remote_join_key_map",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            offline_store=offline_store,
+            entity_key_serialization_version=3,
+            repo_path=str(tmp_path),
+        )
+
+    store = FeatureStore(config=repo_config({"type": "file"}))
+    store.apply([location, zone, location_stats, zone_stats, trips, zones])
+    entity_df = pd.DataFrame({"origin_id": [1, 2], "event_timestamp": [now, now]})
+    local_df = store.get_historical_features(
+        entity_df=entity_df, features=store.get_feature_service("trips")
+    ).to_df()
+
+    _init_auth_manager(store=store)
+    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
+    try:
+        remote_store = FeatureStore(
+            config=repo_config(
+                RemoteOfflineStoreConfig(
+                    type="remote", host="localhost", port=server.port
+                )
+            )
+        )
+        remote_df = remote_store.get_historical_features(
+            entity_df=entity_df, features=remote_store.get_feature_service("trips")
+        ).to_df()
+    finally:
+        server.shutdown()
+
+    expected = [(1, 10.0), (2, 20.0)]
+    assert sorted(zip(local_df["origin_id"], local_df["temperature"])) == expected
+    assert sorted(zip(remote_df["origin_id"], remote_df["temperature"])) == expected

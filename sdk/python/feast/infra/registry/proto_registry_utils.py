@@ -448,6 +448,8 @@ def list_saved_datasets(
     tags: Optional[dict[str, str]],
     namespace: Optional[str] = None,
     collection: Optional[str] = None,
+    asset_type: Optional[str] = None,
+    format: Optional[str] = None,
 ) -> List[SavedDataset]:
     saved_datasets = []
     for saved_dataset in registry_proto.saved_datasets:
@@ -455,11 +457,16 @@ def list_saved_datasets(
             continue
         if not utils.has_all_tags(saved_dataset.spec.tags, tags):
             continue
-        if namespace is not None and saved_dataset.spec.namespace != namespace:
+        dataset = SavedDataset.from_proto(saved_dataset)
+        if namespace is not None and dataset.namespace != namespace:
             continue
-        if collection is not None and saved_dataset.spec.collection != collection:
+        if collection is not None and dataset.collection != collection:
             continue
-        saved_datasets.append(SavedDataset.from_proto(saved_dataset))
+        if asset_type is not None and dataset.asset_type != asset_type:
+            continue
+        if format is not None and dataset.format != format:
+            continue
+        saved_datasets.append(dataset)
     return saved_datasets
 
 
