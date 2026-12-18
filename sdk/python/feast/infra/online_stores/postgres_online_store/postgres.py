@@ -463,7 +463,7 @@ class PostgreSQLOnlineStore(OnlineStore):
                     )
                 ),
             )
-            params = (keys, [])
+            params = (keys,)
         return query, params
 
     @staticmethod
