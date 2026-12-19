@@ -103,28 +103,33 @@ This generates `target/manifest.json` which Feast will read.
 Use the Feast CLI to discover tagged models:
 
 ```bash
-feast dbt list target/manifest.json --tag-filter feast
+feast dbt list -m target/manifest.json --tag feast --show-columns
 ```
 
 Output:
 ```
-Found 1 model(s) with tag 'feast':
+Found 1 model(s):
 
-  driver_features
-    Description: Driver aggregated features for ML models
-    Columns: driver_id, event_timestamp, avg_rating, total_trips, is_active
-    Tags: feast
+driver_features [tags: feast]
+  Table: my_project.my_dataset.driver_features
+  Description: Driver aggregated features for ML models
+  Columns (5):
+    - driver_id: STRING
+    - event_timestamp: TIMESTAMP
+    - avg_rating: FLOAT64
+    - total_trips: INT64
+    - is_active: BOOLEAN
 ```
 
 ### 5. Import models as Feast definitions
 
-Generate a Python file with Feast object definitions:
+Create the `features` directory if needed, then generate a Python file with Feast object definitions:
 
 ```bash
-feast dbt import target/manifest.json \
+feast dbt import -m target/manifest.json \
     --entity-column driver_id \
     --data-source-type bigquery \
-    --tag-filter feast \
+    --tag feast \
     --output features/driver_features.py
 ```
 
@@ -240,42 +245,37 @@ transaction_fv = FeatureView(
 Discover dbt models available for import.
 
 ```bash
-feast dbt list <manifest_path> [OPTIONS]
+feast dbt list -m <manifest_path> [OPTIONS]
 ```
 
-**Arguments:**
-- `manifest_path`: Path to dbt's `manifest.json` file
-
 **Options:**
-- `--tag-filter`, `-t`: Filter models by dbt tag (e.g., `feast`)
-- `--model`, `-m`: Filter to specific model name(s)
+- `--manifest-path`, `-m`: Path to dbt's `manifest.json` file (required)
+- `--tag`: Filter models by dbt tag (e.g., `feast`)
+- `--show-columns`: Show column names and data types
 
 ### `feast dbt import`
 
 Import dbt models as Feast object definitions.
 
 ```bash
-feast dbt import <manifest_path> [OPTIONS]
+feast dbt import -m <manifest_path> -e <entity_column> [OPTIONS]
 ```
-
-**Arguments:**
-- `manifest_path`: Path to dbt's `manifest.json` file
 
 **Options:**
 
 | Option | Description | Default |
 |--------|-------------|---------|
+| `--manifest-path`, `-m` | Path to dbt's `manifest.json` file | (required) |
 | `--entity-column`, `-e` | Entity column name (can be specified multiple times) | (required) |
 | `--data-source-type`, `-d` | Data source type: `bigquery`, `snowflake`, `file` | `bigquery` |
 | `--file-path-template` | File source path; `{model}` expands to the dbt model name | `/data/{model}.parquet` |
-| `--tag-filter`, `-t` | Filter models by dbt tag | None |
-| `--model`, `-m` | Import specific model(s) only | None |
-| `--timestamp-field` | Timestamp column name | `event_timestamp` |
+| `--tag` | Filter models by dbt tag | None |
+| `--model` | Import a specific model (can be specified multiple times) | None |
+| `--timestamp-field`, `-t` | Timestamp column name | `event_timestamp` |
 | `--ttl-days` | Feature TTL in days | `1` |
-| `--exclude-columns` | Columns to exclude from features | None |
-| `--no-online` | Disable online serving | `False` |
-| `--output`, `-o` | Output Python file path | None (stdout) |
-| `--dry-run` | Preview without generating code | `False` |
+| `--exclude-columns` | Comma-separated list of columns to exclude from features | None |
+| `--output`, `-o` | Write Python definitions to a file instead of applying them to the registry | None |
+| `--dry-run` | Preview changes without applying them. If `--output` is set, Feast still writes the file. | `False` |
 
 ## Type Mapping
 
@@ -310,7 +310,7 @@ Snowflake `NUMBER(precision, scale)` types are handled specially:
 ### BigQuery
 
 ```bash
-feast dbt import manifest.json -e user_id -d bigquery -o features.py
+feast dbt import -m manifest.json -e user_id -d bigquery -o features.py
 ```
 
 Generates `BigQuerySource` with the full table path from dbt metadata:
@@ -324,7 +324,7 @@ BigQuerySource(
 ### Snowflake
 
 ```bash
-feast dbt import manifest.json -e user_id -d snowflake -o features.py
+feast dbt import -m manifest.json -e user_id -d snowflake -o features.py
 ```
 
 Generates `SnowflakeSource` with database, schema, and table:
@@ -410,7 +410,7 @@ Column descriptions from `schema.yml` are preserved in the generated Feast defin
 Use `--dry-run` to preview what will be generated:
 
 ```bash
-feast dbt import manifest.json -e user_id -d bigquery --dry-run
+feast dbt import -m manifest.json -e user_id -d bigquery --dry-run
 ```
 
 ### 4. Version control generated code
@@ -431,8 +431,8 @@ Add dbt import to your CI pipeline:
 
 - name: Generate Feast definitions
   run: |
-    feast dbt import target/manifest.json \
-      -e user_id -d bigquery -t feast \
+    feast dbt import -m target/manifest.json \
+      -e user_id -d bigquery --tag feast \
       -o feature_repo/features.py
 
 - name: Apply Feast changes
@@ -441,8 +441,7 @@ Add dbt import to your CI pipeline:
 
 ## Limitations
 
-- **Single entity support**: Currently supports one entity column per import. For multi-entity models, run multiple imports or manually adjust the generated code.
-- **No incremental updates**: Each import generates a complete file. Use version control to track changes.
+- **No incremental updates**: Each import with `--output` generates a complete file. Use version control to track changes.
 - **Column types required**: Models without `data_type` in schema.yml default to `String` type.
 
 ## Troubleshooting
