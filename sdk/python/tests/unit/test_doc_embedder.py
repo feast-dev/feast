@@ -118,6 +118,36 @@ class TestTextChunker:
         for chunk in chunks:
             assert len(chunk["text"]) <= 50
 
+    def test_unspaced_chinese_text_is_chunked(self):
+        """A Chinese paragraph has no spaces, so it used to count as one word."""
+        chunker = TextChunker()
+        text = "".join(f"第{i}条：本协议自双方签字之日起生效。" for i in range(40))
+
+        chunks = chunker.load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert len(text) > 500
+        assert len(chunks) > 1
+        assert chunks[0]["text"] == text[:100]
+        assert all(" " not in c["text"] for c in chunks)
+        assert text.endswith(chunks[-1]["text"])
+
+    def test_mixed_chinese_and_latin_keeps_latin_words_whole(self):
+        """Latin words inside Chinese text stay one unit and keep their spacing."""
+        config = ChunkingConfig(
+            chunk_size=6, chunk_overlap=0, min_chunk_size=1, max_chunk_chars=None
+        )
+        chunker = TextChunker(config=config)
+
+        chunks = chunker.load_parse_and_chunk(
+            source="使用 Feast 特征库管理在线特征",
+            source_id="doc1",
+            source_column="text",
+        )
+
+        assert [c["text"] for c in chunks] == ["使用 Feast 特征库", "管理在线特征"]
+
     def test_empty_text_returns_no_chunks(self):
         """Empty string produces zero chunks."""
         chunker = TextChunker()
