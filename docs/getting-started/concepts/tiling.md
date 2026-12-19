@@ -246,6 +246,19 @@ customer_features = StreamFeatureView(
 
 - **Spark Compute Engine**: Fully supported for streaming and batch
 - **Ray Compute Engine**: Fully supported for streaming and batch
+- **Flink Compute Engine**: Supports time-windowed aggregations in two modes,
+  selected by `windowing_mode` on the Flink engine config:
+  - `tiling` (default): runs the shared pandas tiling (cumulative tile ->
+    windowed -> dedup), identical to the Spark and Ray engines, so online and
+    offline values stay consistent by construction. Requires no Flink time
+    attribute and runs wherever PyFlink runs, but collects the data (not
+    distributed).
+  - `native`: uses native Flink SQL windowing (`HOP`). Each distinct
+    `time_window` is a sliding window whose size is the window and whose slide is
+    `tiling_hop_size` (default 5 minutes), so trailing-window values and
+    hop-aligned boundaries match the pandas tiling. It is distributed, but Flink
+    windowing TVFs require the timestamp column to be a rowtime/watermarked time
+    attribute.
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---

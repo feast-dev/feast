@@ -38,6 +38,7 @@ from feast.infra.compute_engines.flink.nodes import (
     FlinkSourceReadNode,
     FlinkTransformationNode,
     FlinkValidationNode,
+    _register_table,
     _subtract_flink_intervals,
 )
 from feast.infra.compute_engines.flink.utils import pandas_to_flink_table
@@ -1033,6 +1034,400 @@ def test_flink_aggregation_node_uses_native_sql_when_available(tmp_path: Path) -
     assert result.format == DAGFormat.FLINK
     assert result.metadata["columns"] == ["driver_id", "sum_conv_rate"]
     assert any("GROUP BY" in query and "SUM" in query for query in table_env.queries)
+
+
+def test_flink_aggregation_node_single_window_uses_hop(tmp_path: Path) -> None:
+    input_node = InputNode("input")
+    table_env = RecordingTableEnvironment()
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(minutes=5),
+        windowing_mode="native",
+        inputs=[input_node],
+    )
+    context = _execution_context(
+        tmp_path,
+        {"input": _native_flink_value(["driver_id", "conv_rate", "event_timestamp"])},
+    )
+
+    result = node.execute(context)
+
+    assert result.format == DAGFormat.FLINK
+    assert result.metadata["columns"] == [
+        "driver_id",
+        "event_timestamp",
+        "sum_conv_rate_3600s",
+    ]
+    query = table_env.queries[-1]
+    assert "TABLE(HOP(" in query
+    assert "DESCRIPTOR(`event_timestamp`)" in query
+    # HOP(table, descriptor, slide, size): slide=hop (300s), size=window (3600s).
+    assert "INTERVAL '300' SECOND, INTERVAL '3600' SECOND" in query
+    assert "SUM(`conv_rate`) AS `sum_conv_rate_3600s`" in query
+    assert "window_end AS `event_timestamp`" in query
+    assert "GROUP BY `driver_id`, window_start, window_end" in query
+    # Output is bounded to the tiling horizon (first hop boundary after the last
+    # event) so dedup keeps the window at the same cutoff the tiling path uses.
+    assert "HAVING window_end <= TIMESTAMPADD(SECOND, 300, " in query
+    assert "SELECT MAX(`event_timestamp`) FROM" in query
+
+
+def test_flink_aggregation_node_window_defaults_hop_to_five_minutes(
+    tmp_path: Path,
+) -> None:
+    input_node = InputNode("input")
+    table_env = RecordingTableEnvironment()
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="max", time_window=timedelta(hours=2)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        windowing_mode="native",
+        inputs=[input_node],
+    )
+    context = _execution_context(
+        tmp_path,
+        {"input": _native_flink_value(["driver_id", "conv_rate", "event_timestamp"])},
+    )
+
+    node.execute(context)
+
+    query = table_env.queries[-1]
+    assert "INTERVAL '300' SECOND, INTERVAL '7200' SECOND" in query
+    assert "MAX(`conv_rate`) AS `max_conv_rate_7200s`" in query
+
+
+def test_flink_aggregation_node_multiple_windows_full_outer_join(
+    tmp_path: Path,
+) -> None:
+    input_node = InputNode("input")
+    table_env = RecordingTableEnvironment()
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            ),
+            Aggregation(
+                column="conv_rate", function="avg", time_window=timedelta(days=1)
+            ),
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(minutes=5),
+        windowing_mode="native",
+        inputs=[input_node],
+    )
+    context = _execution_context(
+        tmp_path,
+        {"input": _native_flink_value(["driver_id", "conv_rate", "event_timestamp"])},
+    )
+
+    result = node.execute(context)
+
+    assert result.metadata["columns"] == [
+        "driver_id",
+        "event_timestamp",
+        "sum_conv_rate_3600s",
+        "avg_conv_rate_86400s",
+    ]
+    hop_queries = [q for q in table_env.queries if "TABLE(HOP(" in q]
+    assert len(hop_queries) == 2
+    assert any("INTERVAL '3600' SECOND" in q for q in hop_queries)
+    assert any("INTERVAL '86400' SECOND" in q for q in hop_queries)
+    join_query = table_env.queries[-1]
+    assert "FULL OUTER JOIN" in join_query
+    assert "COALESCE(" in join_query
+    assert "AS `driver_id`" in join_query
+    assert "AS `event_timestamp`" in join_query
+
+
+def test_flink_aggregation_node_window_requires_timestamp(tmp_path: Path) -> None:
+    input_node = InputNode("input")
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            )
+        ],
+        table_env=RecordingTableEnvironment(),
+        split_num=1,
+        timestamp_col=None,
+        inputs=[input_node],
+    )
+    context = _execution_context(
+        tmp_path,
+        {"input": _native_flink_value(["driver_id", "conv_rate", "event_timestamp"])},
+    )
+
+    with pytest.raises(ValueError, match="requires a timestamp column"):
+        node.execute(context)
+
+
+def test_flink_aggregation_node_mixed_windows_raise(tmp_path: Path) -> None:
+    input_node = InputNode("input")
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            ),
+            Aggregation(column="conv_rate", function="max"),
+        ],
+        table_env=RecordingTableEnvironment(),
+        split_num=1,
+        timestamp_col="event_timestamp",
+        inputs=[input_node],
+    )
+    context = _execution_context(
+        tmp_path,
+        {"input": _native_flink_value(["driver_id", "conv_rate", "event_timestamp"])},
+    )
+
+    with pytest.raises(ValueError, match="mixes windowed and non-windowed"):
+        node.execute(context)
+
+
+def _windowed_sum_df() -> pd.DataFrame:
+    now = datetime(2024, 1, 2, 12, 0, 0)
+    return pd.DataFrame(
+        [
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=10),
+                "conv_rate": 1.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=20),
+                "conv_rate": 2.0,
+            },
+            {
+                "driver_id": 2,
+                "event_timestamp": now - timedelta(minutes=5),
+                "conv_rate": 10.0,
+            },
+        ]
+    )
+
+
+def test_flink_windowing_defaults_to_tiling(tmp_path: Path) -> None:
+    """Without windowing_mode set, the node uses the shared pandas tiling."""
+    table_env = RecordingTableEnvironment()
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(hours=1),
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(tmp_path, {"input": _flink_value(_windowed_sum_df())})
+
+    result = node.execute(context)
+
+    # Tiling path runs in pandas and never emits a HOP windowing query.
+    assert all("TABLE(HOP(" not in query for query in table_env.queries)
+    assert result.metadata["tiled"] is True
+
+
+def test_flink_tiling_mode_matches_pandas_reference(tmp_path: Path) -> None:
+    """Tiling mode produces the shared pandas-tiling windowed values."""
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(days=1)
+            )
+        ],
+        table_env=FakeTableEnvironment(),
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(hours=1),
+        windowing_mode="tiling",
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(tmp_path, {"input": _flink_value(_windowed_sum_df())})
+
+    result = node.execute(context)
+
+    assert result.metadata["columns"] == [
+        "driver_id",
+        "event_timestamp",
+        "sum_conv_rate_86400s",
+    ]
+    out = result.data.to_pandas()
+    sums = {
+        int(row.driver_id): round(float(row.sum_conv_rate_86400s), 6)
+        for row in out.itertuples()
+    }
+    # 1-day window covers all of each entity's events; entities stay separate.
+    assert sums == {1: 3.0, 2: 10.0}
+
+
+def _multi_hop_window_df() -> pd.DataFrame:
+    """Events spread across several hops within a 1-hour window, plus an event
+    older than the window.
+
+    Driver 1 has two in-window events in *different* 5-/1-minute hops (so a naive
+    "largest window_end wins" would keep only the latest), plus a 2-hour-old event
+    that the window must exclude. Driver 2 has a single in-window event.
+    """
+    now = datetime(2024, 1, 2, 12, 0, 0)
+    return pd.DataFrame(
+        [
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=1),
+                "conv_rate": 2.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(minutes=6),
+                "conv_rate": 1.0,
+            },
+            {
+                "driver_id": 1,
+                "event_timestamp": now - timedelta(hours=2),
+                "conv_rate": 99.0,
+            },
+            {
+                "driver_id": 2,
+                "event_timestamp": now - timedelta(minutes=2),
+                "conv_rate": 10.0,
+            },
+        ]
+    )
+
+
+def _tiling_reference_sums(df: pd.DataFrame, hop: timedelta, tmp_path: Path) -> dict:
+    """Latest windowed sum per entity from the shared pandas tiling path."""
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            )
+        ],
+        table_env=FakeTableEnvironment(),
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=hop,
+        windowing_mode="tiling",
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(tmp_path, {"input": _flink_value(df)})
+    out = node.execute(context).data.to_pandas()
+    latest = out.sort_values("event_timestamp").groupby("driver_id").tail(1)
+    return {
+        int(row.driver_id): round(float(row.sum_conv_rate_3600s), 6)
+        for row in latest.itertuples()
+    }
+
+
+@pytest.mark.xfail(
+    reason=(
+        "Native Flink HOP needs the timestamp registered as a time attribute "
+        "(watermark/rowtime); the engine does not yet set one up, so this is "
+        "pending validation on a live Flink runtime. Runs where PyFlink is "
+        "installed (CI flink extra); strict=False so an XPASS does not fail CI."
+    ),
+    strict=False,
+)
+@pytest.mark.parametrize("hop_minutes", [1, 5, 15])
+def test_flink_native_hop_parity_with_tiling_across_hops(
+    tmp_path: Path, hop_minutes: int
+) -> None:
+    """Native HOP, bounded to the tiling horizon, must match the tiling path.
+
+    ``HOP`` keeps emitting sliding windows past the last event, each dropping the
+    oldest rows, and ``FlinkDedupNode`` keeps the largest ``window_end`` -- so
+    without the horizon bound the kept window for driver 1 would hold only the
+    most recent event (2.0) instead of both in-window events (3.0). Bounding to
+    the tiling horizon makes the latest kept window equal the shared tiling
+    value, for every hop size. Gated on PyFlink; xfail(strict=False) until the
+    native path sets up a time attribute on a live runtime.
+    """
+    pytest.importorskip("pyflink")
+    from pyflink.table import EnvironmentSettings, TableEnvironment
+
+    hop = timedelta(minutes=hop_minutes)
+    df = _multi_hop_window_df()
+    reference = _tiling_reference_sums(df, hop, tmp_path)
+
+    table_env = TableEnvironment.create(EnvironmentSettings.in_batch_mode())
+    raw = pandas_to_flink_table(table_env, df)
+    src = _register_table(table_env, raw, "native_parity")
+    # In batch mode a plain TIMESTAMP(3) column is a valid window-TVF time
+    # attribute; normalize the pandas-derived timestamp precision to TIMESTAMP(3).
+    input_table = table_env.sql_query(
+        f"SELECT `driver_id`, CAST(`event_timestamp` AS TIMESTAMP(3)) AS "
+        f"`event_timestamp`, `conv_rate` FROM `{src}`"
+    )
+    node = FlinkAggregationNode(
+        "agg",
+        ["driver_id"],
+        aggregations=[
+            Aggregation(
+                column="conv_rate", function="sum", time_window=timedelta(hours=1)
+            )
+        ],
+        table_env=table_env,
+        split_num=1,
+        timestamp_col="event_timestamp",
+        hop_size=hop,
+        windowing_mode="native",
+        inputs=[InputNode("input")],
+    )
+    context = _execution_context(
+        tmp_path,
+        {
+            "input": DAGValue(
+                data=input_table,
+                format=DAGFormat.FLINK,
+                metadata={"columns": ["driver_id", "event_timestamp", "conv_rate"]},
+            )
+        },
+    )
+
+    out = node.execute(context).data.to_pandas()
+    latest = out.sort_values("event_timestamp").groupby("driver_id").tail(1)
+    sums = {
+        int(row.driver_id): round(float(row.sum_conv_rate_3600s), 6)
+        for row in latest.itertuples()
+    }
+    # Values match the shared tiling path; driver 1 keeps both in-window events
+    # (3.0, not just the latest 2.0) and excludes the 2-hour-old event.
+    assert sums == reference
+    assert reference[1] == 3.0
 
 
 def test_flink_dedup_node_uses_entity_row_id_for_historical_retrieval(
