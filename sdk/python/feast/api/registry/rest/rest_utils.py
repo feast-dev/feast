@@ -400,6 +400,24 @@ def create_grpc_sorting_params(
     )
 
 
+def _sort_value(item: Dict, sort_by: str) -> str:
+    """Look up ``sort_by`` in a registry object as returned by ``MessageToDict``.
+
+    Fields like ``name`` sit under ``spec`` (or ``meta``) in camelCase there,
+    while the per-project endpoints sort the Python objects by attribute.
+    """
+    if sort_by in item:
+        return str(item[sort_by])
+    head, *rest = sort_by.split("_")
+    camel = head + "".join(word.capitalize() for word in rest)
+    for section in ("spec", "meta"):
+        nested = item.get(section) or {}
+        for key in (sort_by, camel):
+            if key in nested:
+                return str(nested[key])
+    return ""
+
+
 def paginate_and_sort(
     items: list,
     page: int,
@@ -409,7 +427,9 @@ def paginate_and_sort(
 ):
     if sort_by:
         items = sorted(
-            items, key=lambda x: x.get(sort_by, ""), reverse=(sort_order == "desc")
+            items,
+            key=lambda x: _sort_value(x, sort_by),
+            reverse=(sort_order == "desc"),
         )
     total = len(items)
     start = (page - 1) * limit
