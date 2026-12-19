@@ -118,7 +118,7 @@ An explicit relative `--feature-store-yaml` path is resolved from the current wo
 
 **log-level \(--log-level\)**
 
-Set the logging level to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive). The default is `warning`.
+Set the logging level to `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` (case-insensitive). The default is `info`.
 
 ```text
 feast --log-level info -c path/to/my/feature/repo apply
