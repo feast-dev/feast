@@ -17,7 +17,10 @@ from feast.aggregation.tiling.online import (
     combine_tiles,
     merge_tiles_for_window,
 )
-from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
+from feast.aggregation.tiling.orchestrator import (
+    apply_sawtooth_window_tiling,
+    compute_hop_range,
+)
 from feast.aggregation.tiling.producer import produce_tiles_for_feature_view
 from feast.aggregation.tiling.tile_store import (
     FeastOnlineTileStore,
@@ -34,6 +37,7 @@ __all__ = [
     "IRMetadata",
     "get_ir_metadata_for_aggregation",
     "apply_sawtooth_window_tiling",
+    "compute_hop_range",
     "convert_cumulative_to_windowed",
     "deduplicate_keep_latest",
     "build_online_tiles",
