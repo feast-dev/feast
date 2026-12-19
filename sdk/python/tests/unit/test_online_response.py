@@ -27,6 +27,7 @@ from feast.protos.feast.types.Value_pb2 import (
     Int32List,
     Int64List,
     StringList,
+    StringSet,
     Value,
 )
 from feast.value_type import ValueType
@@ -151,3 +152,30 @@ def test_to_arrow_zero_rows_keeps_feature_type():
 
     assert table.num_rows == 0
     assert table.schema.field("f").type == pa.int64()
+
+
+_UUID_COLLECTIONS = [
+    ("uuid_list_val", StringList),
+    ("time_uuid_list_val", StringList),
+    ("uuid_set_val", StringSet),
+    ("time_uuid_set_val", StringSet),
+]
+
+
+@pytest.mark.parametrize(
+    "field,collection",
+    _UUID_COLLECTIONS,
+    ids=[field for field, _ in _UUID_COLLECTIONS],
+)
+def test_to_arrow_uuid_collection_after_an_empty_one(field, collection):
+    # An entity whose UUID list or set is empty must not decide how the
+    # UUIDs of the next entities are converted.
+    response = _response(
+        "f",
+        [
+            Value(**{field: collection(val=[])}),
+            Value(**{field: collection(val=[_UUID])}),
+        ],
+    )
+
+    assert response.to_arrow().column("f").to_pylist() == [[], [_UUID]]
