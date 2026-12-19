@@ -135,7 +135,7 @@
     "terser-webpack-plugin": "^5.6.1",
     "typescript": "~5.9.3",
     "webpack": "^5.113.0",
-    "webpack-dev-server": "^4.15.2",
+    "webpack-dev-server": "^5.2.6",
     "webpack-manifest-plugin": "^4.1.1",
     "workbox-webpack-plugin": "^6.6.1"
   },
