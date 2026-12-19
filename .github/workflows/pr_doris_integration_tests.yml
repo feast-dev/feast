@@ -1,0 +1,55 @@
+name: pr-doris-integration-tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "sdk/python/feast/infra/offline_stores/contrib/doris_offline_store/**"
+      - "sdk/python/tests/unit/infra/offline_stores/test_doris.py"
+      - "sdk/python/tests/integration/offline_store/test_doris_offline_store.py"
+      - ".github/workflows/pr_doris_integration_tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  doris:
+    if: >-
+      github.event.pull_request.base.repo.full_name == 'feast-dev/feast' &&
+      ((github.event.action == 'labeled' &&
+        contains(fromJSON('["approved", "lgtm", "ok-to-test"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' &&
+        (contains(github.event.pull_request.labels.*.name, 'approved') ||
+         contains(github.event.pull_request.labels.*.name, 'lgtm') ||
+         contains(github.event.pull_request.labels.*.name, 'ok-to-test'))))
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      doris:
+        image: apache/doris:all-in-one-4.1.3
+        ports:
+          - "127.0.0.1:19030:9030"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Feast with the Doris extra
+        run: |
+          uv venv --python 3.11
+          uv pip install -e '.[doris,test,grpcio]'
+      - name: Run Doris unit tests
+        run: .venv/bin/python -m pytest sdk/python/tests/unit/infra/offline_stores/test_doris.py
+      - name: Test Doris retrieval and materialization
+        env:
+          DORIS_HOST: "127.0.0.1"
+          DORIS_PORT: "19030"
+        run: |
+          .venv/bin/python -m pytest --integration \
+            sdk/python/tests/integration/offline_store/test_doris_offline_store.py
