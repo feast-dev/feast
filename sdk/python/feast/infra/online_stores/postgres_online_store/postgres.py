@@ -447,24 +447,23 @@ class PostgreSQLOnlineStore(OnlineStore):
                     )
                 ),
             )
-            params = (keys, requested_features)
-        else:
-            query = sql.SQL(
-                """
-                SELECT entity_key, feature_name, value, event_ts
-                FROM {} WHERE entity_key = ANY(%s);
-                """
-            ).format(
-                sql.Identifier(
-                    _table_id(
-                        config.project,
-                        table,
-                        config.registry.enable_online_feature_view_versioning,
-                    )
-                ),
-            )
-            params = (keys,)
-        return query, params
+            return query, (keys, requested_features)
+
+        query = sql.SQL(
+            """
+            SELECT entity_key, feature_name, value, event_ts
+            FROM {} WHERE entity_key = ANY(%s);
+            """
+        ).format(
+            sql.Identifier(
+                _table_id(
+                    config.project,
+                    table,
+                    config.registry.enable_online_feature_view_versioning,
+                )
+            ),
+        )
+        return query, (keys,)
 
     @staticmethod
     def _prepare_keys(
