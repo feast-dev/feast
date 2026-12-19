@@ -21,6 +21,7 @@ per-store code is needed. :class:`OnlineTileStore` is the abstraction; a store
 with efficient range scans could add a specialized implementation later.
 """
 
+import asyncio
 import threading
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,28 @@ class OnlineTileStore(ABC):
         """Return tiles for ``entity_rows`` whose ``_tile_end`` is in
         ``(window_start_ms, as_of_ms]``, shaped like :func:`build_online_tiles`
         output so :func:`merge_tiles_for_window` can consume it directly."""
+
+    async def read_tiles_async(
+        self,
+        table: str,
+        group_by_keys: Sequence[str],
+        entity_rows: Sequence[Dict[str, Any]],
+        window_start_ms: int,
+        as_of_ms: int,
+    ) -> pd.DataFrame:
+        """Async variant of :meth:`read_tiles`.
+
+        The default offloads the blocking sync read to a thread so it does not
+        stall the event loop; a store backed by a native async client should
+        override this to await that client directly.
+        """
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            lambda: self.read_tiles(
+                table, group_by_keys, entity_rows, window_start_ms, as_of_ms
+            ),
+        )
 
     @abstractmethod
     def read_existing_tiles(
@@ -324,22 +347,28 @@ class FeastOnlineTileStore(OnlineTileStore):
             return []
         return list(range(first, last + hop, hop))
 
-    def read_tiles(
+    def _window_lookups(
         self,
-        table: str,
         group_by_keys: Sequence[str],
         entity_rows: Sequence[Dict[str, Any]],
         window_start_ms: int,
         as_of_ms: int,
-    ) -> pd.DataFrame:
+    ) -> Optional[Tuple[List["EntityKeyProto"], List[Tuple[Dict[str, Any], int]]]]:
+        """Point-lookup keys for every ``(entity, hop end)`` inside the window.
+
+        Returns the entity keys to read and the ``(entity_row, tile_end)``
+        lookups to pair with the results, or ``None`` when there is nothing to
+        read (no entities, or no hop ends in the window). Shared by the sync and
+        async reads so they issue the identical set of point lookups.
+        """
         if not entity_rows:
-            return pd.DataFrame()
+            return None
 
         tile_ends = self._hop_ends_in_window(window_start_ms, as_of_ms)
         if not tile_ends:
-            return pd.DataFrame()
+            return None
 
-        entity_keys = []
+        entity_keys: List["EntityKeyProto"] = []
         lookups: List[Tuple[Dict[str, Any], int]] = []
         for entity_row in entity_rows:
             entity_values = [entity_row[key] for key in group_by_keys]
@@ -348,8 +377,44 @@ class FeastOnlineTileStore(OnlineTileStore):
                     self._entity_key(group_by_keys, entity_values, tile_end)
                 )
                 lookups.append((entity_row, tile_end))
+        return entity_keys, lookups
+
+    def read_tiles(
+        self,
+        table: str,
+        group_by_keys: Sequence[str],
+        entity_rows: Sequence[Dict[str, Any]],
+        window_start_ms: int,
+        as_of_ms: int,
+    ) -> pd.DataFrame:
+        prepared = self._window_lookups(
+            group_by_keys, entity_rows, window_start_ms, as_of_ms
+        )
+        if prepared is None:
+            return pd.DataFrame()
+        entity_keys, lookups = prepared
 
         results = self._online_store.online_read(
+            self._config, self._feature_view, entity_keys, None
+        )
+        return self._rows_from_results(group_by_keys, lookups, results)
+
+    async def read_tiles_async(
+        self,
+        table: str,
+        group_by_keys: Sequence[str],
+        entity_rows: Sequence[Dict[str, Any]],
+        window_start_ms: int,
+        as_of_ms: int,
+    ) -> pd.DataFrame:
+        prepared = self._window_lookups(
+            group_by_keys, entity_rows, window_start_ms, as_of_ms
+        )
+        if prepared is None:
+            return pd.DataFrame()
+        entity_keys, lookups = prepared
+
+        results = await self._online_store.online_read_async(
             self._config, self._feature_view, entity_keys, None
         )
         return self._rows_from_results(group_by_keys, lookups, results)
@@ -402,6 +467,30 @@ def read_online_window(
     """
     window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
     tiles = store.read_tiles(
+        table, group_by_keys, entity_rows, window_start_ms, as_of_ms
+    )
+    return merge_tiles_for_window(
+        tiles, aggregations, group_by_keys, timestamp_col, window_size, as_of_ms
+    )
+
+
+async def read_online_window_async(
+    store: OnlineTileStore,
+    table: str,
+    aggregations: List[Aggregation],
+    group_by_keys: List[str],
+    timestamp_col: str,
+    window_size: timedelta,
+    entity_rows: Sequence[Dict[str, Any]],
+    as_of_ms: int,
+) -> pd.DataFrame:
+    """Async variant of :func:`read_online_window`.
+
+    Reads the window's tiles via :meth:`OnlineTileStore.read_tiles_async` and
+    merges them identically, so the served value matches the sync path.
+    """
+    window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
+    tiles = await store.read_tiles_async(
         table, group_by_keys, entity_rows, window_start_ms, as_of_ms
     )
     return merge_tiles_for_window(

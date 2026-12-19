@@ -362,9 +362,21 @@ class OnlineStore(ABC):
                 )
 
         if not precomputed_ok:
+            # Route tiled views to the base tile path before any backend-specific
+            # batching, which reads ordinary entity keys rather than hop tiles.
+            tiled_refs, plain_refs = self._split_tiled_refs(latest_refs)
+            self._read_tiled_features_per_fv(
+                config,
+                tiled_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
             self._read_features_per_fv(
                 config,
-                latest_refs,
+                plain_refs,
                 join_key_values,
                 entity_name_to_join_key_map,
                 online_features_response,
@@ -461,6 +473,77 @@ class OnlineStore(ABC):
                 pass
         return isinstance(self, tuple(supported_types))
 
+    @staticmethod
+    def _split_tiled_refs(grouped_refs: List) -> Tuple[List, List]:
+        """Split grouped refs into (tiled, non-tiled).
+
+        Tiled views are served from hop tiles keyed on entity-and-hop, so they
+        must be routed to the base tile path *before* any backend-specific
+        batching (which reads ordinary entity keys). Keeping this split in the
+        base class means stores that override :meth:`_read_features_per_fv` /
+        :meth:`_read_features_per_fv_async` never receive tiled views and cannot
+        read their tiles as ordinary keys.
+        """
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        tiled: List = []
+        non_tiled: List = []
+        for ref in grouped_refs:
+            (tiled if is_tiled_feature_view(ref[0]) else non_tiled).append(ref)
+        return tiled, non_tiled
+
+    def _read_tiled_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Serve tiled feature views by merging stored hop tiles at request time.
+
+        Always runs on the base class (never overridden), so backends that batch
+        ordinary reads do not bypass the tile path. A tiling-enabled view may
+        instead have been populated by materialize(), which writes finalized
+        windows under the ordinary entity key rather than hop tiles; for any
+        entity the tile path cannot serve, fall back to a normal read so that
+        materialized data stays readable.
+        """
+        from feast.aggregation.tiling.serving import read_tiled_feature_view
+
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
+            read_rows = read_tiled_feature_view(
+                self, config, table, requested_features, entity_key_protos
+            )
+            missing = [i for i, (_, values) in enumerate(read_rows) if not values]
+            if missing:
+                fallback = self.online_read(
+                    config=config,
+                    table=table,
+                    entity_keys=entity_key_protos,
+                    requested_features=requested_features,
+                )
+                for i in missing:
+                    read_rows[i] = fallback[i]
+
+            utils._populate_response_from_feature_data(
+                requested_features,
+                read_rows,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+            )
+
     def _read_features_per_fv(
         self,
         config: RepoConfig,
@@ -471,50 +554,86 @@ class OnlineStore(ABC):
         full_feature_names: bool,
         include_feature_view_version_metadata: bool,
     ) -> None:
-        """Read features one feature-view at a time (generic path).
+        """Read non-tiled features one feature-view at a time (generic path).
 
         Subclasses may override to batch reads more efficiently (e.g. Redis
-        pipeline).
+        pipeline). Tiled views are served separately by
+        :meth:`_read_tiled_features_per_fv` before this runs, so overrides never
+        receive tiled views.
         """
-        from feast.aggregation.tiling.serving import (
-            is_tiled_feature_view,
-            read_tiled_feature_view,
-        )
-
         for table, requested_features in grouped_refs:
             table_entity_values, idxs, output_len = utils._get_unique_entities(
                 table, join_key_values, entity_name_to_join_key_map
             )
             entity_key_protos = utils._get_entity_key_protos(table_entity_values)
 
-            if is_tiled_feature_view(table):
-                # Windowed aggregations are served by merging stored tiles at
-                # request time. A tiling-enabled view may instead have been
-                # populated by materialize(), which writes finalized windows
-                # under the ordinary entity key rather than hop tiles; for any
-                # entity the tile path cannot serve, fall back to a normal read
-                # so that materialized data stays readable.
-                read_rows = read_tiled_feature_view(
-                    self, config, table, requested_features, entity_key_protos
-                )
-                missing = [i for i, (_, values) in enumerate(read_rows) if not values]
-                if missing:
-                    fallback = self.online_read(
-                        config=config,
-                        table=table,
-                        entity_keys=entity_key_protos,
-                        requested_features=requested_features,
-                    )
-                    for i in missing:
-                        read_rows[i] = fallback[i]
-            else:
-                read_rows = self.online_read(
+            read_rows = self.online_read(
+                config=config,
+                table=table,
+                entity_keys=entity_key_protos,
+                requested_features=requested_features,
+            )
+
+            utils._populate_response_from_feature_data(
+                requested_features,
+                read_rows,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+            )
+
+    async def _read_tiled_features_per_fv_async(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Async version of :meth:`_read_tiled_features_per_fv`.
+
+        Always runs on the base class so stores that override
+        :meth:`_read_features_per_fv_async` to batch ordinary reads do not
+        bypass the tile path.
+        """
+        from feast.aggregation.tiling.serving import read_tiled_feature_view_async
+
+        async def query_table(table, requested_features):
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
+            read_rows = await read_tiled_feature_view_async(
+                self, config, table, requested_features, entity_key_protos
+            )
+            missing = [i for i, (_, values) in enumerate(read_rows) if not values]
+            if missing:
+                fallback = await self.online_read_async(
                     config=config,
                     table=table,
                     entity_keys=entity_key_protos,
                     requested_features=requested_features,
                 )
+                for i in missing:
+                    read_rows[i] = fallback[i]
+            return idxs, read_rows, output_len
 
+        all_responses = await asyncio.gather(
+            *[
+                query_table(table, requested_features)
+                for table, requested_features in grouped_refs
+            ]
+        )
+
+        for (idxs, read_rows, output_len), (table, requested_features) in zip(
+            all_responses, grouped_refs
+        ):
             utils._populate_response_from_feature_data(
                 requested_features,
                 read_rows,
@@ -538,22 +657,18 @@ class OnlineStore(ABC):
     ) -> None:
         """Async version of :meth:`_read_features_per_fv`.
 
-        Reads all feature views concurrently via ``asyncio.gather``.
-        Subclasses may override to batch reads more efficiently.
+        Reads all (non-tiled) feature views concurrently via ``asyncio.gather``.
+        Subclasses may override to batch reads more efficiently. Tiled views are
+        served separately by :meth:`_read_tiled_features_per_fv_async` before
+        this runs, so overrides never receive tiled views.
         """
 
-        from feast.aggregation.tiling.serving import is_tiled_feature_view
-
         async def query_table(table, requested_features):
-            if is_tiled_feature_view(table):
-                raise NotImplementedError(
-                    "Online tiling is not supported on the async read path yet; "
-                    "use the synchronous get_online_features."
-                )
             table_entity_values, idxs, output_len = utils._get_unique_entities(
                 table, join_key_values, entity_name_to_join_key_map
             )
             entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
             read_rows = await self.online_read_async(
                 config=config,
                 table=table,
@@ -843,9 +958,21 @@ class OnlineStore(ABC):
                 )
 
         if not precomputed_ok:
+            # Route tiled views to the base tile path before any backend-specific
+            # batching, which reads ordinary entity keys rather than hop tiles.
+            tiled_refs, plain_refs = self._split_tiled_refs(latest_refs)
+            await self._read_tiled_features_per_fv_async(
+                config,
+                tiled_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
             await self._read_features_per_fv_async(
                 config,
-                latest_refs,
+                plain_refs,
                 join_key_values,
                 entity_name_to_join_key_map,
                 online_features_response,
