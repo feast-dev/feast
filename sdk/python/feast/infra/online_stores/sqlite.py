@@ -16,6 +16,7 @@ import logging
 import os
 import sqlite3
 import sys
+import threading
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -232,6 +233,13 @@ class SqliteOnlineStore(OnlineStore):
 
     _conn: Optional[sqlite3.Connection] = None
     _table_has_value_num: Optional[Dict[str, bool]] = None
+    # The connection, and with it the open transaction and the temp schema, is
+    # shared across threads (the feature server runs searches and writes in a
+    # thread pool). A write holds this lock for its whole transaction, so a search
+    # can't commit or roll back part of a batch. A search holds it from building
+    # its index (temp.vec_table / temp.search_table) until it has fetched its rows,
+    # so another search can't replace the index in between.
+    _transaction_lock = threading.Lock()
 
     @staticmethod
     def _get_db_path(config: RepoConfig) -> str:
@@ -331,7 +339,7 @@ class SqliteOnlineStore(OnlineStore):
             f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
         )
 
-        with conn:
+        with self._transaction_lock, conn:
             for entity_key, values, timestamp, created_ts in data:
                 entity_key_bin = serialize_entity_key(
                     entity_key,
@@ -579,58 +587,36 @@ class SqliteOnlineStore(OnlineStore):
         )
         vector_field = _get_vector_field(table)
 
-        cur.execute(
-            f"""
-            CREATE VIRTUAL TABLE vec_table using vec0(
-                vector_value float[{vector_field_length}]
-        );
-        """
-        )
+        with self._transaction_lock:
+            _build_vec_table(conn, table_name, vector_field, vector_field_length)
 
-        # Currently I can only insert the embedding value without crashing SQLite, will report a bug
-        cur.execute(
-            f"""
-            INSERT INTO vec_table(rowid, vector_value)
-            select rowid, vector_value from {_quote_id(table_name)}
-            where feature_name = ?
-        """,
-            (vector_field,),
-        )
-        cur.execute(
-            f"""
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_table using vec0(
-                vector_value float[{vector_field_length}]
-            );
-            """
-        )
-
-        # Have to join this with the main table to get the feature name and entity_key
-        # Also the `top_k` doesn't appear to be working for some reason
-        cur.execute(
-            f"""
-            select
-                fv.entity_key,
-                f.vector_value,
-                fv.value,
-                f.distance,
-                fv.event_ts
-            from (
+            # Have to join this with the main table to get the feature name and entity_key
+            # Also the `top_k` doesn't appear to be working for some reason
+            cur.execute(
+                f"""
                 select
-                    rowid,
-                    vector_value,
-                    distance
-                from vec_table
-                where vector_value match ?
-                order by distance
-                limit ?
-            ) f
-            left join {_quote_id(table_name)} fv
-            on f.rowid = fv.rowid
-        """,
-            (query_embedding_bin, top_k),
-        )
+                    fv.entity_key,
+                    f.vector_value,
+                    fv.value,
+                    f.distance,
+                    fv.event_ts
+                from (
+                    select
+                        rowid,
+                        vector_value,
+                        distance
+                    from vec_table
+                    where vector_value match ?
+                    order by distance
+                    limit ?
+                ) f
+                left join {_quote_id(table_name)} fv
+                on f.rowid = fv.rowid
+            """,
+                (query_embedding_bin, top_k),
+            )
 
-        rows = cur.fetchall()
+            rows = cur.fetchall()
 
         result: List[
             Tuple[
@@ -729,130 +715,111 @@ class SqliteOnlineStore(OnlineStore):
             table_name, alias="fv2"
         ).translate(filters)
 
-        if online_store.vector_enabled:
-            query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
-            cur.execute(
-                f"""
-                CREATE VIRTUAL TABLE IF NOT EXISTS vec_table using vec0(
-                    vector_value float[{vector_field_length}]
-                );
-                """
-            )
-            cur.execute(
-                f"""
-                INSERT INTO vec_table (rowid, vector_value)
-                select rowid, vector_value from {_quote_id(table_name)}
-                where feature_name = ?
-                """,
-                (vector_field,),
-            )
-        elif online_store.text_search_enabled:
-            string_field_list = [
-                f.name for f in table.features if f.dtype == PrimitiveFeastType.STRING
-            ]
-            string_fields = ", ".join(string_field_list)
-            BM25_DEFAULT_WEIGHTS = ", ".join(
-                [
-                    str(1.0)
+        with self._transaction_lock:
+            if online_store.vector_enabled:
+                query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
+                _build_vec_table(conn, table_name, vector_field, vector_field_length)
+            elif online_store.text_search_enabled:
+                string_field_list = [
+                    f.name
                     for f in table.features
                     if f.dtype == PrimitiveFeastType.STRING
                 ]
-            )
-            cur.execute(
-                f"""
-                CREATE VIRTUAL TABLE IF NOT EXISTS search_table using fts5(
-                    entity_key, fv_rowid, {string_fields}, tokenize="porter unicode61"
-                );
-                """
-            )
-            insert_query = _generate_bm25_search_insert_query(
-                table_name, string_field_list
-            )
-            cur.execute(insert_query)
-            filter_clause, filter_params = SqliteFilterTranslator(
-                table_name, alias="fv"
-            ).translate(filters)
+                string_fields = ", ".join(string_field_list)
+                BM25_DEFAULT_WEIGHTS = ", ".join(
+                    [
+                        str(1.0)
+                        for f in table.features
+                        if f.dtype == PrimitiveFeastType.STRING
+                    ]
+                )
+                _build_search_table(conn, table_name, string_field_list)
+                filter_clause, filter_params = SqliteFilterTranslator(
+                    table_name, alias="fv"
+                ).translate(filters)
 
-        else:
-            raise ValueError(
-                "Neither vector search nor text search are enabled in the online store config"
-            )
+            else:
+                raise ValueError(
+                    "Neither vector search nor text search are enabled in the online store config"
+                )
 
-        if online_store.vector_enabled:
-            where_parts = ["fv2.feature_name != ?"]
-            vector_params = [vector_field]
-            if filter_clause:
-                where_parts.append(filter_clause)
-            where_sql = " AND ".join(where_parts)
+            if online_store.vector_enabled:
+                where_parts = ["fv2.feature_name != ?"]
+                vector_params = [vector_field]
+                if filter_clause:
+                    where_parts.append(filter_clause)
+                where_sql = " AND ".join(where_parts)
 
-            cur.execute(
-                f"""
-                select
-                    fv2.entity_key,
-                    fv2.feature_name,
-                    fv2.value,
-                    fv.vector_value,
-                    f.distance,
-                    fv.event_ts,
-                    fv.created_ts
-                from (
+                cur.execute(
+                    f"""
                     select
-                        rowid,
-                        vector_value,
-                        distance
-                    from vec_table
-                    where vector_value match ?
-                    order by distance
-                    limit ?
-                ) f
-                left join {_quote_id(table_name)} fv
-                    on f.rowid = fv.rowid
-                left join {_quote_id(table_name)} fv2
-                    on fv.entity_key = fv2.entity_key
-                where {where_sql}
-                """,
-                [query_embedding_bin, top_k] + vector_params + filter_params,
-            )
-        elif online_store.text_search_enabled:
-            where_parts_text = []
-            if filter_clause:
-                where_parts_text.append(filter_clause)
-            where_sql_text = (
-                "where " + " AND ".join(where_parts_text) if where_parts_text else ""
-            )
+                        fv2.entity_key,
+                        fv2.feature_name,
+                        fv2.value,
+                        fv.vector_value,
+                        f.distance,
+                        fv.event_ts,
+                        fv.created_ts
+                    from (
+                        select
+                            rowid,
+                            vector_value,
+                            distance
+                        from vec_table
+                        where vector_value match ?
+                        order by distance
+                        limit ?
+                    ) f
+                    left join {_quote_id(table_name)} fv
+                        on f.rowid = fv.rowid
+                    left join {_quote_id(table_name)} fv2
+                        on fv.entity_key = fv2.entity_key
+                    where {where_sql}
+                    """,
+                    [query_embedding_bin, top_k] + vector_params + filter_params,
+                )
+            elif online_store.text_search_enabled:
+                where_parts_text = []
+                if filter_clause:
+                    where_parts_text.append(filter_clause)
+                where_sql_text = (
+                    "where " + " AND ".join(where_parts_text)
+                    if where_parts_text
+                    else ""
+                )
 
-            cur.execute(
-                f"""
-                select
-                    fv.entity_key,
-                    fv.feature_name,
-                    fv.value,
-                    fv.vector_value,
-                    f.distance,
-                    fv.event_ts,
-                    fv.created_ts
-                from {_quote_id(table_name)} fv
-                inner join (
+                cur.execute(
+                    f"""
                     select
-                        fv_rowid,
-                        entity_key,
-                        {string_fields},
-                        bm25(search_table, {BM25_DEFAULT_WEIGHTS}) as distance
-                    from search_table
-                    where search_table match ? order by distance limit ?
-                ) f
-                    on f.entity_key = fv.entity_key
-                {where_sql_text}
-                """,
-                [query_string, top_k] + filter_params,
-            )
+                        fv.entity_key,
+                        fv.feature_name,
+                        fv.value,
+                        fv.vector_value,
+                        f.distance,
+                        fv.event_ts,
+                        fv.created_ts
+                    from {_quote_id(table_name)} fv
+                    inner join (
+                        select
+                            fv_rowid,
+                            entity_key,
+                            {string_fields},
+                            bm25(search_table, {BM25_DEFAULT_WEIGHTS}) as distance
+                        from search_table
+                        where search_table match ? order by distance limit ?
+                    ) f
+                        on f.entity_key = fv.entity_key
+                    {where_sql_text}
+                    """,
+                    [query_string, top_k] + filter_params,
+                )
 
-        else:
-            raise ValueError(
-                "Neither vector search nor text search are enabled in the online store config"
-            )
+            else:
+                raise ValueError(
+                    "Neither vector search nor text search are enabled in the online store config"
+                )
 
-        rows = cur.fetchall()
+            rows = cur.fetchall()
         results: List[
             Tuple[
                 Optional[datetime],
@@ -1076,6 +1043,51 @@ def _get_vector_field(table: FeatureView) -> str:
     return vector_field
 
 
+def _build_vec_table(
+    conn: sqlite3.Connection,
+    table_name: str,
+    vector_field: str,
+    vector_length: int,
+) -> None:
+    """
+    Index the stored vectors of a feature view table in `temp.vec_table`.
+
+    The index is rebuilt from the current rows for every search, so rows copied
+    by earlier searches are never searched again. It lives in the connection's
+    temp schema and is committed right away, so a search neither writes to the
+    online store database nor keeps it locked.
+    """
+    with conn:
+        conn.execute("DROP TABLE IF EXISTS temp.vec_table")
+        conn.execute(
+            f"CREATE VIRTUAL TABLE temp.vec_table "
+            f"USING vec0(vector_value float[{vector_length}])"
+        )
+        conn.execute(
+            f"INSERT INTO temp.vec_table (rowid, vector_value) "
+            f"SELECT rowid, vector_value FROM {_quote_id(table_name)} "
+            f"WHERE feature_name = ?",
+            (vector_field,),
+        )
+
+
+def _build_search_table(
+    conn: sqlite3.Connection, table_name: str, string_field_list: List[str]
+) -> None:
+    """
+    Index the stored string features of a feature view table in
+    `temp.search_table`, rebuilt for every search like `_build_vec_table`.
+    """
+    with conn:
+        conn.execute("DROP TABLE IF EXISTS temp.search_table")
+        conn.execute(
+            f"CREATE VIRTUAL TABLE temp.search_table USING fts5("
+            f"entity_key, fv_rowid, {', '.join(string_field_list)}, "
+            f'tokenize="porter unicode61")'
+        )
+        conn.execute(_generate_bm25_search_insert_query(table_name, string_field_list))
+
+
 def _generate_bm25_search_insert_query(
     table_name: str, string_field_list: List[str]
 ) -> str:
@@ -1090,7 +1102,7 @@ def _generate_bm25_search_insert_query(
         str: The generated SQL insertion query.
     """
     _string_fields = ", ".join(string_field_list)
-    query = f"INSERT INTO search_table (entity_key, fv_rowid, {_string_fields})\nSELECT\n\tDISTINCT fv0.entity_key,\n\tfv0.rowid as fv_rowid"
+    query = f"INSERT INTO temp.search_table (entity_key, fv_rowid, {_string_fields})\nSELECT\n\tDISTINCT fv0.entity_key,\n\tfv0.rowid as fv_rowid"
     quoted_table = _quote_id(table_name)
     from_query = f"\nFROM (select rowid, * from {quoted_table} where feature_name = '{string_field_list[0]}') fv0"
 
