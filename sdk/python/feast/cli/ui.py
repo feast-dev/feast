@@ -60,6 +60,13 @@ from feast.repo_operations import create_feature_store
         "credentials exposes the server to CVE-2024-11602."
     ),
 )
+@click.option(
+    "--metrics",
+    "-m",
+    is_flag=True,
+    show_default=True,
+    help="Enable the Metrics Server",
+)
 @click.pass_context
 def ui(
     ctx: click.Context,
@@ -69,6 +76,7 @@ def ui(
     tls_key_path: str = "",
     tls_cert_path: str = "",
     cors_allowed_origins: str = "",
+    metrics: bool = False,
 ):
     """
     Shows the Feast UI over the current directory
@@ -88,4 +96,5 @@ def ui(
         tls_key_path=tls_key_path,
         tls_cert_path=tls_cert_path,
         cors_origins=cors_allowed_origins_list,
+        metrics=metrics,
     )
