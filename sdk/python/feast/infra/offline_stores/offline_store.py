@@ -22,6 +22,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -91,6 +92,11 @@ def _extract_retrieval_metadata(job: "RetrievalJob") -> tuple:
 
 class RetrievalJob(ABC):
     """A RetrievalJob manages the execution of a query to retrieve data from the offline store."""
+
+    # Columns that were fetched only as inputs to the requested on demand feature
+    # views. They are dropped from the result once the transformations have run,
+    # so that only the requested features are returned.
+    _unrequested_odfv_input_columns: FrozenSet[str] = frozenset()
 
     def to_df(
         self,
@@ -244,6 +250,14 @@ class RetrievalJob(ABC):
                         features_table = features_table.append_column(
                             col, transformed_arrow[col]
                         )
+
+            unrequested_columns = [
+                col
+                for col in features_table.column_names
+                if col in self._unrequested_odfv_input_columns
+            ]
+            if unrequested_columns:
+                features_table = features_table.drop_columns(unrequested_columns)
 
         if validation_reference:
             if not flags_helper.is_test():
