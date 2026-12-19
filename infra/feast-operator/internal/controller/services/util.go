@@ -241,7 +241,7 @@ func getFeatureServerImage() string {
 	return DefaultImage
 }
 
-// getInitContainerImage resolves the image for feast-init / feast-apply.
+// getInitContainerImage resolves the image for feast-init / feast-apply / feast-pip-install.
 // Order: spec.services.initImage → spec.feastProjectDir.packaged.image →
 // RELATED_IMAGE_FEATURE_SERVER → DefaultImage.
 func getInitContainerImage(spec *feastdevv1.FeatureStoreSpec) string {
