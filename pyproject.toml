@@ -169,6 +169,8 @@ mcp-server = [
     "python-dotenv>=1.0",
 ]
 mlflow = ["mlflow>=2.10.0"]
+# feast.context exact token counts with OpenAI's encodings (o200k_base needs 0.7).
+llm-openai = ["tiktoken>=0.7.0,<1"]
 
 dbt = ["dbt-artifacts-parser"]
 
@@ -191,7 +193,7 @@ test = [
 ]
 
 ci = [
-    "feast[test, aws, azure, cassandra, clickhouse, couchbase, delta, docling, duckdb, elasticsearch, faiss, gcp, ge, glide, go, grpcio, hazelcast, hbase, ibis, iceberg, image, k8s, lance, mcp, mcp-server, milvus, mlflow, mongodb, mssql, mysql, openlineage, opentelemetry, oracle, pinecone, scylladb, spark, trino, postgres, pytorch, qdrant, rag, ray, redis, singlestore, snowflake, sqlite_vec]",
+    "feast[test, aws, azure, cassandra, clickhouse, couchbase, delta, docling, duckdb, elasticsearch, faiss, gcp, ge, glide, go, grpcio, hazelcast, hbase, ibis, iceberg, image, k8s, lance, llm-openai, mcp, mcp-server, milvus, mlflow, mongodb, mssql, mysql, openlineage, opentelemetry, oracle, pinecone, scylladb, spark, trino, postgres, pytorch, qdrant, rag, ray, redis, singlestore, snowflake, sqlite_vec]",
     "build",
     "virtualenv>=21.15.11",
     "dbt-artifacts-parser",
