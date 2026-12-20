@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 @pytest.mark.integration
 @pytest.mark.rbac_remote_integration_test
 @pytest.mark.parametrize(
-    "tls_mode", [("True", "True"), ("True", "False"), ("False", "")], indirect=True
+    "tls_mode", [(True, True), (True, False), (False, False)], indirect=True
 )
 def test_remote_online_store_read(auth_config, tls_mode):
     with (
@@ -283,7 +283,7 @@ def _overwrite_remote_client_feature_store_yaml(
 @pytest.mark.integration
 @pytest.mark.rbac_remote_integration_test
 @pytest.mark.parametrize(
-    "tls_mode", [("True", "True"), ("True", "False"), ("False", "")], indirect=True
+    "tls_mode", [(True, True), (True, False), (False, False)], indirect=True
 )
 def test_remote_online_store_read_write(auth_config, tls_mode):
     with (
