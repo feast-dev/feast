@@ -427,6 +427,12 @@ class FeatureService:
         ):
             return False
 
+        # LoggingConfig has no __eq__, so compare the serialized configs.
+        if (self.logging_config.to_proto() if self.logging_config else None) != (
+            other.logging_config.to_proto() if other.logging_config else None
+        ):
+            return False
+
         if sorted(self.feature_view_projections) != sorted(
             other.feature_view_projections
         ):

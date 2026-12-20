@@ -13,6 +13,7 @@ from typeguard import typechecked
 from feast import flags_helper, utils
 from feast.aggregation import Aggregation
 from feast.base_feature_view import BaseFeatureView
+from feast.batch_feature_view import _udf_changed
 from feast.data_source import DataSource
 from feast.entity import Entity
 from feast.feature_view import FeatureView
@@ -225,23 +226,23 @@ class StreamFeatureView(FeatureView):
         if not isinstance(other, StreamFeatureView):
             return True
 
-        # UDF changes
+        # UDF changes. Bytecode alone misses changed constants, default
+        # arguments and closure values, so compare those as well.
         if self.udf and other.udf:
-            self_code = getattr(self.udf, "__code__", None)
-            other_code = getattr(other.udf, "__code__", None)
-            if self_code and other_code:
-                if self_code.co_code != other_code.co_code:
-                    return True
+            if _udf_changed(self.udf, other.udf):
+                return True
         elif self.udf != other.udf:  # One is None
             return True
 
-        if self.udf_string != other.udf_string:
+        # from_proto yields udf_string=None when no UDF is stored and mode as a
+        # plain string, so normalize both like __eq__ does.
+        if (self.udf_string or "") != (other.udf_string or ""):
             return True
         if self.aggregations != other.aggregations:
             return True
         if self.timestamp_field != other.timestamp_field:
             return True
-        if self.mode != other.mode:
+        if mode_to_string(self.mode) != mode_to_string(other.mode):
             return True
 
         return False

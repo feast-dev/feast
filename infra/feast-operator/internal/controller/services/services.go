@@ -1192,8 +1192,10 @@ func (feast *FeastServices) getServerConfigs(feastType FeastServiceType) *feastd
 	appliedServices := feast.Handler.FeatureStore.Status.Applied.Services
 	switch feastType {
 	case OfflineFeastType:
-		if feast.isOfflineStore() {
-			return appliedServices.OfflineStore.Server
+		// isOfflineServer() (not isOfflineStore()) guarantees Server is non-nil
+		// before dereferencing it for the embedded ServerConfigs.
+		if feast.isOfflineServer() {
+			return &appliedServices.OfflineStore.Server.ServerConfigs
 		}
 	case OnlineFeastType:
 		if feast.isOnlineStore() {

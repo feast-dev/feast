@@ -74,6 +74,7 @@ ContainerConfigs k8s container settings for the server
 _Appears in:_
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -132,6 +133,7 @@ _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -695,6 +697,43 @@ _Appears in:_
 | `batchIntervalSeconds` _integer_ | Seconds between batch flushes to the offline store. |
 
 
+#### OfflineServerConfigs
+
+
+
+OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+
+_Appears in:_
+- [OfflineStore](#offlinestore)
+
+| Field | Description |
+| --- | --- |
+| `image` _string_ |  |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+| `imagePullPolicy` _[PullPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#pullpolicy-v1-core)_ |  |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#resourcerequirements-v1-core)_ |  |
+| `nodeSelector` _map[string]string_ |  |
+| `tls` _[TlsConfigs](#tlsconfigs)_ |  |
+| `logLevel` _string_ | LogLevel sets the logging level for the server
+Allowed values: "debug", "info", "warning", "error", "critical". |
+| `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
+This allows attaching persistent storage, config files, secrets, or other resources
+required by the Feast components. Ensure that each volume mount has a corresponding
+volume definition in the Volumes field. |
+| `workerConfigs` _[WorkerConfigs](#workerconfigs)_ | WorkerConfigs defines the worker configuration for the Feast server.
+These options are primarily used for production deployments to optimize performance. |
+| `enableSqlEntityDf` _boolean_ | EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+server's get_historical_features API. The query runs under the offline store's
+own credentials and is not restricted to the requested feature views' sources,
+so it is disabled by default. When enabled, its use additionally requires an
+admin-level (project UPDATE) permission at request time. |
+
+
 #### OfflineStore
 
 
@@ -706,7 +745,7 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `server` _[ServerConfigs](#serverconfigs)_ | Creates a remote offline server container |
+| `server` _[OfflineServerConfigs](#offlineserverconfigs)_ | Creates a remote offline server container |
 | `persistence` _[OfflineStorePersistence](#offlinestorepersistence)_ |  |
 
 
@@ -930,6 +969,7 @@ _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1175,7 +1215,7 @@ _Appears in:_
 - [FeatureStoreServices](#featurestoreservices)
 - [LineageServerConfig](#lineageserverconfig)
 - [McpServerConfig](#mcpserverconfig)
-- [OfflineStore](#offlinestore)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [OnlineStore](#onlinestore)
 - [RegistryServerConfigs](#registryserverconfigs)
 
@@ -1268,6 +1308,7 @@ TlsConfigs configures server TLS for a feast service. in an openshift cluster, t
 
 _Appears in:_
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1302,6 +1343,7 @@ These settings control gunicorn worker processes for production deployments.
 
 _Appears in:_
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 

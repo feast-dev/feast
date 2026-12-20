@@ -28,8 +28,8 @@ look for store-specific YAML options in the Feast SDK docs.
 | 3 | [Serving & Observability](03-serving-and-observability.md) | Feature server workers, log level, Prometheus metrics, offline push batching, MCP |
 | 4 | [Registry Topology](04-registry-topology.md) | Local vs remote registry, cross-namespace `feastRef`, remote TLS |
 | 5 | [Security](05-security.md) | Kubernetes RBAC roles vs OIDC auth; TLS for all servers |
-| 6 | [Batch Jobs](06-batch-and-jobs.md) | `batchEngine` ConfigMap contract, `cronJob` for scheduled materialization |
-| 7 | [OpenLineage & Materialization](07-openlineage-and-materialization.md) | Lineage transports, API key Secret, materialization batch size |
+| 6 | [Batch Jobs](06-batch-and-jobs.md) | `batchEngine` ConfigMap contract, `cronJob` for scheduled materialization (`Forbid`, suspend) |
+| 7 | [OpenLineage & Materialization](07-openlineage-and-materialization.md) | Lineage transports, batch size, **concurrent materialization** (registry vs online keys) |
 | 8 | [MLflow Integration](08-mlflow-integration.md) | Auto-discovery, experiment tracking, auth, Feast UI lineage |
 
 ---
@@ -44,6 +44,7 @@ look for store-specific YAML options in the Feast SDK docs.
 - **"How do I use a contrib offline store like Trino or Iceberg?"** → [Guide 2 — Custom Image](02-persistence.md#building-a-custom-feature-server-image)
 - **"How do I enable Kubernetes RBAC or OIDC auth?"** → [Guide 5](05-security.md)
 - **"How do I schedule nightly materialization?"** → [Guide 6](06-batch-and-jobs.md)
+- **"What if two materialize jobs overlap?"** → [Guide 7 — Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization)
 - **"How do I send lineage events to Marquez?"** → [Guide 7](07-openlineage-and-materialization.md)
 - **"How do I connect Feast to MLflow for experiment tracking?"** → [Guide 8](08-mlflow-integration.md)
 - **"What are all valid fields on `ServingConfig`?"** → [API ref](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/docs/api/markdown/ref.md#servingconfig)

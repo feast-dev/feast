@@ -90,7 +90,9 @@
     * [7 — OpenLineage & Materialization](how-to-guides/feast-operator/07-openlineage-and-materialization.md)
     * [8 — MLflow Integration](how-to-guides/feast-operator/08-mlflow-integration.md)
 * [Feast Production Deployment Topologies](how-to-guides/production-deployment-topologies.md)
+* [Multi-Site Cross-Kubernetes Cluster Setup](how-to-guides/multi-site-cross-cluster-setup.md)
 * [Online Server Performance Tuning](how-to-guides/online-server-performance-tuning.md)
+* [Flink stream processor](how-to-guides/creating-a-flink-stream-processor.md)
 * [Customizing Feast](how-to-guides/customizing-feast/README.md)
   * [Adding a custom compute engine](how-to-guides/customizing-feast/creating-a-custom-compute-engine.md)
   * [Adding a new offline store](how-to-guides/customizing-feast/adding-a-new-offline-store.md)
@@ -218,14 +220,12 @@
 * [\[Alpha\] OpenAI-Compatible Vector Store API](reference/alpha-vector-database.md#alpha-openai-compatible-vector-store-api)
 
 * [Data Quality Monitoring](reference/dqm.md)
-* [\[Deprecated\] Data quality monitoring (Great Expectations)](reference/dqm.md)
 * [\[Alpha\] Streaming feature computation with Denormalized](reference/denormalized.md)
 * [\[Alpha\] Feature View Versioning](reference/alpha-feature-view-versioning.md)
 * [OpenLineage Integration](reference/openlineage.md)
 * [MLflow Integration](reference/mlflow.md)
 * [Feast CLI reference](reference/feast-cli-commands.md)
 * [Python API reference](http://rtd.feast.dev)
-* [Usage](reference/usage.md)
 
 ## Project
 
@@ -239,6 +239,7 @@
 * [Release process](project/release-process.md)
 * [Feast 0.9 vs Feast 0.10+](project/feast-0.9-vs-feast-0.10+.md)
 * [Architecture Decision Records](adr/README.md)
+  * [RFC: Agent-friendly CLI](adr/rfc-agent-friendly-cli.md)
   * [ADR-0001: Feature Services](adr/ADR-0001-feature-services.md)
   * [ADR-0002: Component Refactor](adr/ADR-0002-component-refactor.md)
   * [ADR-0003: On-Demand Transformations](adr/ADR-0003-on-demand-transformations.md)

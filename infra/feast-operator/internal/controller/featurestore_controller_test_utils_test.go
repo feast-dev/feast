@@ -105,13 +105,13 @@ func createFeatureStoreResource(resourceName string, image string, pullPolicy co
 			FeastProject: feastProject,
 			Services: &feastdevv1.FeatureStoreServices{
 				OfflineStore: &feastdevv1.OfflineStore{
-					Server: &feastdevv1.ServerConfigs{
+					Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 						ContainerConfigs: feastdevv1.ContainerConfigs{
 							OptionalCtrConfigs: feastdevv1.OptionalCtrConfigs{
 								EnvFrom: envFromVar,
 							},
 						},
-					},
+					}},
 				},
 				OnlineStore: &feastdevv1.OnlineStore{
 					Server: &feastdevv1.ServerConfigs{

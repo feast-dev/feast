@@ -15,6 +15,7 @@
 import decimal
 import json
 import logging
+import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
@@ -762,23 +763,25 @@ def _datetime_to_unix_seconds(value: datetime) -> int:
 
 def _python_datetime_to_int_timestamp(
     values: Sequence[Any],
-) -> Sequence[Union[int, np.int_]]:
+) -> Sequence[Union[int, np.int64]]:
     # Fast path for Numpy array.
-    if isinstance(values, np.ndarray) and isinstance(values.dtype, np.datetime64):
+    if isinstance(values, np.ndarray) and np.issubdtype(values.dtype, np.datetime64):
         if values.ndim != 1:
             raise ValueError("Only 1 dimensional arrays are supported.")
-        return cast(Sequence[np.int_], values.astype("datetime64[s]").astype(np.int_))
+        return cast(Sequence[np.int64], values.astype("datetime64[s]").astype(np.int64))
 
-    int_timestamps = []
+    int_timestamps: List[Union[int, np.int64]] = []
     for value in values:
-        if isinstance(value, datetime):
+        if pd.isna(value):
+            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+        elif isinstance(value, datetime):
             int_timestamps.append(_datetime_to_unix_seconds(value))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
-            int_timestamps.append(value.astype("datetime64[s]").astype(np.int_))  # type: ignore[attr-defined]
-        elif isinstance(value, type(np.nan)):
-            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+            int_timestamps.append(value.astype("datetime64[s]").astype(np.int64))  # type: ignore[attr-defined]
+        elif isinstance(value, (float, np.floating)):
+            int_timestamps.append(math.floor(float(value)))
         else:
             int_timestamps.append(int(value))
     return int_timestamps
@@ -917,7 +920,7 @@ def _python_set_to_proto_values(
         return value
 
     converted_values = [convert_set_to_list(v) for v in values]
-    sample = next(filter(_non_empty_value, converted_values), None)
+    sample = next(filter(_non_empty_collection_sample, converted_values), None)
 
     # Bytes to array type conversion
     if isinstance(sample, (bytes, bytearray)):
@@ -1019,6 +1022,12 @@ def _sanitize_list_value(value: Any, feast_value_type: ValueType) -> Any:
     or None elements, so we normalise here before building proto messages.
     """
     if isinstance(value, np.ndarray):
+        if (
+            feast_value_type == ValueType.UNIX_TIMESTAMP_LIST
+            and value.dtype.kind == "M"
+        ):
+            # tolist() turns nanosecond timestamps into integers without units.
+            return list(value)
         value = value.tolist()
     none_default = _LIST_NONE_DEFAULTS.get(feast_value_type)
     if none_default is not None and isinstance(value, list):
@@ -1411,13 +1420,11 @@ def _python_value_to_proto_value(
                 )
         return result
 
-    # Get sample for type checking
-    sample = next(filter(_non_empty_value, values), None)
-
     # Dispatch to appropriate converter based on type category
     type_name_lower = feast_value_type.name.lower()
 
     if "list" in type_name_lower:
+        sample = next(filter(_non_empty_collection_sample, values), None)
         return _convert_list_values_to_proto(feast_value_type, values, sample)
 
     if "set" in type_name_lower:
@@ -1570,7 +1577,11 @@ def python_values_to_proto_values(
     value_type = feature_type
     sample = next(filter(_non_empty_value, values), None)  # first not empty value
     if sample is not None and feature_type == ValueType.UNKNOWN:
-        if isinstance(sample, (list, np.ndarray)):
+        if isinstance(sample, ProtoValue):
+            # Already converted, e.g. request data from a gRPC RepeatedValue:
+            # the field it sets names the type, and the values pass through.
+            value_type = _proto_value_to_value_type(sample)
+        elif isinstance(sample, (list, np.ndarray)):
             value_type = (
                 feature_type
                 if len(sample) == 0
@@ -2032,10 +2043,19 @@ def _non_empty_value(value: Any) -> bool:
     Check that there's enough data we can use for type inference.
     If primitive type - just checking that it's not None
     If iterable - checking that there's some elements (len > 0)
-    String is special case: "" - empty string is considered non empty
+    Empty strings and bytes still provide a scalar type.
     """
     return value is not None and (
-        not isinstance(value, Sized) or len(value) > 0 or isinstance(value, str)
+        not isinstance(value, Sized)
+        or len(value) > 0
+        or isinstance(value, (str, bytes))
+    )
+
+
+def _non_empty_collection_sample(value: Any) -> bool:
+    """Treat bare empty bytes as an empty iterable for typed lists and sets."""
+    return _non_empty_value(value) and not (
+        isinstance(value, bytes) and len(value) == 0
     )
 
 

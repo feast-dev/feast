@@ -2,6 +2,7 @@ import React from "react";
 import { EuiBasicTable, EuiBadge } from "@elastic/eui";
 import EuiCustomLink from "../../components/EuiCustomLink";
 import { useParams } from "react-router-dom";
+import { assetTypeBadgeLabel, getCatalogFields } from "./catalogFields";
 
 interface DatasetsListingTableProps {
   datasets: any[];
@@ -61,6 +62,48 @@ const DatasetsListingTable = ({ datasets }: DatasetsListingTableProps) => {
         );
       },
       width: "140px",
+    },
+    {
+      name: "Asset Type",
+      render: (item: any) => {
+        const { assetType } = getCatalogFields(item);
+        return assetType ? (
+          <EuiBadge color="hollow">{assetTypeBadgeLabel(assetType)}</EuiBadge>
+        ) : (
+          <span style={{ color: "#98A2B3" }}>—</span>
+        );
+      },
+      width: "130px",
+    },
+    {
+      name: "Format",
+      render: (item: any) => {
+        const { format } = getCatalogFields(item);
+        return format ? (
+          <EuiBadge color="default">{format}</EuiBadge>
+        ) : (
+          <span style={{ color: "#98A2B3" }}>—</span>
+        );
+      },
+      width: "100px",
+    },
+    {
+      name: "Labels",
+      render: (item: any) => {
+        const { labels } = getCatalogFields(item);
+        if (labels.length === 0)
+          return <span style={{ color: "#98A2B3" }}>—</span>;
+        return (
+          <>
+            {labels.slice(0, 3).map((label) => (
+              <EuiBadge key={label} color="warning" style={{ marginRight: 4 }}>
+                {label}
+              </EuiBadge>
+            ))}
+          </>
+        );
+      },
+      width: "160px",
     },
     {
       name: "Description",

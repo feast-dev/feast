@@ -205,13 +205,80 @@ class TestQueryEndpoints:
         for evt in resp.json()["events"]:
             assert evt["job_namespace"] == "ns-a"
 
+    def test_get_events_pagination(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        self._ingest(
+            client,
+            [_make_run_event(job_name=f"job-{i}", run_id=f"run-{i}") for i in range(3)],
+        )
+        resp = client.get("/api/v1/lineage/openlineage/events?limit=1&offset=0")
+        assert resp.status_code == 200
+        body = resp.json()
+        # total is the real count across all pages, not the page length.
+        assert len(body["events"]) == 1
+        assert body["total"] >= 3
+
     def test_get_jobs(self, app_no_key):
         app, _ = app_no_key
         client = TestClient(app)
         self._ingest(client, [_make_run_event()])
         resp = client.get("/api/v1/lineage/openlineage/jobs")
         assert resp.status_code == 200
-        assert len(resp.json()["jobs"]) >= 1
+        body = resp.json()
+        assert len(body["jobs"]) >= 1
+        assert body["total"] >= 1
+
+    def test_get_jobs_pagination(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        self._ingest(
+            client,
+            [_make_run_event(job_name=f"job-{i}", run_id=f"run-{i}") for i in range(3)],
+        )
+        resp = client.get("/api/v1/lineage/openlineage/jobs?limit=1&offset=0")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["jobs"]) == 1
+        assert body["total"] >= 3
+
+    def test_get_jobs_search_matches_across_pages(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        # Several ordinary jobs plus one distinctly-named target.
+        self._ingest(
+            client,
+            [_make_run_event(job_name=f"job-{i}", run_id=f"run-{i}") for i in range(5)]
+            + [_make_run_event(job_name="special-target", run_id="run-special")],
+        )
+        # Search is applied before pagination: even with limit=1 the target is
+        # returned on the first page of the filtered result set, and total is
+        # the filtered count (not the unfiltered 6).
+        resp = client.get(
+            "/api/v1/lineage/openlineage/jobs?search=special&limit=1&offset=0"
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 1
+        assert [j["job_name"] for j in body["jobs"]] == ["special-target"]
+
+    def test_get_jobs_excludes_unknown_stub(self, app_no_key):
+        app, _ = app_no_key
+        client = TestClient(app)
+        self._ingest(
+            client,
+            [
+                _make_run_event(job_name="unknown", run_id="run-unknown"),
+                _make_run_event(job_name="real-job", run_id="run-real"),
+            ],
+        )
+        resp = client.get("/api/v1/lineage/openlineage/jobs")
+        assert resp.status_code == 200
+        body = resp.json()
+        names = {j["job_name"] for j in body["jobs"]}
+        assert "unknown" not in names
+        assert "real-job" in names
+        assert body["total"] == 1
 
     def test_get_datasets(self, app_no_key):
         app, _ = app_no_key

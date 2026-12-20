@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import { Route, Routes, useNavigate, useParams } from "react-router-dom";
 
 import {
@@ -21,6 +21,8 @@ import {
   EuiFilterGroup,
   EuiFilterButton,
   EuiCallOut,
+  CriteriaWithPagination,
+  Pagination,
 } from "@elastic/eui";
 
 import { ComputeEngineIcon } from "../../graphics/ComputeEngineIcon";
@@ -28,78 +30,28 @@ import { useMatchExact, useMatchSubpath } from "../../hooks/useMatchSubpath";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import {
   useLoadComputeEngine,
+  useLoadMaterializationJobs,
   FeatureViewEngineInfo,
+  MaterializationJobCounts,
+  MaterializationJobStatus,
 } from "../../queries/useLoadComputeEngine";
 import EuiCustomLink from "../../components/EuiCustomLink";
 
 interface MaterializationJobRow {
   id: string;
   featureView: string;
-  status: "SUCCEEDED" | "RUNNING" | "ERROR" | "WAITING";
+  status: MaterializationJobStatus;
   rangeStart: string;
   rangeEnd: string;
-  sortKey: number;
 }
 
-function formatRange(iso: string | undefined): string {
+function formatRange(iso: string | null | undefined): string {
   if (!iso) return "—";
   try {
     return new Date(iso).toLocaleString();
   } catch {
     return iso;
   }
-}
-
-export function buildJobsFromFeatureViews(
-  featureViewInfos: FeatureViewEngineInfo[],
-): MaterializationJobRow[] {
-  const jobs: MaterializationJobRow[] = [];
-
-  featureViewInfos.forEach((fv) => {
-    // A run in progress has no saved interval yet; the registry only knows
-    // the view is MATERIALIZING, not the date range being written.
-    if (fv.state === "MATERIALIZING") {
-      jobs.push({
-        id: `${fv.name}-running`,
-        featureView: fv.name,
-        status: "RUNNING",
-        rangeStart: "—",
-        rangeEnd: "—",
-        sortKey: Number.MAX_SAFE_INTEGER,
-      });
-    }
-
-    if (fv.materializationIntervals && fv.materializationIntervals.length > 0) {
-      fv.materializationIntervals.forEach((interval, idx) => {
-        const startTime =
-          (interval as any).startTime || (interval as any).start_time;
-        const endTime = (interval as any).endTime || (interval as any).end_time;
-
-        const sortMs = endTime
-          ? new Date(endTime).getTime()
-          : startTime
-            ? new Date(startTime).getTime()
-            : 0;
-
-        jobs.push({
-          id: `${fv.name}-${idx}`,
-          featureView: fv.name,
-          status: "SUCCEEDED",
-          rangeStart: formatRange(startTime),
-          rangeEnd: formatRange(endTime),
-          sortKey: sortMs,
-        });
-      });
-    }
-  });
-
-  return jobs.sort((a, b) => {
-    try {
-      return b.sortKey - a.sortKey;
-    } catch {
-      return 0;
-    }
-  });
 }
 
 const statusColorMap: Record<string, string> = {
@@ -299,33 +251,67 @@ const OverviewTab = ({
 
 const JobsTab = ({
   engineInfo,
-  featureViewInfos,
   projectName,
 }: {
   engineInfo: any;
-  featureViewInfos: FeatureViewEngineInfo[];
   projectName: string | undefined;
 }) => {
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(50);
 
-  const jobs = useMemo(
-    () => buildJobsFromFeatureViews(featureViewInfos),
-    [featureViewInfos],
-  );
+  const { data, isLoading } = useLoadMaterializationJobs(projectName, {
+    page: pageIndex + 1,
+    limit: pageSize,
+    status: statusFilter,
+  });
 
-  const filteredJobs = statusFilter
-    ? jobs.filter((j) => j.status === statusFilter)
-    : jobs;
+  const emptyCounts: MaterializationJobCounts = {
+    SUCCEEDED: 0,
+    RUNNING: 0,
+    ERROR: 0,
+    WAITING: 0,
+  };
+  const counts = data?.counts ?? emptyCounts;
+  const overallTotal =
+    counts.SUCCEEDED + counts.RUNNING + counts.ERROR + counts.WAITING;
+  const totalItemCount = data?.pagination?.total ?? 0;
 
-  const succeededCount = jobs.filter((j) => j.status === "SUCCEEDED").length;
-  const failedCount = jobs.filter((j) => j.status === "ERROR").length;
-  const runningCount = jobs.filter((j) => j.status === "RUNNING").length;
+  const items: MaterializationJobRow[] = (data?.jobs ?? []).map((job) => ({
+    id: job.id,
+    featureView: job.featureView,
+    status: job.status,
+    rangeStart: formatRange(job.startTime),
+    rangeEnd: formatRange(job.endTime),
+  }));
+
+  // Status filtering and page size are driven server-side, so reset to the
+  // first page whenever the active status filter changes.
+  const onStatusFilter = (next: string | null) => {
+    setStatusFilter(next);
+    setPageIndex(0);
+  };
+
+  const onTableChange = ({
+    page,
+  }: CriteriaWithPagination<MaterializationJobRow>) => {
+    if (page) {
+      setPageIndex(page.index);
+      setPageSize(page.size);
+    }
+  };
+
+  const pagination: Pagination = {
+    pageIndex,
+    pageSize,
+    totalItemCount,
+    pageSizeOptions: [20, 50, 100],
+  };
 
   const columns = [
     {
       name: "Job ID",
       field: "id",
-      sortable: true,
       render: (id: string) => (
         <EuiText size="xs">
           <code>{id}</code>
@@ -335,7 +321,6 @@ const JobsTab = ({
     {
       name: "Feature View",
       field: "featureView",
-      sortable: true,
       render: (name: string) => (
         <EuiCustomLink to={`/p/${projectName}/feature-view/${name}`}>
           {name}
@@ -352,7 +337,6 @@ const JobsTab = ({
     {
       name: "Status",
       field: "status",
-      sortable: true,
       render: (status: string) => (
         <EuiHealth color={statusColorMap[status] || "subdued"}>
           {status}
@@ -362,7 +346,6 @@ const JobsTab = ({
     {
       name: "Range Start",
       field: "rangeStart",
-      sortable: true,
     },
     {
       name: "Range End",
@@ -375,14 +358,14 @@ const JobsTab = ({
       <EuiFlexGroup>
         <EuiFlexItem>
           <EuiStat
-            title={String(jobs.length)}
+            title={String(overallTotal)}
             description="Total Jobs"
             titleSize="s"
           />
         </EuiFlexItem>
         <EuiFlexItem>
           <EuiStat
-            title={String(succeededCount)}
+            title={String(counts.SUCCEEDED)}
             description="Succeeded"
             titleSize="s"
             titleColor="success"
@@ -390,7 +373,7 @@ const JobsTab = ({
         </EuiFlexItem>
         <EuiFlexItem>
           <EuiStat
-            title={String(runningCount)}
+            title={String(counts.RUNNING)}
             description="Running"
             titleSize="s"
             titleColor="primary"
@@ -398,7 +381,7 @@ const JobsTab = ({
         </EuiFlexItem>
         <EuiFlexItem>
           <EuiStat
-            title={String(failedCount)}
+            title={String(counts.ERROR)}
             description="Failed"
             titleSize="s"
             titleColor="danger"
@@ -418,36 +401,36 @@ const JobsTab = ({
           <EuiFilterGroup>
             <EuiFilterButton
               hasActiveFilters={statusFilter === null}
-              onClick={() => setStatusFilter(null)}
+              onClick={() => onStatusFilter(null)}
             >
               All
             </EuiFilterButton>
             <EuiFilterButton
               hasActiveFilters={statusFilter === "SUCCEEDED"}
               onClick={() =>
-                setStatusFilter(
+                onStatusFilter(
                   statusFilter === "SUCCEEDED" ? null : "SUCCEEDED",
                 )
               }
-              numFilters={succeededCount}
+              numFilters={counts.SUCCEEDED}
             >
               Succeeded
             </EuiFilterButton>
             <EuiFilterButton
               hasActiveFilters={statusFilter === "RUNNING"}
               onClick={() =>
-                setStatusFilter(statusFilter === "RUNNING" ? null : "RUNNING")
+                onStatusFilter(statusFilter === "RUNNING" ? null : "RUNNING")
               }
-              numFilters={runningCount}
+              numFilters={counts.RUNNING}
             >
               Running
             </EuiFilterButton>
             <EuiFilterButton
               hasActiveFilters={statusFilter === "ERROR"}
               onClick={() =>
-                setStatusFilter(statusFilter === "ERROR" ? null : "ERROR")
+                onStatusFilter(statusFilter === "ERROR" ? null : "ERROR")
               }
-              numFilters={failedCount}
+              numFilters={counts.ERROR}
             >
               Failed
             </EuiFilterButton>
@@ -457,17 +440,21 @@ const JobsTab = ({
 
       <EuiSpacer size="m" />
 
-      {filteredJobs.length > 0 ? (
+      {isLoading && !data ? (
+        <EuiLoadingSpinner size="m" />
+      ) : totalItemCount > 0 ? (
         <EuiBasicTable
           columns={columns}
-          items={filteredJobs}
+          items={items}
+          pagination={pagination}
+          onChange={onTableChange}
           rowProps={(item: MaterializationJobRow) => ({
             "data-test-subj": `row-${item.id}`,
           })}
         />
       ) : (
         <EuiText size="s" color="subdued">
-          {jobs.length === 0
+          {overallTotal === 0
             ? "No materialization jobs found. Run 'feast materialize' to create jobs."
             : "No jobs match the selected filter."}
         </EuiText>
@@ -544,11 +531,7 @@ const Index = () => {
             <Route
               path="jobs"
               element={
-                <JobsTab
-                  engineInfo={engineInfo}
-                  featureViewInfos={featureViewInfos}
-                  projectName={projectName}
-                />
+                <JobsTab engineInfo={engineInfo} projectName={projectName} />
               }
             />
           </Routes>

@@ -1095,7 +1095,7 @@ def _generate_bm25_search_insert_query(
     from_query = f"\nFROM (select rowid, * from {quoted_table} where feature_name = '{string_field_list[0]}') fv0"
 
     for i, string_field in enumerate(string_field_list):
-        query += f"\n\t,fv{i}.value as {string_field}"
+        query += f"\n\t,fv{i}.value_text as {string_field}"
         if i > 0:
             from_query += (
                 f"\nLEFT JOIN (select rowid, * from {quoted_table} where feature_name = '{string_field}') fv{i}"

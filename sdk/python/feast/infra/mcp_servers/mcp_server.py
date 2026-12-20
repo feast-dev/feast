@@ -113,6 +113,7 @@ def add_mcp_support_to_app(
     store: "FeatureStore",
     config,
     audit_logger: Optional[Any] = None,
+    mlflow_tracing: bool = False,
 ) -> Optional["FastApiMCP"]:
     """Add MCP support to the FastAPI app if enabled in configuration."""
     if not MCP_AVAILABLE:
@@ -154,6 +155,8 @@ def add_mcp_support_to_app(
 
         if audit_logger is not None:
             _wrap_call_tool_handler(mcp, audit_logger)
+        if mlflow_tracing:
+            _trace_call_tool_handler(mcp, app)
 
         logger.info(
             "MCP support has been enabled for the Feast feature server at /mcp endpoint"
@@ -288,3 +291,31 @@ def _wrap_call_tool_handler(mcp: "FastApiMCP", audit: Any) -> None:
             )
 
     handlers[handler_key] = audited_call_tool
+
+
+def _trace_call_tool_handler(mcp: "FastApiMCP", app: Any) -> None:
+    """Record an MLflow span for each MCP tool call.
+
+    The tool runs its endpoint in-process, so the endpoint's span nests under
+    this one.
+    """
+    from feast.tracing import request_span
+
+    handler_key = _get_call_tool_handler_key()
+    handlers = getattr(mcp.server, "request_handlers", None)
+    if not handlers or handler_key not in handlers:
+        return
+    original = handlers[handler_key]
+
+    async def traced_call_tool(req: Any) -> Any:
+        if not getattr(app.state, "mlflow_tracing", False):
+            return await original(req)
+        request = getattr(mcp.server.request_context, "request", None)
+        headers = request.headers if request is not None else {}
+        with request_span(f"tools/call {req.params.name}", "TOOL", headers) as span:
+            result = await original(req)
+            if getattr(getattr(result, "root", result), "isError", False):
+                span.set_status("ERROR")
+            return result
+
+    handlers[handler_key] = traced_call_tool
