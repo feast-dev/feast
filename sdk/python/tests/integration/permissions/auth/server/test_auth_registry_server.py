@@ -83,7 +83,7 @@ def start_registry_server(
 
 
 @pytest.mark.parametrize(
-    "tls_mode", [("True", "True"), ("True", "False"), ("False", "")], indirect=True
+    "tls_mode", [(True, True), (True, False), (False, False)], indirect=True
 )
 def test_registry_apis(
     auth_config,
