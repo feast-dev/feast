@@ -59,6 +59,35 @@ def test_get_unique_entities_success():
     assert output_len == 3
 
 
+def test_get_unique_entities_skips_rows_with_a_null_join_key():
+    entity_values = {
+        "entity_1": [Value(int64_val=1), Value(), Value(int64_val=1), Value()],
+        "entity_2": [
+            Value(string_val="a"),
+            Value(string_val="a"),
+            Value(),
+            Value(),
+        ],
+    }
+    fv = MockFeatureView(
+        name="fv_1",
+        entities=["entity_1", "entity_2"],
+        projection=MockFeatureViewProjection(join_key_map={}),
+    )
+
+    unique_entities, indexes, output_len = utils._get_unique_entities(
+        table=fv,
+        join_key_values=entity_values,
+        entity_name_to_join_key_map={"entity_1": "entity_1", "entity_2": "entity_2"},
+    )
+
+    assert unique_entities == (
+        {"entity_1": Value(int64_val=1), "entity_2": Value(string_val="a")},
+    )
+    assert indexes == ([0],)
+    assert output_len == 4
+
+
 @pytest.mark.parametrize(
     "entity_row",
     [{"target_user_id": 2, "user_id": 1}, {"user_id": 1, "target_user_id": 2}],

@@ -1172,6 +1172,45 @@ def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None
     assert online["score"] == pytest.approx([0.5, 0.7])
 
 
+def test_get_online_features_with_a_null_entity_value(tmp_path) -> None:
+    """A null join key in one entity row must not fail the other rows."""
+    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    pd.DataFrame(
+        {
+            "driver_id": [1, 2],
+            "trips": [10, 7],
+            "event_timestamp": [end - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(tmp_path / "driver_stats.parquet")
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    driver_stats = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        schema=[Field(name="trips", dtype=Int64)],
+        source=FileSource(
+            path=str(tmp_path / "driver_stats.parquet"),
+            timestamp_field="event_timestamp",
+        ),
+        ttl=timedelta(days=1),
+    )
+
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "null_entity"))
+    store.apply([driver, driver_stats])
+    store.materialize(end - timedelta(days=1), end)
+
+    online = store.get_online_features(
+        features=["driver_stats:trips"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": None}, {"driver_id": 2}],
+    ).to_dict()
+    assert online["driver_id"] == [1, None, 2]
+    assert online["trips"] == [10, None, 7]
+
+    only_null = store.get_online_features(
+        features=["driver_stats:trips"], entity_rows=[{"driver_id": None}]
+    ).to_dict()
+    assert only_null["trips"] == [None]
+
+
 def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
     """`feast projects delete` only deletes registry metadata, not online store
     tables, so the tracked infra must survive it: a later apply of a renamed view
