@@ -27,16 +27,20 @@ driver_stats_fv = FeatureView(
 )
 ```
 
-In this example we define a Stream Feature View that has a tag, in the code:
+Given a `KafkaSource` in `stream_source`, you can apply the same tag to a `StreamFeatureView` for the `driver` entity above:
+
 ```python
-    sfv = StreamFeatureView(
-        name="test kafka stream feature view",
-        entities=[entity],
-        schema=[],
-        description="desc",
-        timestamp_field="event_timestamp",
-        source=stream_source,
-        tags={"team": "driver_performance"},
+from feast import Field, StreamFeatureView
+from feast.types import Float32
+
+sfv = StreamFeatureView(
+    name="driver_hourly_stats_stream",
+    entities=[driver],
+    schema=[Field(name="conv_rate", dtype=Float32)],
+    timestamp_field="event_timestamp",
+    source=stream_source,
+    tags={"team": "driver_performance"},
+)
 ```
 
 An example of filtering feature-views with the tag `team:driver_performance`:
