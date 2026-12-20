@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import Field, StrictBool, StrictInt, field_validator
 
@@ -110,6 +110,14 @@ class MetricsConfig(FeastConfigBaseModel):
     """Emit structured JSON audit log entries for online and offline
     feature requests via the ``feast.audit`` logger.  Captures requestor
     identity, entity keys, feature views, row counts, and latency."""
+
+    feature_view_count_bins: Optional[List[StrictInt]] = None
+    """Bin boundaries for the ``feature_view_count`` Prometheus label on
+    ``feast_feature_server_request_latency_seconds``.
+
+    When set (e.g. ``[5, 10, 20]``), raw feature-view counts are mapped to
+    bin labels to bound label cardinality.  When unset (default), the raw
+    integer count is used (backwards-compatible behaviour)."""
 
 
 class AuditLoggingConfig(FeastConfigBaseModel):
