@@ -280,18 +280,22 @@ This enables data scientists to easily impact the online feature retrieval path.
 5. Verify with `get_online_features` on dev branch that the transformation correctly outputs online features
 6. Submit a pull request to the staging / prod branches which impact production traffic
 
+In this example, `driver_hourly_stats_view` is an existing `FeatureView` with a `conv_rate` field.
+
 ```python
+import pandas as pd
+
 from feast import Field, RequestSource
 from feast.on_demand_feature_view import on_demand_feature_view
-from feast.types import Float64
+from feast.types import Float64, Int64
 
 # Define a request data source which encodes features / information only
 # available at request time (e.g. part of the user initiated HTTP request)
 input_request = RequestSource(
     name="vals_to_add",
     schema=[
-        Field(name="val_to_add", dtype=PrimitiveFeastType.INT64),
-        Field(name="val_to_add_2": dtype=PrimitiveFeastType.INT64),
+        Field(name="val_to_add", dtype=Int64),
+        Field(name="val_to_add_2", dtype=Int64),
     ]
 )
 
