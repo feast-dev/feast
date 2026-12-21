@@ -1,22 +1,17 @@
-"""Feast data source for Parquet datasets stored on the Hugging Face Hub."""
+"""Feast data source for datasets stored on the Hugging Face Hub."""
 
-from typing import Dict, Iterable, Optional, Tuple
-from urllib.parse import quote
+import json
+from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
-from feast.data_format import ParquetFormat
-from feast.infra.offline_stores.file_source import FileSource
+from feast import type_map
+from feast.data_source import DataSource
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
 from feast.repo_config import RepoConfig
+from feast.value_type import ValueType
 
 
-class HuggingFaceSource(FileSource):
-    """Reference Parquet files in a Hugging Face dataset repository.
-
-    The source expects Parquet files under ``data/<config>/<split>-*.parquet``
-    (or ``data/<split>-*.parquet`` for the default config). The ``revision`` may
-    be a branch, tag, or commit hash. Use the Hub's normal login/token setup for
-    private or gated datasets.
-    """
+class HuggingFaceSource(DataSource):
+    """Reference a dataset repository, configuration, split, and revision."""
 
     def __init__(
         self,
@@ -32,58 +27,59 @@ class HuggingFaceSource(FileSource):
         tags: Optional[Dict[str, str]] = None,
         owner: Optional[str] = "",
     ):
-        if not path or "/" not in path:
-            raise ValueError("path must be a Hugging Face dataset repo id (org/name).")
-        if not split or "/" in split:
-            raise ValueError("split must be a non-empty split name without '/'.")
-        if not revision or "/" in revision:
-            raise ValueError("revision must be a branch, tag, or commit without '/'.")
+        if not path:
+            raise ValueError("path must be a Hugging Face dataset repository id.")
+        if not split:
+            raise ValueError("split must be a non-empty dataset split name.")
+        if not revision:
+            raise ValueError("revision must be a non-empty branch, tag, or commit.")
 
         self.dataset_path = path
         self.dataset_config = config
         self.split = split
         self.revision = revision
-        repo = quote(path, safe="/")
-        ref = quote(revision, safe="")
-        config_path = "" if config == "default" else f"{quote(config, safe='')}/"
-        parquet_path = (
-            f"hf://datasets/{repo}@{ref}/data/{config_path}"
-            f"{quote(split, safe='')}-*.parquet"
-        )
         super().__init__(
-            path=parquet_path,
             name=name or f"{path}:{config}:{split}@{revision}",
             timestamp_field=timestamp_field,
             created_timestamp_column=created_timestamp_column,
             field_mapping=field_mapping,
-            file_format=ParquetFormat(),
             description=description,
             tags=tags,
             owner=owner,
         )
 
-    def _to_proto_impl(self) -> DataSourceProto:
-        proto = super()._to_proto_impl()
-        proto.type = DataSourceProto.CUSTOM_SOURCE
-        proto.data_source_class_type = (
-            "feast.infra.offline_stores.contrib.huggingface_offline_store."
-            "huggingface_source.HuggingFaceSource"
+    def __eq__(self, other: Any) -> bool:
+        return (
+            isinstance(other, HuggingFaceSource)
+            and super().__eq__(other)
+            and self.dataset_path == other.dataset_path
+            and self.dataset_config == other.dataset_config
+            and self.split == other.split
+            and self.revision == other.revision
         )
-        proto.custom_options.configuration = (
-            f"{self.dataset_path}\n{self.dataset_config}\n{self.split}\n{self.revision}"
-        ).encode()
-        return proto
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                super().__hash__(),
+                self.dataset_path,
+                self.dataset_config,
+                self.split,
+                self.revision,
+            )
+        )
+
+    def source_type(self) -> DataSourceProto.SourceType.ValueType:
+        return DataSourceProto.CUSTOM_SOURCE
 
     @staticmethod
     def from_proto(data_source: DataSourceProto) -> "HuggingFaceSource":
-        path, config, split, revision = (
-            data_source.custom_options.configuration.decode().split("\n")
-        )
+        options = json.loads(data_source.custom_options.configuration.decode("utf8"))
         return HuggingFaceSource(
-            path=path,
-            config=config,
-            split=split,
-            revision=revision,
+            path=options["path"],
+            config=options["config"],
+            split=options["split"],
+            revision=options["revision"],
             name=data_source.name,
             timestamp_field=data_source.timestamp_field,
             created_timestamp_column=data_source.created_timestamp_column,
@@ -93,21 +89,66 @@ class HuggingFaceSource(FileSource):
             owner=data_source.owner,
         )
 
+    def _to_proto_impl(self) -> DataSourceProto:
+        return DataSourceProto(
+            name=self.name,
+            type=DataSourceProto.CUSTOM_SOURCE,
+            data_source_class_type=(
+                "feast.infra.offline_stores.contrib.huggingface_offline_store."
+                "huggingface_source.HuggingFaceSource"
+            ),
+            custom_options=DataSourceProto.CustomSourceOptions(
+                configuration=json.dumps(
+                    {
+                        "path": self.dataset_path,
+                        "config": self.dataset_config,
+                        "split": self.split,
+                        "revision": self.revision,
+                    }
+                ).encode("utf8")
+            ),
+            field_mapping=self.field_mapping,
+            description=self.description,
+            tags=self.tags,
+            owner=self.owner,
+            timestamp_field=self.timestamp_field,
+            created_timestamp_column=self.created_timestamp_column,
+        )
+
     def validate(self, config: RepoConfig) -> None:
-        """Defer remote path and schema validation to the Dask Parquet reader."""
+        self.get_table_column_names_and_types(config)
+
+    @staticmethod
+    def source_datatype_to_feast_value_type() -> Callable[[str], ValueType]:
+        return type_map.pa_to_feast_value_type
 
     def get_table_column_names_and_types(
         self, config: RepoConfig
     ) -> Iterable[Tuple[str, str]]:
-        # Dask's fsspec reader handles hf:// paths; PyArrow's filesystem URI
-        # parser used by FileSource does not.
-        import dask.dataframe as dd
+        dataset = load_huggingface_dataset(self, config)
+        return [(field.name, str(field.type)) for field in dataset.data.schema]
 
-        try:
-            frame = dd.read_parquet(self.path)
-        except Exception as exc:
-            raise ValueError(
-                f"Could not inspect Hugging Face Parquet source {self.path!r}. "
-                "Check the repo, config, split, revision, and Hub authentication."
-            ) from exc
-        return [(name, str(dtype)) for name, dtype in frame.dtypes.items()]
+    def get_table_query_string(self) -> str:
+        return f"{self.dataset_path}:{self.dataset_config}:{self.split}@{self.revision}"
+
+
+def load_huggingface_dataset(
+    source: HuggingFaceSource, config: RepoConfig
+) -> Any:
+    """Load a Hub dataset split using the configured optional cache directory."""
+    try:
+        from datasets import load_dataset
+    except ImportError as exc:
+        raise ImportError(
+            "Hugging Face data sources require the feast[hf_datasets] extra."
+        ) from exc
+
+    store_config = config.offline_store
+    cache_dir = getattr(store_config, "dataset_cache_dir", None)
+    return load_dataset(
+        source.dataset_path,
+        name=None if source.dataset_config == "default" else source.dataset_config,
+        split=source.split,
+        revision=source.revision,
+        cache_dir=cache_dir,
+    )

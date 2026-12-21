@@ -76,7 +76,7 @@ duckdb = [
 ]
 elasticsearch = ["elasticsearch>=8.13.0"]
 faiss = ["faiss-cpu>=1.7.0,<=1.10.0"]
-huggingface = ["huggingface_hub>=0.26.0", "fsspec>=2024.1.0"]
+hf_datasets = ["datasets>=3.0.0", "huggingface_hub>=0.26.0"]
 flink = ["apache-flink>=2.2.1,<3", "pyarrow<21.0.0"]
 gcp = [
     "google-api-core>=1.23.0,<3",

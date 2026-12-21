@@ -99,7 +99,7 @@ ONLINE_STORE_CLASS_FOR_TYPE = {
 OFFLINE_STORE_CLASS_FOR_TYPE = {
     "file": "feast.infra.offline_stores.dask.DaskOfflineStore",
     "dask": "feast.infra.offline_stores.dask.DaskOfflineStore",
-    "huggingface": "feast.infra.offline_stores.contrib.huggingface_offline_store.huggingface.HuggingFaceOfflineStore",
+    "hf_datasets": "feast.infra.offline_stores.contrib.huggingface_offline_store.huggingface.HuggingFaceOfflineStore",
     "bigquery": "feast.infra.offline_stores.bigquery.BigQueryOfflineStore",
     "redshift": "feast.infra.offline_stores.redshift.RedshiftOfflineStore",
     "snowflake.offline": "feast.infra.offline_stores.snowflake.SnowflakeOfflineStore",

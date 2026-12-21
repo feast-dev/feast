@@ -4,15 +4,11 @@
 This contrib offline store is in alpha development and may change.
 {% endhint %}
 
-The Hugging Face offline store uses Feast's Dask offline store to read Parquet
-files from public, private, or gated dataset repositories on the Hugging Face
-Hub. It supports Feast historical retrieval and latest-value materialization.
-
-This integration targets Parquet files following the Hub dataset layout
-`data/<split>-*.parquet` for the `default` config, or
-`data/<config>/<split>-*.parquet` for another config. It does not invoke
-`datasets.load_dataset()` and does not support dataset builders whose data is
-not available as Parquet files at those paths.
+The Hugging Face offline store loads dataset repositories, configurations, and
+splits through `datasets.load_dataset()`. It supports Feast historical
+retrieval and latest-value materialization. Datasets are loaded into pandas for
+local execution, so this contrib implementation is intended for local and
+moderate-sized data.
 
 ## Configuration
 
@@ -21,6 +17,7 @@ project: hf_feature_store
 provider: local
 offline_store:
   type: feast.infra.offline_stores.contrib.huggingface_offline_store.huggingface.HuggingFaceOfflineStore
+  dataset_cache_dir: /tmp/hf_datasets
 ```
 
 Define a source with the dataset repository, config, split, revision, and
@@ -39,10 +36,12 @@ source = HuggingFaceSource(
 ```
 
 The revision can be a branch, tag, or commit hash. Hub access uses the standard
-Hugging Face authentication available to Dask's `hf://` filesystem. Configure
-the Hub token in the runtime environment for private and gated data.
+Hugging Face token configured in the runtime environment for private and gated
+datasets.
 
-Install Feast with the `huggingface` extra (`feast[huggingface]`) to enable
-`hf://` filesystem access.
+Install Feast with the `hf_datasets` extra (`feast[hf_datasets]`) to install
+Hugging Face Datasets and Hub support.
 
-See [Dask offline store](dask.md) for execution and functionality details.
+The dataset configuration and split must contain tabular columns suitable for
+Feast entities, features, and timestamps. Hub authentication uses the standard
+Hugging Face token configured in the runtime environment.

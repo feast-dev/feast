@@ -1,4 +1,4 @@
-"""Hugging Face Hub Parquet integration for Feast's Dask offline store."""
+"""Feast offline store integration for Hugging Face Datasets and Hub repos."""
 
 from feast.infra.offline_stores.contrib.huggingface_offline_store.huggingface import (
     HuggingFaceOfflineStore,
