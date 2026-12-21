@@ -395,10 +395,15 @@ func GetTestDeploySimpleCRFunc(testDir string, crYaml string, featureStoreName s
 		validateTheFeatureStoreCustomResource(namespace, featureStoreName, feastResourceName, feastK8sResourceNames, Timeout)
 
 		By("deleting the feast deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace)
-		_, cmdOutputerr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputerr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(crYaml, namespace, testDir)).NotTo(HaveOccurred())
 	}
+}
+
+func deleteFeatureStoreCR(crYaml string, namespace string, testDir string) error {
+	cmd := exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace,
+		"--cascade=foreground", "--timeout="+Timeout.String())
+	_, err := Run(cmd, testDir)
+	return err
 }
 
 // GetTestWithRemoteRegistryFunc - returns a CR deployment with a remote registry function
@@ -432,14 +437,10 @@ func GetTestWithRemoteRegistryFunc(testDir string, crYaml string, remoteRegistry
 		validateTheFeatureStoreCustomResource(remoteRegistryNs, remoteFeatureStoreName, remoteFeastResourceName, feastK8sResourceNames, Timeout)
 
 		By("deleting the feast remote registry deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", remoteRegistryCRYaml, "-n", remoteRegistryNs)
-		_, cmdOutputErr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputErr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(remoteRegistryCRYaml, remoteRegistryNs, testDir)).NotTo(HaveOccurred())
 
 		By("deleting the feast deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace)
-		_, cmdOutputErr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputErr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(crYaml, namespace, testDir)).NotTo(HaveOccurred())
 	}
 }
 
