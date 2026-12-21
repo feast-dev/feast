@@ -279,6 +279,10 @@ test-python-registration-ci: ## Run Python registration integration tests (CI)
 test-python-universal-duckdb-offline: ## Run Python DuckDB offline store integration tests
 	pixi run -e duckdb-tests test
 
+test-python-huggingface-datasets: ## Run Python Hugging Face Datasets offline store integration tests
+	PYTHONPATH='.' \
+	python -m pytest --integration sdk/python/tests/integration/offline_store/test_huggingface_offline_store.py
+
 test-python-universal-spark: ## Run Python Spark integration tests
 	PYTHONPATH='.' \
 	FULL_REPO_CONFIGS_MODULE=sdk.python.feast.infra.offline_stores.contrib.spark_repo_configuration \
