@@ -80,7 +80,9 @@ class HuggingFaceRetrievalJob(RetrievalJob):
         return self.evaluation_function().reset_index(drop=True)
 
     def _to_arrow_internal(self, timeout: Optional[int] = None) -> pyarrow.Table:
-        return pyarrow.Table.from_pandas(self._to_df_internal(timeout), preserve_index=False)
+        return pyarrow.Table.from_pandas(
+            self._to_df_internal(timeout), preserve_index=False
+        )
 
     def persist(
         self,
@@ -176,7 +178,9 @@ class HuggingFaceOfflineStore(OfflineStore):
             for feature_view, requested_features in requested.items():
                 source = feature_view.batch_source
                 if not isinstance(source, HuggingFaceSource):
-                    raise ValueError("HuggingFaceOfflineStore requires HuggingFaceSource.")
+                    raise ValueError(
+                        "HuggingFaceOfflineStore requires HuggingFaceSource."
+                    )
                 frame = load_huggingface_dataset(source, config).to_pandas()
                 if source.field_mapping:
                     frame = frame.rename(columns=source.field_mapping)
@@ -211,23 +215,28 @@ class HuggingFaceOfflineStore(OfflineStore):
                 frame = frame[list(dict.fromkeys(selected))].rename(columns=rename)
                 frame[source_ts] = pd.to_datetime(frame[source_ts], utc=True)
                 if source.created_timestamp_column:
-                    frame[source_created] = pd.to_datetime(frame[source_created], utc=True)
+                    frame[source_created] = pd.to_datetime(
+                        frame[source_created], utc=True
+                    )
 
-                right = frame.rename(
-                    columns=dict(zip(requested_features, features))
-                )
+                right = frame.rename(columns=dict(zip(requested_features, features)))
                 request_cols = ["__hf_entity_row_id", "event_timestamp"] + join_keys
                 if join_keys:
                     candidates = result[request_cols].merge(
                         right, on=join_keys, how="left", sort=False
                     )
                 else:
-                    candidates = result[request_cols].assign(__hf_cross_join=1).merge(
-                        right.assign(__hf_cross_join=1),
-                        on="__hf_cross_join",
-                        how="left",
-                        sort=False,
-                    ).drop(columns="__hf_cross_join")
+                    candidates = (
+                        result[request_cols]
+                        .assign(__hf_cross_join=1)
+                        .merge(
+                            right.assign(__hf_cross_join=1),
+                            on="__hf_cross_join",
+                            how="left",
+                            sort=False,
+                        )
+                        .drop(columns="__hf_cross_join")
+                    )
                 eligible = candidates[source_ts].notna() & (
                     candidates[source_ts] <= candidates["event_timestamp"]
                 )
@@ -235,11 +244,10 @@ class HuggingFaceOfflineStore(OfflineStore):
                     eligible &= candidates[source_ts] >= (
                         candidates["event_timestamp"] - feature_view.ttl
                     )
-                if (
-                    filter_by_created_timestamp
-                    and source.created_timestamp_column
-                ):
-                    eligible &= candidates[source_created] <= candidates["event_timestamp"]
+                if filter_by_created_timestamp and source.created_timestamp_column:
+                    eligible &= (
+                        candidates[source_created] <= candidates["event_timestamp"]
+                    )
                 candidates = candidates[eligible]
                 order = [source_ts]
                 if source.created_timestamp_column:
@@ -250,7 +258,9 @@ class HuggingFaceOfflineStore(OfflineStore):
                 )
                 feature_values = candidates.set_index("__hf_entity_row_id")[features]
                 for column in features:
-                    result[column] = result["__hf_entity_row_id"].map(feature_values[column])
+                    result[column] = result["__hf_entity_row_id"].map(
+                        feature_values[column]
+                    )
 
             return result.drop(columns=["__hf_entity_row_id"])
 
@@ -264,7 +274,11 @@ class HuggingFaceOfflineStore(OfflineStore):
             ),
             metadata=RetrievalMetadata(
                 features=feature_refs,
-                keys=[column for column in entity_df.columns if column != "event_timestamp"],
+                keys=[
+                    column
+                    for column in entity_df.columns
+                    if column != "event_timestamp"
+                ],
                 min_event_timestamp=timestamps.min().to_pydatetime(),
                 max_event_timestamp=timestamps.max().to_pydatetime(),
             ),

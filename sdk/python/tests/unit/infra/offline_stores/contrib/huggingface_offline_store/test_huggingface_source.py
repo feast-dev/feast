@@ -1,6 +1,7 @@
+import sys
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
@@ -59,11 +60,50 @@ def test_offline_store_config_uses_fully_qualified_type():
 
     assert config.type.endswith("HuggingFaceOfflineStore")
     assert config.dataset_cache_dir is None
-    assert HuggingFaceOfflineStoreConfig(dataset_cache_dir="/tmp/hf_cache").dataset_cache_dir == "/tmp/hf_cache"
+    assert (
+        HuggingFaceOfflineStoreConfig(
+            dataset_cache_dir="/tmp/hf_cache"
+        ).dataset_cache_dir
+        == "/tmp/hf_cache"
+    )
 
 
 def test_offline_store_implements_feast_abstraction_directly():
     assert issubclass(HuggingFaceOfflineStore, OfflineStore)
+
+
+def test_source_load_uses_repo_relative_cache_and_dataset_settings(monkeypatch):
+    source = HuggingFaceSource(
+        path="acme/events",
+        config="v2",
+        split="validation",
+        revision="release-1",
+        timestamp_field="event_timestamp",
+    )
+    calls = {}
+
+    def fake_load_dataset(path, **kwargs):
+        calls["path"] = path
+        calls.update(kwargs)
+        return object()
+
+    fake_datasets = ModuleType("datasets")
+    fake_datasets.load_dataset = fake_load_dataset
+    monkeypatch.setitem(sys.modules, "datasets", fake_datasets)
+    config = SimpleNamespace(
+        offline_store=SimpleNamespace(dataset_cache_dir="data/cache"),
+        repo_path=Path("/repo"),
+    )
+
+    huggingface.load_huggingface_dataset(source, config)
+
+    assert calls == {
+        "path": "acme/events",
+        "name": "v2",
+        "split": "validation",
+        "revision": "release-1",
+        "cache_dir": "/repo/data/cache",
+    }
 
 
 def test_historical_retrieval_is_point_in_time_correct(monkeypatch):

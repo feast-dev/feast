@@ -1,6 +1,7 @@
 """Feast data source for datasets stored on the Hugging Face Hub."""
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 from feast import type_map
@@ -132,9 +133,7 @@ class HuggingFaceSource(DataSource):
         return f"{self.dataset_path}:{self.dataset_config}:{self.split}@{self.revision}"
 
 
-def load_huggingface_dataset(
-    source: HuggingFaceSource, config: RepoConfig
-) -> Any:
+def load_huggingface_dataset(source: HuggingFaceSource, config: RepoConfig) -> Any:
     """Load a Hub dataset split using the configured optional cache directory."""
     try:
         from datasets import load_dataset
@@ -145,6 +144,10 @@ def load_huggingface_dataset(
 
     store_config = config.offline_store
     cache_dir = getattr(store_config, "dataset_cache_dir", None)
+    if cache_dir is not None and config.repo_path is not None:
+        cache_path = Path(cache_dir)
+        if not cache_path.is_absolute():
+            cache_dir = str(Path(config.repo_path) / cache_path)
     return load_dataset(
         source.dataset_path,
         name=None if source.dataset_config == "default" else source.dataset_config,
