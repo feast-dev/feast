@@ -126,6 +126,39 @@ def test_historical_retrieval(store: FeatureStore) -> None:
     assert sorted(history["score"]) == [20, 30]
 
 
+def test_subsecond_ttl_boundary(store: FeatureStore) -> None:
+    # At 10:00:01, the inclusive lower bound is 10:00:00.500000.
+    source = DorisSource(
+        name="recent_scores",
+        timestamp_field="ts",
+        query="""
+            SELECT 1 AS user_id, 10 AS score, CAST('2025-01-01 10:00:00.499999' AS DATETIME(6)) AS ts
+            UNION ALL SELECT 2, 20, CAST('2025-01-01 10:00:00.500000' AS DATETIME(6))
+            UNION ALL SELECT 3, 30, CAST('2025-01-01 10:00:00.500001' AS DATETIME(6))
+        """,
+    )
+    view = FeatureView(
+        name="recent",
+        entities=[store.get_entity("user")],
+        schema=[Field(name="score", dtype=Int64)],
+        source=source,
+        ttl=timedelta(milliseconds=500),
+    )
+    store.apply([view])
+    entities = pd.DataFrame(
+        {
+            "user_id": [1, 2, 3],
+            "event_timestamp": pd.Timestamp("2025-01-01 10:00:01", tz="UTC"),
+        }
+    )
+    result = (
+        store.get_historical_features(features=["recent:score"], entity_df=entities)
+        .to_arrow()
+        .sort_by("user_id")
+    )
+    assert result.column("score").to_pylist() == [None, 20, 30]
+
+
 def test_materialization(
     store: FeatureStore, config: RepoConfig, source: DorisSource
 ) -> None:

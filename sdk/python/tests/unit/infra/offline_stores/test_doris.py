@@ -138,7 +138,7 @@ def test_history_preserves_entity_rows(config: RepoConfig) -> None:
         name="stats",
         entities=[user],
         schema=[Field(name="trips", dtype=Int64)],
-        ttl=timedelta(hours=1),
+        ttl=timedelta(hours=1, microseconds=1),
         source=source,
     )
     view.entity_columns = [Field(name="user_id", dtype=Int64)]
@@ -163,7 +163,7 @@ def test_history_preserves_entity_rows(config: RepoConfig) -> None:
     sql = job.to_sql()
     assert "f.`user_id` = e.`customer`" in sql
     assert "f.`value` AS `stats__trips`" in sql
-    assert "INTERVAL 3600 SECOND" in sql
+    assert "f.`ts` >= MICROSECONDS_SUB(e.`event_timestamp`, 3600000001)" in sql
     assert "f.`created` <= e.`event_timestamp`" in sql
     assert "abc" not in sql and "request" not in sql
     result = pa.table({"__feast_id": [1, 0], "stats__trips": [3, 3]})

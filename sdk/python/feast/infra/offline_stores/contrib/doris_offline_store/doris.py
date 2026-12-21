@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 from numbers import Integral, Real
 from typing import Literal
@@ -362,8 +362,8 @@ def _join_view(
             alias = view.projection.join_key_map.get(key.name, key.name)
             conditions.append(f"{column(key.name)} = e.{quote_identifier(alias)}")
     if view.ttl:
-        seconds = int(view.ttl.total_seconds())
-        conditions.append(f"{event} >= DATE_SUB({cutoff}, INTERVAL {seconds} SECOND)")
+        ttl_us = view.ttl // timedelta(microseconds=1)
+        conditions.append(f"{event} >= MICROSECONDS_SUB({cutoff}, {ttl_us})")
     order = f"{event} DESC"
     if source.created_timestamp_column:
         created = column(source.created_timestamp_column)
