@@ -7,8 +7,11 @@ returned; with auth enabled only ``DESCRIBE``-permitted objects are included.
 """
 
 from datetime import datetime, timezone
+from types import FunctionType
+from typing import cast
 from unittest.mock import Mock, patch
 
+import pytest
 from google.protobuf.empty_pb2 import Empty
 
 from feast.data_source import DataSource, PushSource
@@ -18,9 +21,14 @@ from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.field import Field
 from feast.infra.offline_stores.file_source import FileSource, SavedDatasetFileStorage
+from feast.infra.registry.base_registry import BaseRegistry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
+from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
+from feast.permissions.policy import RoleBasedPolicy
+from feast.permissions.security_manager import SecurityManager
+from feast.permissions.user import User
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.registry_server import RegistryServer
@@ -131,6 +139,71 @@ def test_proto_filters_by_describe_permission():
     assert {d.name for d in result.data_sources} == {"src_a"}
 
 
+@pytest.mark.parametrize("project", ["proj_a", "proj_b"])
+def test_proto_enforces_permissions_per_project(project: str) -> None:
+    projects = ["proj_a", "proj_b"]
+    registry = Mock(
+        spec=BaseRegistry,
+        wraps=_FakeRegistry(
+            projects=[Project(name=name) for name in projects],
+            entities_by_project={name: [_entity("driver")] for name in projects},
+            data_sources_by_project={},
+        ),
+    )
+    permissions = {
+        name: Permission(
+            name=f"{name}_reader",
+            name_patterns=".*",
+            actions=[AuthzedAction.DESCRIBE],
+            policy=RoleBasedPolicy(roles=[f"{name}_reader"]),
+        )
+        for name in projects
+    }
+    registry.list_permissions.side_effect = lambda project: [permissions[project]]
+    sm = SecurityManager(project="proj_a", registry=registry)
+    sm.set_current_user(User("reader", [f"{project}_reader"]))
+
+    with patch("feast.permissions.security_manager._sm", sm):
+        result = RegistryServer(registry).Proto(Empty(), context=None)
+
+    assert {p.spec.name for p in result.projects} == {project}
+    assert {(e.spec.project, e.spec.name) for e in result.entities} == {
+        (project, "driver")
+    }
+    assert sm.permissions == [permissions["proj_a"]]
+
+
+def test_proto_restores_project_context_on_error() -> None:
+    registry = Mock(
+        spec=BaseRegistry,
+        wraps=_FakeRegistry([Project(name="target")], {}, {}),
+    )
+    permissions = {
+        name: Permission(name=f"{name}_reader")
+        for name in ("server", "previous", "target")
+    }
+    registry.list_permissions.side_effect = lambda project: [permissions[project]]
+    sm = SecurityManager(project="server", registry=registry)
+    sm.set_current_user(User("reader", []))
+    observed_permissions: list[list[Permission]] = []
+
+    def fail_entities_read(project: str) -> list[Entity]:
+        observed_permissions.append(sm.permissions)
+        raise RuntimeError("registry read failed")
+
+    registry.list_entities.side_effect = fail_entities_read
+    token = sm.set_current_project("previous")
+    try:
+        with patch("feast.permissions.security_manager._sm", sm):
+            with pytest.raises(RuntimeError, match="registry read failed"):
+                RegistryServer(registry).Proto(Empty(), context=None)
+
+        assert sm.permissions == [permissions["previous"]]
+        assert observed_permissions == [[permissions["target"]]]
+    finally:
+        sm.reset_current_project(token)
+
+
 def test_proto_empty_registry():
     """No projects -> empty (but valid) RegistryProto, not an error."""
     server = RegistryServer(_FakeRegistry([], {}, {}))  # type: ignore[arg-type]
@@ -156,7 +229,8 @@ def _on_demand_feature_view(name: str, source: FeatureView) -> OnDemandFeatureVi
         sources=[source],
         schema=[Field(name="g", dtype=Int64)],
         feature_transformation=PythonTransformation(
-            udf=lambda inputs: {"g": [1]}, udf_string="lambda inputs: {'g': [1]}"
+            udf=cast(FunctionType, lambda inputs: {"g": [1]}),
+            udf_string="lambda inputs: {'g': [1]}",
         ),
         mode="python",
     )
