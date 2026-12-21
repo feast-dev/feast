@@ -17,6 +17,7 @@ from feast.context.errors import (
     RequiredSectionError,
     TemplateRenderError,
     TokenBudgetExceededError,
+    TokenizerLoadError,
     TokenizerNotFoundError,
     TokenizerUnavailableError,
 )
@@ -46,6 +47,7 @@ from feast.context.token_budget import TokenBudget
 from feast.context.tokenizer import (
     ApproximateTokenizer,
     Cl100kBaseTokenizer,
+    HuggingFaceTokenizer,
     O200kBaseTokenizer,
     TiktokenTokenizer,
     Tokenizer,
@@ -62,6 +64,7 @@ __all__ = [
     "DEFAULT_SEPARATOR",
     "DEFAULT_TRUNCATION_MARKER",
     "GroupBySpec",
+    "HuggingFaceTokenizer",
     "O200kBaseTokenizer",
     "OverflowStrategy",
     "Priority",
@@ -80,6 +83,7 @@ __all__ = [
     "TokenBudget",
     "TokenBudgetExceededError",
     "Tokenizer",
+    "TokenizerLoadError",
     "TokenizerName",
     "TokenizerNotFoundError",
     "TokenizerSpec",

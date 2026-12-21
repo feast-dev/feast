@@ -1,9 +1,14 @@
 import pytest
 
-from feast.context.errors import TokenizerNotFoundError, TokenizerUnavailableError
+from feast.context.errors import (
+    TokenizerLoadError,
+    TokenizerNotFoundError,
+    TokenizerUnavailableError,
+)
 from feast.context.tokenizer import (
     ApproximateTokenizer,
     Cl100kBaseTokenizer,
+    HuggingFaceTokenizer,
     O200kBaseTokenizer,
     TiktokenTokenizer,
     Tokenizer,
@@ -169,6 +174,66 @@ class TestTiktokenEncodings:
         tokenizer.count_tokens(text)
         tokenizer.count_tokens(text)
         assert encoded == [len(text), len(text)]
+
+
+#: Mixes multi-byte characters in, so cuts can fall inside one.
+HF_TEXT = "Watched an episode of Breaking Bad, héllo 你好 🙂, then slept."
+
+
+@pytest.fixture(scope="module")
+def hf_model(tmp_path_factory):
+    """A small byte-level BPE tokenizer saved locally, so nothing downloads."""
+    pytest.importorskip("transformers")
+    from tokenizers import Tokenizer as Backend
+    from tokenizers import decoders, models, pre_tokenizers, processors, trainers
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Backend(models.BPE())
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.train_from_iterator(
+        [HF_TEXT] * 10,
+        trainers.BpeTrainer(
+            vocab_size=300,
+            special_tokens=["<s>"],
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+        ),
+    )
+    # Starts every input with <s>, as many models do.
+    backend.post_processor = processors.TemplateProcessing(
+        single="<s> $A", special_tokens=[("<s>", backend.token_to_id("<s>"))]
+    )
+    path = tmp_path_factory.mktemp("hf-tokenizer")
+    PreTrainedTokenizerFast(tokenizer_object=backend, bos_token="<s>").save_pretrained(
+        path
+    )
+    return str(path)
+
+
+class TestHuggingFaceTokenizer:
+    def test_counts_the_text_without_the_tokens_a_model_adds(self, hf_model):
+        from transformers import AutoTokenizer
+
+        tokenizer = get_tokenizer(f"hf:{hf_model}", fallback=False)
+        reference = AutoTokenizer.from_pretrained(hf_model)
+        assert isinstance(tokenizer, HuggingFaceTokenizer)
+        assert tokenizer.count_tokens(HF_TEXT) == len(reference.encode(HF_TEXT)) - 1
+
+    def test_cuts_fit_and_keep_the_start_or_end(self, hf_model):
+        tokenizer = HuggingFaceTokenizer(hf_model)
+        for max_tokens in range(tokenizer.count_tokens(HF_TEXT) + 1):
+            start = tokenizer.prefix(HF_TEXT, max_tokens)
+            end = tokenizer.suffix(HF_TEXT, max_tokens)
+            assert HF_TEXT.startswith(start) and HF_TEXT.endswith(end)
+            assert tokenizer.count_tokens(start) <= max_tokens
+            assert tokenizer.count_tokens(end) <= max_tokens
+            # The text starts and ends in ASCII, so one token keeps something.
+            assert bool(start) == bool(end) == (max_tokens > 0)
+
+    def test_a_model_that_fails_to_load_raises_rather_than_estimates(self, tmp_path):
+        pytest.importorskip("transformers")
+        with pytest.raises(TokenizerLoadError):
+            get_tokenizer(f"hf:{tmp_path / 'missing'}")
 
 
 class TestEquality:

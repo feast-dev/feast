@@ -39,6 +39,21 @@ class TokenizerUnavailableError(ContextError):
         return HttpStatusCode.HTTP_400_BAD_REQUEST
 
 
+class TokenizerLoadError(ContextError):
+    """A tokenizer's library is installed, but the tokenizer failed to load.
+
+    A mistyped model id, a gated model without access, or no network, say.
+    Raised rather than falling back to the estimate, so the mistake is seen.
+    """
+
+    def __init__(self, name: str, reason: str):
+        super().__init__(f"Tokenizer '{name}' failed to load: {reason}")
+        self.tokenizer_name = name
+
+    def http_status_code(self) -> int:
+        return HttpStatusCode.HTTP_400_BAD_REQUEST
+
+
 class TokenBudgetExceededError(ContextError):
     def __init__(
         self,

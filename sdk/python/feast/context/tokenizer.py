@@ -1,10 +1,12 @@
 """Tokenizers and how a name resolves to one.
 
 Resolution follows the same convention as online store types in
-``repo_config``: a built-in name maps to a class path, and anything else is
-itself the fully-qualified path of a :class:`Tokenizer` subclass with a
-no-argument constructor::
+``repo_config``: a built-in name maps to a class path, ``hf:`` names a Hugging
+Face tokenizer by model id or local path, and anything else is itself the
+fully-qualified path of a :class:`Tokenizer` subclass with a no-argument
+constructor::
 
+    TokenBudget(max_tokens=4096, tokenizer="hf:meta-llama/Llama-3.1-8B")
     TokenBudget(max_tokens=4096, tokenizer="cl100k_base")
     TokenBudget(max_tokens=4096, tokenizer="my_pkg.tokenizers.LlamaTokenizer")
 """
@@ -14,9 +16,13 @@ import math
 from abc import ABC, abstractmethod
 from enum import Enum
 from functools import lru_cache
-from typing import Any, Callable, Union
+from typing import Any, Callable, Mapping, Union
 
-from feast.context.errors import TokenizerNotFoundError, TokenizerUnavailableError
+from feast.context.errors import (
+    TokenizerLoadError,
+    TokenizerNotFoundError,
+    TokenizerUnavailableError,
+)
 from feast.errors import FeastInvalidBaseClass
 from feast.importer import import_class
 
@@ -27,6 +33,12 @@ DEFAULT_CHARS_PER_TOKEN = 4
 
 #: Quoted in error messages when tiktoken is missing.
 TIKTOKEN_INSTALL_HINT = "the llm-openai extra (feast[llm-openai])"
+
+#: Quoted in error messages when transformers is missing.
+HUGGINGFACE_INSTALL_HINT = "the llm-hf extra (feast[llm-hf])"
+
+#: Starts a tokenizer name that is a Hugging Face model id or local path.
+HUGGINGFACE_PREFIX = "hf:"
 
 #: How many recent texts a tiktoken tokenizer keeps the tokens of, and the
 #: lengths worth it: shorter ones encode cheaply, and longer ones would hold
@@ -252,6 +264,110 @@ class O200kBaseTokenizer(TiktokenTokenizer):
         super().__init__(TokenizerName.O200K_BASE.value)
 
 
+class HuggingFaceTokenizer(Tokenizer):
+    """Exact token counts from a Hugging Face tokenizer.
+
+    ``name_or_path`` is a model id on the Hugging Face Hub, such as
+    ``meta-llama/Llama-3.1-8B``, or a local directory holding a tokenizer.
+    Keyword arguments go to ``transformers.AutoTokenizer.from_pretrained``
+    unchanged: ``revision`` to pin a version, ``token`` for a gated model, or
+    ``local_files_only`` to never download, say. Requires the ``llm-hf`` extra
+    (``feast[llm-hf]``).
+
+    Counts leave out the special tokens a model adds around a whole input,
+    since a feature value is only part of one.
+
+    Raises:
+        TokenizerUnavailableError: transformers is missing.
+        TokenizerLoadError: the tokenizer failed to load.
+    """
+
+    def __init__(self, name_or_path: str, **from_pretrained_kwargs: Any) -> None:
+        self._name_or_path = name_or_path
+        self._kwargs = from_pretrained_kwargs
+        self._tokenizer = _load_huggingface_tokenizer(
+            self.name, name_or_path, from_pretrained_kwargs
+        )
+        # Fast tokenizers report where each token starts and ends, so a cut
+        # needs no search. This one was loaded for this instance alone, so
+        # truncation and padding are switched off once, here, rather than on
+        # every encode, which would not be safe across threads.
+        self._backend: Any = getattr(self._tokenizer, "backend_tokenizer", None)
+        if self._backend is not None:
+            self._backend.no_truncation()
+            self._backend.no_padding()
+
+    @property
+    def name(self) -> str:
+        return HUGGINGFACE_PREFIX + self._name_or_path
+
+    def count_tokens(self, text: str) -> int:
+        if not text:
+            return 0
+        if self._backend is not None:
+            return len(self._backend.encode(text, add_special_tokens=False).ids)
+        # verbose=False: a text longer than the model's input limit is only
+        # being counted, so the warning about it would be noise.
+        return len(
+            self._tokenizer.encode(text, add_special_tokens=False, verbose=False)
+        )
+
+    def _prefix(self, text: str, max_tokens: int) -> str:
+        if self._backend is None:
+            return super()._prefix(text, max_tokens)
+        return self._cut(text, max_tokens, from_end=False)
+
+    def _suffix(self, text: str, max_tokens: int) -> str:
+        if self._backend is None:
+            return super()._suffix(text, max_tokens)
+        return self._cut(text, max_tokens, from_end=True)
+
+    def _cut(self, text: str, max_tokens: int, from_end: bool) -> str:
+        """The first or last ``max_tokens`` tokens of ``text``, as text."""
+        offsets = self._backend.encode(text, add_special_tokens=False).offsets
+        kept = max_tokens
+        while kept > 0:
+            if kept >= len(offsets):
+                return text
+            if from_end:
+                piece = text[offsets[len(offsets) - kept][0] :]
+            else:
+                piece = text[: offsets[kept - 1][1]]
+            # Encoded on its own, the piece could take more tokens than it
+            # held in context; give up the excess and cut again.
+            excess = self.count_tokens(piece) - max_tokens
+            if excess <= 0:
+                return piece
+            kept -= excess
+        return ""
+
+    def _identity(self) -> tuple[object, ...]:
+        # An access token decides who may download the tokenizer, not how it
+        # counts, so it is left out.
+        options = sorted(
+            (key, repr(value)) for key, value in self._kwargs.items() if key != "token"
+        )
+        return (self.name, tuple(options))
+
+
+def _load_huggingface_tokenizer(
+    name: str, name_or_path: str, kwargs: Mapping[str, Any]
+) -> Any:
+    try:
+        from transformers import AutoTokenizer
+    except ImportError as e:
+        raise TokenizerUnavailableError(
+            name, f"transformers is not installed ({e})", HUGGINGFACE_INSTALL_HINT
+        ) from e
+
+    try:
+        return AutoTokenizer.from_pretrained(name_or_path, **kwargs)
+    except Exception as e:
+        # A model id is typed by hand: a typo, a gated model without access, or
+        # no network must not pass quietly as an estimate, so no fallback.
+        raise TokenizerLoadError(name, str(e)) from e
+
+
 def _load_tiktoken_encoding(encoding_name: str) -> Any:
     """Load a tiktoken encoding. tiktoken memoizes these internally."""
     try:
@@ -302,17 +418,21 @@ TokenizerSpec = Union[str, TokenizerName, Tokenizer]
 
 
 def get_tokenizer(
-    spec: TokenizerSpec = TokenizerName.CL100K_BASE,
+    spec: TokenizerSpec = TokenizerName.APPROXIMATE,
     *,
     fallback: bool = True,
 ) -> Tokenizer:
     """Resolve ``spec`` to a tokenizer instance.
 
     A :class:`Tokenizer` passes through; a name is built once, then cached.
+    The default is the character estimate, which needs nothing installed but
+    only approximates any model's count: name the model's tokenizer when the
+    count must be exact.
 
     Args:
-        spec: Tokenizer instance, built-in name, or the class path of a
-            ``Tokenizer`` subclass with a no-argument constructor.
+        spec: Tokenizer instance, built-in name, ``hf:`` and a Hugging Face
+            model id or path, or the class path of a ``Tokenizer`` subclass
+            with a no-argument constructor.
         fallback: On missing dependencies, return
             :class:`ApproximateTokenizer` with a warning instead of raising.
             Set False when exact counts are required.
@@ -322,6 +442,7 @@ def get_tokenizer(
             class path ending in ``Tokenizer``.
         TokenizerUnavailableError: the tokenizer cannot be built and
             ``fallback`` is False.
+        TokenizerLoadError: a Hugging Face tokenizer failed to load.
     """
     if isinstance(spec, Tokenizer):
         return spec
@@ -346,6 +467,8 @@ def get_tokenizer(
 @lru_cache(maxsize=None)
 def _build_tokenizer(name: str) -> Tokenizer:
     """Import and instantiate the tokenizer ``name`` refers to."""
+    if name.startswith(HUGGINGFACE_PREFIX):
+        return HuggingFaceTokenizer(name[len(HUGGINGFACE_PREFIX) :].strip())
     tokenizer_type = TOKENIZER_CLASS_FOR_TYPE.get(name, name)
     if "." not in tokenizer_type or not tokenizer_type.endswith("Tokenizer"):
         raise TokenizerNotFoundError(name, TOKENIZER_CLASS_FOR_TYPE.keys())
