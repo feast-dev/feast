@@ -4,8 +4,10 @@ import pandas as pd
 import pytest
 
 from feast import Entity, FeatureStore, FeatureView, Field, RepoConfig
-from feast.infra.offline_stores.contrib.huggingface_offline_store import HuggingFaceSource
-from feast.types import Float64, Int64
+from feast.infra.offline_stores.contrib.huggingface_offline_store import (
+    HuggingFaceSource,
+)
+from feast.types import Float64
 from feast.value_type import ValueType
 
 DATASET_ID = "zavora/my-dataset"
