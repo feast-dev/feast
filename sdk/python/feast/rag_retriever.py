@@ -224,7 +224,7 @@ class FeastRAGRetriever(RagRetriever):
 
             # Process retrieved documents up to n_docs
             emb_array = np.array([])
-            if num_retrieved > 0:
+            if num_retrieved > 0 and len(embeddings) > 0:
                 emb_array = np.array(
                     [np.asarray(emb, dtype=np.float32) for emb in embeddings]
                 )
@@ -235,10 +235,15 @@ class FeastRAGRetriever(RagRetriever):
                 if k < num_retrieved:
                     # Append actual retrieved data
                     current_query_texts.append(texts[k])
-                    current_query_embeddings.append(emb_array[k])
+                    if k < len(emb_array):
+                        current_query_embeddings.append(emb_array[k])
+                    else:
+                        current_query_embeddings.append(
+                            np.zeros(emb_dim, dtype=np.float32)
+                        )
                     try:
                         current_query_ids.append(int(ids[k]))
-                    except (ValueError, TypeError):
+                    except (IndexError, ValueError, TypeError):
                         current_query_ids.append(-1)  # Use placeholder for invalid IDs
                 else:
                     # Pad with empty/zero values if fewer than n_docs were found
