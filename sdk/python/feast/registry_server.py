@@ -285,10 +285,15 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         """
 
         def describable(resources: list) -> list:
-            return permitted_resources(
-                resources=cast(list[FeastObject], resources),
-                actions=AuthzedAction.DESCRIBE,
-            )
+            try:
+                return permitted_resources(
+                    resources=cast(list[FeastObject], resources),
+                    actions=AuthzedAction.DESCRIBE,
+                )
+            except FeastPermissionError:
+                # Unscoped permissions can raise while filtering instead of
+                # returning an empty list. Treat that denial as no visible objects.
+                return []
 
         def with_project(proto, project_name: str):
             # Python objects never set spec.project; fill it on the fresh proto only.
@@ -2243,16 +2248,32 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def ListProjects(self, request: RegistryServer_pb2.ListProjectsRequest, context):
         from feast.constants import PROTECTED_PROJECT_TAG
 
-        permitted_projects = permitted_resources(
-            resources=cast(
-                list[FeastObject],
-                self.proxied_registry.list_projects(
-                    allow_cache=request.allow_cache,
-                    tags=dict(request.tags),
-                ),
+        projects = cast(
+            list[Project],
+            self.proxied_registry.list_projects(
+                allow_cache=request.allow_cache,
+                tags=dict(request.tags),
             ),
-            actions=AuthzedAction.DESCRIBE,
         )
+        sm = get_security_manager()
+        permitted_projects: list[FeastObject] = []
+        for project in projects:
+            project_token = (
+                sm.set_current_project(project.name) if sm is not None else None
+            )
+            try:
+                try:
+                    permitted_projects.extend(
+                        permitted_resources(
+                            resources=[project], actions=AuthzedAction.DESCRIBE
+                        )
+                    )
+                except FeastPermissionError:
+                    # An unscoped project permission may raise instead of filtering.
+                    continue
+            finally:
+                if sm is not None and project_token is not None:
+                    sm.reset_current_project(project_token)
 
         # Exclude protected projects after RBAC check
         visible_projects = [

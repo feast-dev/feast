@@ -31,6 +31,7 @@ from feast.permissions.security_manager import SecurityManager
 from feast.permissions.user import User
 from feast.project import Project
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
+from feast.protos.feast.registry import RegistryServer_pb2
 from feast.registry_server import RegistryServer
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import StreamFeatureView
@@ -171,6 +172,66 @@ def test_proto_enforces_permissions_per_project(project: str) -> None:
         (project, "driver")
     }
     assert sm.permissions == [permissions["proj_a"]]
+
+
+def test_proto_filters_unauthorized_projects_with_unscoped_permissions() -> None:
+    projects = ["proj_a", "proj_b"]
+    registry = Mock(
+        spec=BaseRegistry,
+        wraps=_FakeRegistry(
+            projects=[Project(name=name) for name in projects],
+            entities_by_project={name: [_entity(name)] for name in projects},
+            data_sources_by_project={},
+        ),
+    )
+    permissions = {
+        name: Permission(
+            name=f"{name}_reader",
+            actions=[AuthzedAction.DESCRIBE],
+            policy=RoleBasedPolicy(roles=[f"{name}_reader"]),
+        )
+        for name in projects
+    }
+    registry.list_permissions.side_effect = lambda project: [permissions[project]]
+    sm = SecurityManager(project="proj_a", registry=registry)
+    sm.set_current_user(User("reader", ["proj_a_reader"]))
+
+    with patch("feast.permissions.security_manager._sm", sm):
+        result = RegistryServer(registry).Proto(Empty(), context=None)
+
+    assert {project.spec.name for project in result.projects} == {"proj_a"}
+    assert {entity.spec.name for entity in result.entities} == {"proj_a"}
+
+
+def test_list_projects_enforces_permissions_per_project() -> None:
+    projects = ["proj_a", "proj_b"]
+    registry = Mock(
+        spec=BaseRegistry,
+        wraps=_FakeRegistry(
+            projects=[Project(name=name) for name in projects],
+            entities_by_project={},
+            data_sources_by_project={},
+        ),
+    )
+    permissions = {
+        name: Permission(
+            name=f"{name}_reader",
+            actions=[AuthzedAction.DESCRIBE],
+            policy=RoleBasedPolicy(roles=[f"{name}_reader"]),
+        )
+        for name in (*projects, "server")
+    }
+    registry.list_permissions.side_effect = lambda project: [permissions[project]]
+    sm = SecurityManager(project="server", registry=registry)
+    sm.set_current_user(User("reader", ["proj_b_reader"]))
+
+    with patch("feast.permissions.security_manager._sm", sm):
+        result = RegistryServer(registry).ListProjects(
+            RegistryServer_pb2.ListProjectsRequest(), context=None
+        )
+
+    assert {project.spec.name for project in result.projects} == {"proj_b"}
+    assert sm.permissions == [permissions["server"]]
 
 
 def test_proto_restores_project_context_on_error() -> None:
