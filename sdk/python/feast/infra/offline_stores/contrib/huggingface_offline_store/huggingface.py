@@ -308,8 +308,6 @@ class HuggingFaceOfflineStore(OfflineStore):
 
         def evaluate() -> pd.DataFrame:
             frame = load_huggingface_dataset(data_source, config).to_pandas()
-            if data_source.field_mapping:
-                frame = frame.rename(columns=data_source.field_mapping)
             if start_date is not None:
                 frame = frame[
                     pd.to_datetime(frame[timestamp_field], utc=True)
@@ -332,6 +330,7 @@ class HuggingFaceOfflineStore(OfflineStore):
 
                 frame[DUMMY_ENTITY_ID] = DUMMY_ENTITY_VAL
                 output_join_keys = [DUMMY_ENTITY_ID]
+                frame = frame.drop_duplicates(output_join_keys, keep="last")
             columns = list(
                 dict.fromkeys(
                     output_join_keys
@@ -364,8 +363,6 @@ class HuggingFaceOfflineStore(OfflineStore):
 
         def evaluate() -> pd.DataFrame:
             frame = load_huggingface_dataset(data_source, config).to_pandas()
-            if data_source.field_mapping:
-                frame = frame.rename(columns=data_source.field_mapping)
             timestamps = pd.to_datetime(frame[timestamp_field], utc=True)
             if start_date is not None:
                 frame = frame[timestamps >= _utc_timestamp(start_date)]

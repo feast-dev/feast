@@ -173,13 +173,13 @@ def test_pull_all_and_latest_support_bounds_and_empty_join_keys(monkeypatch):
     start = datetime(2025, 1, 2, tzinfo=timezone.utc)
     end = datetime(2025, 1, 3, tzinfo=timezone.utc)
     all_result = HuggingFaceOfflineStore.pull_all_from_table_or_query(
-        config, source, [], ["value"], "event_timestamp", "created", start, end
+        config, source, [], ["raw"], "event_timestamp", "created", start, end
     ).to_df()
-    assert all_result["value"].tolist() == [2, 3]
+    assert all_result["raw"].tolist() == [2, 3]
     latest = HuggingFaceOfflineStore.pull_latest_from_table_or_query(
-        config, source, [], ["value"], "event_timestamp", "created", start, end
+        config, source, [], ["raw"], "event_timestamp", "created", start, end
     ).to_df()
-    assert latest["value"].tolist() == [3]
+    assert latest["raw"].tolist() == [3]
 
 
 def test_retrieval_job_arrow_and_persist_rejection():

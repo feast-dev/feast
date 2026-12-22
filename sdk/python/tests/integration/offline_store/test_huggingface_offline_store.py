@@ -37,12 +37,13 @@ def test_historical_retrieval_loads_pinned_huggingface_dataset(tmp_path: Path):
     feature_view = FeatureView(
         name="dataset_features",
         entities=[entity],
-        schema=[Field(name="score", dtype=Float64)],
+        schema=[Field(name="value", dtype=Float64)],
         source=HuggingFaceSource(
             path=DATASET_ID,
             split="train[:100]",
             revision=DATASET_REVISION,
             timestamp_field="timestamp",
+            field_mapping={"score": "value"},
         ),
     )
     store.apply([entity, feature_view])
@@ -55,7 +56,15 @@ def test_historical_retrieval_loads_pinned_huggingface_dataset(tmp_path: Path):
     )
     result = store.get_historical_features(
         entity_df=entity_df,
-        features=["dataset_features:score"],
+        features=["dataset_features:value"],
     ).to_df()
 
-    assert result["score"].tolist() == [row["score"]]
+    assert result["value"].tolist() == [row["score"]]
+
+    timestamp = pd.Timestamp(row["timestamp"]).to_pydatetime()
+    store.materialize(start_date=timestamp, end_date=timestamp)
+    online_result = store.get_online_features(
+        features=["dataset_features:value"],
+        entity_rows=[{"id": row["id"]}],
+    ).to_dict()
+    assert online_result["value"] == [row["score"]]
