@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Literal, Optional, Tuple
 
 from pydantic import ConfigDict, Field, model_validator
@@ -93,5 +94,11 @@ class NoAuthConfig(AuthConfig):
 
 class KubernetesAuthConfig(AuthConfig):
     user_token: Optional[str] = None
+    enable_namespace_group_discovery: bool = Field(
+        default_factory=lambda: os.getenv(
+            "FEAST_KUBERNETES_ENABLE_NAMESPACE_GROUP_DISCOVERY", "true"
+        ),
+        validate_default=True,
+    )
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")

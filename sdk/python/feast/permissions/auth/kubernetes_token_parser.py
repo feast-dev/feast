@@ -1,7 +1,9 @@
+import asyncio
 import logging
 
 import jwt
 from kubernetes import client, config
+from kubernetes.client.exceptions import ApiException
 from starlette.authentication import (
     AuthenticationError,
 )
@@ -27,7 +29,8 @@ class KubernetesTokenParser(TokenParser):
     The client `ServiceAccount` is instead used as the user name, together with the current namespace.
     """
 
-    def __init__(self):
+    def __init__(self, *, enable_namespace_group_discovery: bool = True) -> None:
+        self.enable_namespace_group_discovery = enable_namespace_group_discovery
         config.load_incluster_config()
         self.v1 = client.CoreV1Api()
         self.rbac_v1 = client.RbacAuthorizationV1Api()
@@ -50,7 +53,10 @@ class KubernetesTokenParser(TokenParser):
         if secret and claims and claims.get("sub") == f":::{secret}":
             return User(username=secret, roles=[], groups=[], namespaces=[])
 
-        # The user details all come from one Token Access Review call.
+        # The Kubernetes client performs synchronous I/O for TokenReview and RBAC.
+        return await asyncio.to_thread(self._resolve_user, access_token)
+
+    def _resolve_user(self, access_token: str) -> User:
         username, groups, namespaces = self._extract_groups_and_namespaces_from_token(
             access_token
         )
@@ -165,15 +171,15 @@ class KubernetesTokenParser(TokenParser):
             # Get all ClusterRoleBindings
             cluster_role_bindings = self.rbac_v1.list_cluster_role_binding()
 
-            for binding in cluster_role_bindings.items:
-                if binding.subjects is not None:
-                    for subject in binding.subjects:
+            for cluster_binding in cluster_role_bindings.items:
+                if cluster_binding.subjects is not None:
+                    for subject in cluster_binding.subjects:
                         # Check for direct user assignment
                         if subject.kind == "User" and subject.name == username:
-                            roles.add(binding.role_ref.name)
+                            roles.add(cluster_binding.role_ref.name)
                         # Check for group-based assignment
                         elif subject.kind == "Group" and subject.name in groups:
-                            roles.add(binding.role_ref.name)
+                            roles.add(cluster_binding.role_ref.name)
 
             logger.info(f"Found {len(roles)} roles for user {username}: {list(roles)}")
 
@@ -206,6 +212,8 @@ class KubernetesTokenParser(TokenParser):
 
             # Call Token Access Review API
             response = self.auth_v1.create_token_review(token_review)
+            if response.status is None:
+                raise AuthenticationError("TokenReview returned no status")
 
             if response.status.authenticated:
                 # Extract groups and namespaces from the response
@@ -230,11 +238,12 @@ class KubernetesTokenParser(TokenParser):
                             ]  # namespace is the 3rd part
                             namespaces.append(service_account_namespace)
 
-                            # For service accounts, also extract groups that have access to this namespace
-                            namespace_groups = self._extract_namespace_access_groups(
-                                service_account_namespace
-                            )
-                            groups.extend(namespace_groups)
+                            if self.enable_namespace_group_discovery:
+                                groups.extend(
+                                    self._extract_namespace_access_groups(
+                                        service_account_namespace
+                                    )
+                                )
                     else:
                         # Regular user logic - extract namespaces from dashboard-permissions RoleBindings
                         user_namespaces = self._extract_user_project_namespaces(
@@ -289,20 +298,22 @@ class KubernetesTokenParser(TokenParser):
                     if subject.kind == "Group":
                         groups.append(subject.name)
                         logger.debug(
-                            f"Found group {subject.name} in RoleBinding {rb.metadata.name}"
+                            "Found group %s in namespace %s", subject.name, namespace
                         )
 
-            # Get ClusterRoleBindings that might grant access to this namespace
-            cluster_role_bindings = self.rbac_v1.list_cluster_role_binding()
-            for crb in cluster_role_bindings.items:
-                # Check if this ClusterRoleBinding grants access to the namespace
-                if self._cluster_role_binding_grants_namespace_access(crb, namespace):
-                    for subject in crb.subjects or []:
-                        if subject.kind == "Group":
-                            groups.append(subject.name)
-                            logger.debug(
-                                f"Found group {subject.name} in ClusterRoleBinding {crb.metadata.name}"
-                            )
+            groups_by_role: dict[str, set[str]] = {}
+            for binding in self.rbac_v1.list_cluster_role_binding().items:
+                for subject in binding.subjects or []:
+                    if subject.kind == "Group":
+                        groups_by_role.setdefault(binding.role_ref.name, set()).add(
+                            subject.name
+                        )
+
+            if groups_by_role:
+                roles = self._get_cluster_roles(set(groups_by_role))
+                for name, role in roles.items():
+                    if self._cluster_role_grants_namespace_access(role, namespace):
+                        groups.extend(groups_by_role[name])
 
             # Remove duplicates and sort
             groups = sorted(list(set(groups)))
@@ -337,6 +348,9 @@ class KubernetesTokenParser(TokenParser):
             all_role_bindings = self.rbac_v1.list_role_binding_for_all_namespaces()
 
             for rb in all_role_bindings.items:
+                if not rb.metadata or not rb.metadata.name or not rb.metadata.namespace:
+                    logger.warning("Skipping RoleBinding with incomplete metadata")
+                    continue
                 # Check if this is a dashboard-permissions RoleBinding
                 is_dashboard_permissions = (
                     rb.metadata.name.startswith("dashboard-permissions-")
@@ -381,47 +395,41 @@ class KubernetesTokenParser(TokenParser):
 
         return user_namespaces
 
-    def _cluster_role_binding_grants_namespace_access(
-        self, cluster_role_binding, namespace: str
-    ) -> bool:
-        """
-        Check if a ClusterRoleBinding grants access to a specific namespace.
-        This is a simplified check - in practice, you might need more sophisticated logic.
-
-        Args:
-            cluster_role_binding: The ClusterRoleBinding to check
-            namespace: The namespace to check access for
-
-        Returns:
-            bool: True if the ClusterRoleBinding likely grants access to the namespace
-        """
+    def _get_cluster_roles(self, names: set[str]) -> dict[str, client.V1ClusterRole]:
         try:
-            # Get the ClusterRole referenced by this binding
-            cluster_role_name = cluster_role_binding.role_ref.name
-            cluster_role = self.rbac_v1.read_cluster_role(name=cluster_role_name)
+            return {
+                role.metadata.name: role
+                for role in self.rbac_v1.list_cluster_role().items
+                if role.metadata and role.metadata.name and role.metadata.name in names
+            }
+        except ApiException as exc:
+            if exc.status != 403:
+                raise
+            # Older RBAC configurations may grant get but not list.
+            logger.debug("Cannot list ClusterRoles; reading referenced roles instead")
 
-            # Check if the ClusterRole has rules that could grant access to the namespace
-            for rule in cluster_role.rules or []:
-                # Check if the rule applies to namespaces or has wildcard access
-                if (
-                    rule.resources
-                    and ("namespaces" in rule.resources or "*" in rule.resources)
-                    and rule.verbs
-                    and (
-                        "get" in rule.verbs or "list" in rule.verbs or "*" in rule.verbs
-                    )
-                ):
-                    return True
+        roles = {}
+        for name in names:
+            try:
+                roles[name] = self.rbac_v1.read_cluster_role(name=name)
+            except ApiException as exc:
+                logger.debug("Cannot read ClusterRole %s: %s", name, exc)
+        return roles
 
-                # Check if the rule has resourceNames that include our namespace
-                if rule.resource_names and namespace in rule.resource_names:
-                    return True
-
-        except Exception as e:
-            logger.debug(
-                f"Error checking ClusterRoleBinding {cluster_role_binding.metadata.name}: {e}"
-            )
-
+    @staticmethod
+    def _cluster_role_grants_namespace_access(
+        cluster_role: client.V1ClusterRole, namespace: str
+    ) -> bool:
+        for rule in cluster_role.rules or []:
+            if (
+                rule.resources
+                and ("namespaces" in rule.resources or "*" in rule.resources)
+                and rule.verbs
+                and ("get" in rule.verbs or "list" in rule.verbs or "*" in rule.verbs)
+            ):
+                return True
+            if rule.resource_names and namespace in rule.resource_names:
+                return True
         return False
 
 

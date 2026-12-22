@@ -25,6 +25,10 @@ online_store:
   * **project\_id**  — Optional parameter for the datastore online store. Sets the GCP project id used by Feast, if not set Feast will use the default GCP project id in the local environment.
 * **project** — Defines a namespace for the entire feature store. Can be used to isolate multiple deployments in a single installation of Feast.
 
+### auth
+
+With `auth.type: kubernetes`, `auth.enable_namespace_group_discovery` defaults to `true`. See [Kubernetes server configuration](auth/kubernetes_auth_setup.md#server-configuration) before disabling service account group discovery.
+
 ### feature_server
 
 The `feature_server` block configures the Python Feature Server when it is used
