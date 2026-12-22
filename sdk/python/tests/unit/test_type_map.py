@@ -1998,6 +1998,16 @@ class TestUuidTypes:
         assert all(isinstance(r, uuid.UUID) for r in result)
         assert result == test_uuids
 
+    @pytest.mark.parametrize(
+        "value_type", [ValueType.UUID_SET, ValueType.TIME_UUID_SET]
+    )
+    def test_uuid_set_with_none_roundtrip(self, value_type):
+        """A None element in a UUID set is read back as None."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([{test_uuid, None}], value_type)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {test_uuid, None}
+
     def test_time_uuid_set_roundtrip(self):
         """TIME_UUID set -> proto -> set of uuid.UUID objects roundtrip."""
         test_uuids = {uuid.uuid1(), uuid.uuid1()}
@@ -2128,6 +2138,15 @@ class TestDecimalTypes:
         )
         result = feast_value_type_to_python_type(protos[0])
         assert result == [None, val, None]
+
+    def test_decimal_set_with_none_roundtrip(self):
+        """A None element in a DECIMAL_SET is read back as None."""
+        import decimal
+
+        val = decimal.Decimal("1.5")
+        protos = python_values_to_proto_values([{val, None}], ValueType.DECIMAL_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {val, None}
 
     def test_decimal_set_roundtrip(self):
         """DECIMAL_SET -> proto -> set of decimal.Decimal roundtrip."""
