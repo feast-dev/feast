@@ -720,9 +720,13 @@ def list_s3_files(aws_region: str, path: str) -> List[str]:
     if path.startswith("s3://"):
         path = path[len("s3://") :]
     bucket, prefix = path.split("/", 1)
-    objects = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    contents = objects["Contents"]
-    files = [f"s3://{bucket}/{content['Key']}" for content in contents]
+    # A single response holds at most 1,000 objects.
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    files = [
+        f"s3://{bucket}/{content['Key']}"
+        for page in pages
+        for content in page.get("Contents", [])
+    ]
     return files
 
 
