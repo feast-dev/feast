@@ -245,7 +245,9 @@ customer_features = StreamFeatureView(
 ### Compute Engine Requirements
 
 - **Spark Compute Engine**: Fully supported for streaming and batch
-- **Ray Compute Engine**: Fully supported for streaming and batch
+- **Ray Compute Engine**: Fully supported for streaming and batch; tiled windows
+  run distributed per entity (`groupby().map_groups()`). See the
+  [Ray engine reference](../../reference/compute-engine/ray.md#windowed-aggregations-tiling).
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---

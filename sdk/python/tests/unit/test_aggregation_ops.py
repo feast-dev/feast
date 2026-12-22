@@ -241,6 +241,61 @@ def test_tiled_max_min_aggregation_matches_pandas(function):
         assert row[feature_name] == getattr(in_window, function)()
 
 
+@pytest.mark.parametrize("function", ["sum", "count", "avg", "std", "var", "max"])
+def test_tiled_aggregation_with_window_not_a_multiple_of_hop(function):
+    """A window that is not a multiple of the hop size still drops older hops."""
+    from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
+    from feast.aggregation.tiling.tile_subtraction import (
+        convert_cumulative_to_windowed,
+    )
+
+    start = pd.Timestamp("2024-01-01")
+    values = [1.0, 2.0, 3.0, 10.0, 4.0, 7.0, 5.0, 8.0]
+    df = pd.DataFrame(
+        {
+            "driver_id": [1] * len(values) + [2] * len(values),
+            "event_timestamp": [
+                start + timedelta(minutes=10 * i) for i in range(len(values))
+            ]
+            * 2,
+            "trips": values + [v * 3 for v in reversed(values)],
+        }
+    )
+    window = timedelta(minutes=25)
+    hop = timedelta(minutes=10)
+    agg = Aggregation(column="trips", function=function, time_window=window)
+
+    tiles = apply_sawtooth_window_tiling(
+        df=df.copy(),
+        aggregations=[agg],
+        group_by_keys=["driver_id"],
+        timestamp_col="event_timestamp",
+        window_size=window,
+        hop_size=hop,
+    )
+    result = convert_cumulative_to_windowed(
+        tiles_df=tiles,
+        entity_keys=["driver_id"],
+        timestamp_col="event_timestamp",
+        window_size=window,
+        aggregations=[agg],
+    )
+
+    feature_name = agg.resolved_name(window)
+    pandas_function = "mean" if function == "avg" else function
+    for _, row in result.iterrows():
+        tile_end = row["event_timestamp"]
+        # The driver's events in the hops whose end is in (tile_end - window, tile_end].
+        events = df[df["driver_id"] == row["driver_id"]]
+        hop_end = events["event_timestamp"] + hop
+        in_window = events[(hop_end > tile_end - window) & (hop_end <= tile_end)]
+        expected = getattr(in_window["trips"], pandas_function)()
+        assert row[feature_name] == pytest.approx(expected, nan_ok=True), (
+            row["driver_id"],
+            tile_end,
+        )
+
+
 @pytest.mark.parametrize("dtype", ["datetime64[us]", "datetime64[ms, UTC]"])
 def test_tiled_aggregation_does_not_depend_on_timestamp_resolution(dtype):
     """Timestamps stored in a non-nanosecond unit give the same tiles."""
