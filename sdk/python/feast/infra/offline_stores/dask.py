@@ -444,6 +444,13 @@ class DaskOfflineStore(OfflineStore):
                 # Ensure that we delete dataframes to free up memory
                 del df_to_join
 
+            # With no feature view to join, for example when only request-source
+            # on demand feature views are requested, the entity dataframe is
+            # still a pandas DataFrame.
+            if isinstance(entity_df_with_features, pd.DataFrame):
+                entity_df_with_features = dd.from_pandas(
+                    entity_df_with_features, npartitions=1
+                )
             return entity_df_with_features.persist()
 
         job = DaskRetrievalJob(
