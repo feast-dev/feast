@@ -237,6 +237,81 @@ batch_engine:
     ray_address: localhost:10001               # Ray cluster address
 ```
 
+### Windowed Aggregations (Tiling)
+
+The Ray engine computes time-windowed aggregations with Feast's
+[tiling](../../getting-started/concepts/tiling.md) strategy: it precomputes
+per-entity cumulative tiles on the hop grid and derives each window from those
+tiles, so the offline (training) values match the online tile store by
+construction. This is the same tiling the Spark engine uses, so the two engines
+produce equivalent windowed values.
+
+Enable it on a `StreamFeatureView` with `enable_tiling=True`. Ray partitions the
+data by entity key and runs the tiling pipeline in parallel across the cluster
+(`groupby(entity_keys).map_groups(...)`), so each entity's windows are computed
+on its own worker rather than collecting all data to the driver.
+
+Configure the Ray engine as the batch engine:
+
+```yaml
+project: my_project
+registry: data/registry.db
+provider: local
+offline_store:
+    type: ray
+    storage_path: data/ray_storage
+batch_engine:
+    type: ray.engine
+    max_workers: 4
+```
+
+Define a feature view with windowed aggregations and tiling enabled:
+
+```python
+from datetime import timedelta
+
+from feast import Aggregation, StreamFeatureView
+from feast.data_source import KafkaSource
+
+customer_transaction_features = StreamFeatureView(
+    name="customer_transaction_features",
+    entities=[customer],
+    source=KafkaSource(
+        name="transactions_stream",
+        kafka_bootstrap_servers="localhost:9092",
+        topic="transactions",
+        timestamp_field="event_timestamp",
+        batch_source=transactions_batch_source,  # historical data for Ray batch
+    ),
+    aggregations=[
+        Aggregation(
+            column="amount", function="sum",
+            time_window=timedelta(hours=1), name="sum_amount_1h",
+        ),
+        Aggregation(
+            column="amount", function="avg",
+            time_window=timedelta(hours=24), name="avg_amount_24h",
+        ),
+        Aggregation(
+            column="amount", function="max",
+            time_window=timedelta(hours=24), name="max_amount_24h",
+        ),
+    ],
+    timestamp_field="event_timestamp",
+    online=True,
+    # Tiling: precompute hop-aligned tiles for window-consistent aggregation.
+    enable_tiling=True,
+    tiling_hop_size=timedelta(minutes=5),  # tile/hop granularity
+)
+```
+
+Materializing or retrieving this view with the Ray engine runs the tiling
+pipeline distributed per entity, and the same windowed values are served online
+so training and serving stay consistent. See
+[Tiling with Intermediate Representations](../../getting-started/concepts/tiling.md)
+for the windowing semantics and the `enable_tiling` / `tiling_hop_size`
+parameters.
+
 ## DAG Node Types
 
 The Ray compute engine implements several specialized DAG nodes:
@@ -265,8 +340,9 @@ Applies filters and time-based constraints:
 ### RayAggregationNode
 
 Handles feature aggregations:
-- Windowed aggregations
-- Grouped aggregations
+- Grouped (non-windowed) aggregations
+- Time-windowed aggregations, including tiled windows distributed per entity via
+  `groupby().map_groups()` (see [Windowed Aggregations (Tiling)](#windowed-aggregations-tiling))
 - Custom aggregation functions
 
 ### RayTransformationNode

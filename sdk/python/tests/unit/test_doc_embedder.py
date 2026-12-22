@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -263,6 +264,69 @@ class TestMultiModalEmbedder:
         embedder = MultiModalEmbedder()
 
         assert embedder.get_embedding_dim("audio") is None
+
+    def test_get_embedding_dim_image_uses_projection_dim(self):
+        """get_embedding_dim for image returns CLIP's projection_dim rather than vision hidden_size."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 512
+
+    def test_get_embedding_dim_image_falls_back_to_vision_hidden_size(self):
+        """get_embedding_dim for image falls back to vision_config.hidden_size when projection_dim is absent."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 768
+
+    def test_image_embed_empty_inputs_without_loaded_model(self):
+        """Empty image input list returns an empty 2D float32 array without loading the CLIP model."""
+        embedder = MultiModalEmbedder()
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 0)
+        assert result.dtype == np.float32
+        assert embedder._image_model is None
+        assert embedder._image_processor is None
+
+    def test_image_embed_empty_inputs_with_loaded_model(self):
+        """Empty image input list preserves embedding dimension when the image model is loaded."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 512)
+        assert result.dtype == np.float32
+
+    def test_embed_dataframe_empty_image_dataframe(self):
+        """embed_dataframe handles an empty image DataFrame without raising ValueError."""
+        embedder = MultiModalEmbedder()
+        df = pd.DataFrame({"image": pd.Series([], dtype=object)})
+
+        result = embedder.embed_dataframe(
+            df, column_mapping={"image": ("image", "image_embedding")}
+        )
+
+        assert "image_embedding" in result.columns
+        assert len(result) == 0
 
     def test_embed_dataframe(self):
         """embed_dataframe adds embedding columns via column_mapping."""

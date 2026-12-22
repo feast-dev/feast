@@ -142,11 +142,14 @@ Run `feast apply` to register the label view.
 
 ### Step 2: Push labels
 
-Labels are written with `FeatureStore.push()`:
+`FeatureStore.push()` writes only to the online store by default. To make the labels available for training in Step 4, use `PushMode.ONLINE_AND_OFFLINE` with an offline store that supports writes.
+
+This example uses the Dask offline store. The Parquet file from Step 1 must already exist with columns matching `labels_df`.
 
 ```python
 import pandas as pd
 from feast import FeatureStore
+from feast.data_source import PushMode
 
 store = FeatureStore(repo_path="feature_repo/")
 
@@ -159,10 +162,12 @@ labels_df = pd.DataFrame({
     "event_timestamp": pd.to_datetime(["2025-01-15", "2025-01-15"]),
 })
 
-store.push("agent_feedback_labels_push_source", labels_df)
+store.push(
+    "agent_feedback_labels_push_source", labels_df, to=PushMode.ONLINE_AND_OFFLINE
+)
 ```
 
-Each push appends to the offline store (full history retained) and updates the online store (latest value per key).
+This call updates the latest label for each key online and appends both rows to the Parquet file.
 
 ### Step 3: Data label in the Feast UI
 
@@ -328,7 +333,7 @@ When multiple labelers write different values for the same entity, `ConflictPoli
 | `MAJORITY_VOTE` | Consensus labeling (e.g. multiple labelers on RAG chunks). |
 
 {% hint style="info" %}
-Conflict policies apply to the **offline store** (training). The **online store** always uses last-write-wins. Full label history is always retained in the offline store.
+Conflict policies apply to the **offline store** (training). The **online store** always uses last-write-wins.
 {% endhint %}
 
 ## Best practices
