@@ -263,7 +263,11 @@ def feast_value_type_to_python_type(
             for v in val
         ]
     if val_attr in ("uuid_set_val", "time_uuid_set_val"):
-        return {uuid_module.UUID(v) if isinstance(v, str) else v for v in val}
+        # A None element is stored as "", as in UUID lists
+        return {
+            None if v == "" else uuid_module.UUID(v) if isinstance(v, str) else v
+            for v in val
+        }
 
     # Convert DECIMAL values to decimal.Decimal objects
     if val_attr == "decimal_val":
@@ -274,7 +278,11 @@ def feast_value_type_to_python_type(
             for v in val
         ]
     if val_attr == "decimal_set_val":
-        return {decimal.Decimal(v) if isinstance(v, str) else v for v in val}
+        # A None element is stored as "", as in DECIMAL lists
+        return {
+            None if v == "" else decimal.Decimal(v) if isinstance(v, str) else v
+            for v in val
+        }
 
     # Backward compatibility: handle UUIDs stored as string_val/string_list_val with feature_type hint
     if feature_type in (ValueType.UUID, ValueType.TIME_UUID) and isinstance(val, str):
@@ -982,11 +990,12 @@ def _python_set_to_proto_values(
         )
 
     if feast_value_type in (ValueType.UUID_SET, ValueType.TIME_UUID_SET):
-        # uuid.UUID objects must be converted to str for StringSet proto.
+        # uuid.UUID objects must be converted to str for StringSet proto; a None
+        # element is stored as "", as in UUID lists.
         return [
             (
                 ProtoValue(
-                    **{set_field_name: set_proto_type(val=[str(e) for e in value])}  # type: ignore[arg-type, misc]
+                    **{set_field_name: set_proto_type(val=_elements_to_str(value))}  # type: ignore[arg-type, misc]
                 )
                 if value is not None
                 else ProtoValue()
@@ -995,11 +1004,12 @@ def _python_set_to_proto_values(
         ]
 
     if feast_value_type == ValueType.DECIMAL_SET:
-        # decimal.Decimal objects must be converted to str for StringSet proto.
+        # decimal.Decimal objects must be converted to str for StringSet proto; a None
+        # element is stored as "", as in DECIMAL lists.
         return [
             (
                 ProtoValue(
-                    **{set_field_name: set_proto_type(val=[str(e) for e in value])}  # type: ignore[arg-type, misc]
+                    **{set_field_name: set_proto_type(val=_elements_to_str(value))}  # type: ignore[arg-type, misc]
                 )
                 if value is not None
                 else ProtoValue()
@@ -1019,6 +1029,11 @@ def _python_set_to_proto_values(
 # Per-type default values substituted for None elements inside list columns.
 # Protobuf repeated fields do not accept None, so we replace with a
 # type-appropriate zero/empty value.
+def _elements_to_str(values: Any) -> List[str]:
+    """Each element as a string, with None as "" so it reads back as None."""
+    return ["" if e is None else str(e) for e in values]
+
+
 _LIST_NONE_DEFAULTS: Dict[ValueType, Any] = {
     ValueType.STRING_LIST: "",
     ValueType.BYTES_LIST: b"",
