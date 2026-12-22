@@ -222,7 +222,10 @@ class HuggingFaceOfflineStore(OfflineStore):
                 right = frame.rename(columns=dict(zip(requested_features, features)))
                 request_cols = ["__hf_entity_row_id", "event_timestamp"] + join_keys
                 if join_keys:
-                    candidates = result[request_cols].merge(
+                    # pandas matches null join keys to each other. Exclude those
+                    # entity rows so missing keys cannot acquire source values.
+                    requests = result[request_cols].dropna(subset=join_keys)
+                    candidates = requests.merge(
                         right, on=join_keys, how="left", sort=False
                     )
                 else:

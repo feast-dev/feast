@@ -1,10 +1,11 @@
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 
 from feast import Entity, FeatureView, Field
 from feast.infra.offline_stores.contrib.huggingface_offline_store import (
@@ -106,6 +107,91 @@ def test_source_load_uses_repo_relative_cache_and_dataset_settings(monkeypatch):
     }
 
 
+def test_source_validation_and_absolute_cache_dir(monkeypatch):
+    source = HuggingFaceSource(
+        path="acme/events", split="train", timestamp_field="event_timestamp"
+    )
+    for kwargs in (
+        {"path": "", "split": "train"},
+        {"path": "x", "split": ""},
+        {"path": "x", "split": "train", "revision": ""},
+    ):
+        with pytest.raises(ValueError):
+            kwargs.setdefault("timestamp_field", "event_timestamp")
+            HuggingFaceSource(**kwargs)
+
+    calls = {}
+    fake_datasets = ModuleType("datasets")
+    fake_datasets.load_dataset = lambda path, **kwargs: calls.update(path=path, **kwargs)
+    monkeypatch.setitem(sys.modules, "datasets", fake_datasets)
+    config = SimpleNamespace(
+        offline_store=SimpleNamespace(dataset_cache_dir="/tmp/hf-cache"),
+        repo_path="/repo",
+    )
+    huggingface.load_huggingface_dataset(source, config)
+    assert calls["cache_dir"] == "/tmp/hf-cache"
+    assert calls["name"] is None
+
+
+def test_source_missing_optional_dependency(monkeypatch):
+    source = HuggingFaceSource(
+        path="acme/events", split="train", timestamp_field="event_timestamp"
+    )
+    monkeypatch.setitem(sys.modules, "datasets", None)
+    with pytest.raises(ImportError, match=r"feast\[hf_datasets\]"):
+        huggingface.load_huggingface_dataset(source, SimpleNamespace())
+
+
+def test_pull_all_and_latest_support_bounds_and_empty_join_keys(monkeypatch):
+    source = HuggingFaceSource(
+        path="acme/events",
+        split="train",
+        timestamp_field="event_timestamp",
+        created_timestamp_column="created",
+        field_mapping={"raw": "value"},
+    )
+    frame = pd.DataFrame(
+        {
+            "event_timestamp": pd.to_datetime(
+                ["2025-01-01", "2025-01-02", "2025-01-03"], utc=True
+            ),
+            "created": pd.to_datetime(
+                ["2025-01-01", "2025-01-02", "2025-01-03"], utc=True
+            ),
+            "raw": [1, 2, 3],
+        }
+    )
+
+    class FakeDataset:
+        def to_pandas(self):
+            return frame.copy()
+
+    monkeypatch.setattr(
+        huggingface, "load_huggingface_dataset", lambda *_: FakeDataset()
+    )
+    config = SimpleNamespace(repo_path=".")
+    start = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    end = datetime(2025, 1, 3, tzinfo=timezone.utc)
+    all_result = HuggingFaceOfflineStore.pull_all_from_table_or_query(
+        config, source, [], ["value"], "event_timestamp", "created", start, end
+    ).to_df()
+    assert all_result["value"].tolist() == [2, 3]
+    latest = HuggingFaceOfflineStore.pull_latest_from_table_or_query(
+        config, source, [], ["value"], "event_timestamp", "created", start, end
+    ).to_df()
+    assert latest["value"].tolist() == [3]
+
+
+def test_retrieval_job_arrow_and_persist_rejection():
+    job = huggingface.HuggingFaceRetrievalJob(
+        lambda: pd.DataFrame({"x": [1]}), False, None
+    )
+    assert job.to_arrow().to_pydict() == {"x": [1]}
+    assert job.repo_path == "."
+    with pytest.raises(NotImplementedError):
+        job.persist(Mock())
+
+
 def test_historical_retrieval_is_point_in_time_correct(monkeypatch):
     source = HuggingFaceSource(
         path="acme/events",
@@ -130,11 +216,16 @@ def test_historical_retrieval_is_point_in_time_correct(monkeypatch):
     )
     dataset_frame = pd.DataFrame(
         {
-            "driver_id": [1, 1],
+            "driver_id": [1, 1, None],
             "event_timestamp": pd.to_datetime(
-                ["2025-01-01T00:00:00Z", "2025-01-03T00:00:00Z"], utc=True
+                [
+                    "2025-01-01T00:00:00Z",
+                    "2025-01-03T00:00:00Z",
+                    "2025-01-02T00:00:00Z",
+                ],
+                utc=True,
             ),
-            "conv_rate": [0.1, 0.9],
+            "conv_rate": [0.1, 0.9, 0.5],
         }
     )
 
@@ -150,8 +241,10 @@ def test_historical_retrieval_is_point_in_time_correct(monkeypatch):
     config = SimpleNamespace(project="test", repo_path=Path("."))
     entity_df = pd.DataFrame(
         {
-            "driver_id": [1],
-            "event_timestamp": pd.to_datetime(["2025-01-02T00:00:00Z"], utc=True),
+            "driver_id": [1, None],
+            "event_timestamp": pd.to_datetime(
+                ["2025-01-02T00:00:00Z", "2025-01-02T00:00:00Z"], utc=True
+            ),
         }
     )
 
@@ -165,3 +258,5 @@ def test_historical_retrieval_is_point_in_time_correct(monkeypatch):
     ).to_df()
 
     assert result.loc[0, "conv_rate"] == 0.1
+    assert pd.isna(result.loc[1, "conv_rate"])
+    assert len(result) == 2
