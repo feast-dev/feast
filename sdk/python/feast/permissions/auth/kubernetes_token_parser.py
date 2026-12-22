@@ -414,6 +414,9 @@ class KubernetesTokenParser(TokenParser):
                 roles[name] = self.rbac_v1.read_cluster_role(name=name)
             except ApiException as exc:
                 logger.debug("Cannot read ClusterRole %s: %s", name, exc)
+            except Exception as exc:
+                # One failed read must not discard the roles already read.
+                logger.warning("Failed to read ClusterRole %s: %s", name, exc)
         return roles
 
     @staticmethod
