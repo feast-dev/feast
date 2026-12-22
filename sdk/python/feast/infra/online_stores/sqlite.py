@@ -102,8 +102,14 @@ def convert_datetime(val: bytes):
 
 
 def convert_timestamp(val: bytes):
-    """Convert Unix epoch timestamp to datetime.datetime object."""
-    return datetime.fromtimestamp(int(val))
+    """Convert Unix epoch timestamp to datetime.datetime object.
+
+    Old releases stored ISO 8601 text in these columns, so accept that too.
+    """
+    try:
+        return datetime.fromtimestamp(int(val))
+    except ValueError:
+        return datetime.fromisoformat(val.decode())
 
 
 sqlite3.register_converter("date", convert_date)
@@ -328,16 +334,21 @@ class SqliteOnlineStore(OnlineStore):
         # Only replace a stored value with one whose event time is not older, so a
         # late write (a backfill, a delayed push) cannot clobber a newer value. Equal
         # event times still overwrite, which keeps re-materializing a window working. Rows
-        # written by old releases hold a text event_ts that sorts above any integer, so
-        # they are always replaced rather than left stuck.
+        # written by old releases hold an ISO text event_ts, so convert it to the epoch
+        # adapt_datetime_epoch would have stored ('utc' matches how it reads naive
+        # datetimes). Text that isn't a timestamp becomes NULL and is replaced.
         quoted_table = _quote_id(table_name)
+        stored_event_ts = (
+            f"CASE typeof({quoted_table}.event_ts) WHEN 'text' "
+            f"THEN CAST(strftime('%s', {quoted_table}.event_ts, 'utc') AS INTEGER) "
+            f"ELSE {quoted_table}.event_ts END"
+        )
         upsert_sql = (
             f"INSERT INTO {quoted_table} ({col_csv}) "
             f"VALUES ({placeholders}) "
             f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set} "
-            f"WHERE {quoted_table}.event_ts IS NULL "
-            f"OR typeof({quoted_table}.event_ts) <> 'integer' "
-            f"OR excluded.event_ts >= {quoted_table}.event_ts;"
+            f"WHERE ({stored_event_ts}) IS NULL "
+            f"OR excluded.event_ts >= ({stored_event_ts});"
         )
 
         with conn:

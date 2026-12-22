@@ -125,18 +125,49 @@ def test_stale_write_for_one_entity_does_not_block_others(store_and_view):
     assert _read(store, config, view, driver_id=2) == 7
 
 
-def test_legacy_text_event_ts_row_is_still_replaced(store_and_view):
+def _set_text_event_ts(store, config, event_ts: str):
+    # Releases before the epoch adapter stored event_ts as ISO text.
+    conn = store._get_conn(config)
+    with conn:
+        conn.execute("UPDATE write_order_driver_stats SET event_ts = ?", (event_ts,))
+
+
+@pytest.mark.parametrize("sep", [" ", "T"])
+def test_legacy_text_event_ts_is_compared_with_incoming_write(store_and_view, sep):
+    store, config, view = store_and_view
+    stored = datetime(2024, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+
+    _write(store, config, view, trips=20, ts=stored)
+    _set_text_event_ts(store, config, stored.replace(tzinfo=None).isoformat(sep))
+
+    # The first late write after an upgrade must not replace the newer value, and the
+    # row that was kept must still be readable.
+    _write(store, config, view, trips=10, ts=stored - timedelta(minutes=1))
+    event_ts, features = store.online_read(config, view, [_entity_key(1)])[0]
+    assert features["trips"].int64_val == 20
+    assert event_ts == stored
+
+    _write(store, config, view, trips=30, ts=stored)
+    assert _read(store, config, view) == 30
+
+
+def test_newer_write_replaces_legacy_text_event_ts(store_and_view):
+    store, config, view = store_and_view
+    stored = datetime(2024, 1, 1, 12, tzinfo=timezone.utc)
+
+    _write(store, config, view, trips=1, ts=stored)
+    _set_text_event_ts(store, config, "2024-01-01 12:00:00")
+    _write(store, config, view, trips=2, ts=stored + timedelta(minutes=1))
+
+    assert _read(store, config, view) == 2
+
+
+def test_unparseable_text_event_ts_is_replaced(store_and_view):
     store, config, view = store_and_view
     now = datetime.now(tz=timezone.utc)
 
-    _write(store, config, view, trips=1, ts=now - timedelta(hours=4))
-    conn = store._get_conn(config)
-    with conn:
-        # Releases before the epoch adapter stored event_ts as ISO text.
-        conn.execute(
-            "UPDATE write_order_driver_stats SET event_ts = '2024-01-01 00:00:00'"
-        )
-
-    _write(store, config, view, trips=2, ts=now)
+    _write(store, config, view, trips=1, ts=now)
+    _set_text_event_ts(store, config, "not a timestamp")
+    _write(store, config, view, trips=2, ts=now - timedelta(hours=1))
 
     assert _read(store, config, view) == 2
