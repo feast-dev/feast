@@ -72,3 +72,20 @@ def test_to_tensor_uses_default_value_for_missing_string_entries():
     result = job.to_tensor(default_value="unknown")
 
     assert result["city"] == ["unknown", "SF"]
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "Int64"])
+@pytest.mark.parametrize("default_value", [float("nan"), -1])
+def test_to_tensor_nullable_numeric_feature_with_missing_first_row(
+    dtype, default_value
+):
+    job = _TableRetrievalJob(pd.DataFrame({"trips": pd.array([None, 3], dtype=dtype)}))
+
+    result = job.to_tensor(default_value=default_value)
+
+    assert isinstance(result["trips"], torch.Tensor)
+    assert result["trips"][1].item() == 3
+    if default_value == -1:
+        assert result["trips"][0].item() == -1
+    else:
+        assert torch.isnan(result["trips"][0])

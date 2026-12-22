@@ -92,7 +92,7 @@ def _extract_retrieval_metadata(job: "RetrievalJob") -> tuple:
 
 def _is_missing_value(value: Any) -> bool:
     """Return True for the values pandas uses to mark a missing entry."""
-    if value is None or value is pd.NaT:
+    if value is None or value is pd.NaT or value is pd.NA:
         return True
     return isinstance(value, float) and math.isnan(value)
 
@@ -299,11 +299,13 @@ class RetrievalJob(ABC):
             # Infer the feature type from the retrieved values, not from the
             # substituted ones: default_value stands in for a missing value and
             # says nothing about the feature's actual type.
+            raw_values = df[column].tolist()
             first_non_null = next(
-                (v for v in df[column].tolist() if not _is_missing_value(v)),
-                default_value,
+                (v for v in raw_values if not _is_missing_value(v)), default_value
             )
-            values = df[column].fillna(default_value).tolist()
+            # Replace missing entries directly rather than with fillna, which
+            # leaves pd.NA in nullable columns such as Float64 and Int64.
+            values = [default_value if _is_missing_value(v) else v for v in raw_values]
             if isinstance(first_non_null, (int, float, bool)):
                 tensor_dict[column] = torch.tensor(values, device=device)
             else:
