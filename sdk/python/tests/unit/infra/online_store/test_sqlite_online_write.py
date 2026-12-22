@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -160,6 +161,29 @@ def test_newer_write_replaces_legacy_text_event_ts(store_and_view):
     _write(store, config, view, trips=2, ts=stored + timedelta(minutes=1))
 
     assert _read(store, config, view) == 2
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
+@pytest.mark.parametrize("hour", ["2024-10-27 01", "2024-03-31 01"])
+def test_legacy_text_event_ts_when_host_clocks_change(
+    store_and_view, monkeypatch, hour
+):
+    store, config, view = store_and_view
+    # London rules as a POSIX string, so this does not need the tz database.
+    monkeypatch.setenv("TZ", "GMT0BST,M3.5.0/1,M10.5.0")
+    time.tzset()
+    try:
+        stored = datetime.fromisoformat(f"{hour}:30:00+00:00")
+        _write(store, config, view, trips=20, ts=stored)
+        _set_text_event_ts(store, config, f"{hour}:30:00")
+
+        _write(store, config, view, trips=10, ts=stored - timedelta(minutes=10))
+        assert _read(store, config, view) == 20
+        _write(store, config, view, trips=30, ts=stored + timedelta(minutes=10))
+        assert _read(store, config, view) == 30
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_unparseable_text_event_ts_is_replaced(store_and_view):
