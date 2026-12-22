@@ -4718,6 +4718,15 @@ class FeatureStore:
             if col.name != DUMMY_ENTITY_ID
         }
 
+        online_store = getattr(self._get_provider(), "online_store", None)
+        is_similarity = bool(getattr(online_store, "returns_similarity_score", False))
+        effective_metric = (
+            distance_metric
+            or getattr(self.config.online_store, "metric_type", None)
+            or getattr(self.config.online_store, "similarity", None)
+            or getattr(self.config.online_store, "distance_metric", None)
+        )
+
         result_data = []
         if response_dict:
             first_key = next(iter(response_dict))
@@ -4731,7 +4740,9 @@ class FeatureStore:
                     val = values[i] if i < len(values) else None
                     if key == "distance":
                         raw = float(val) if val is not None else 0.0
-                        score = _distance_to_score(raw, distance_metric)
+                        score = _distance_to_score(
+                            raw, effective_metric, is_similarity=is_similarity
+                        )
                     elif key not in entity_key_names:
                         attributes[key] = val
                         if isinstance(val, str):
