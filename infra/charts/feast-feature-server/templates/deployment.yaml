@@ -70,6 +70,9 @@ spec:
             - "--log-level"
             - "{{ .Values.logLevel }}"
             - "ui"
+            {{- if .Values.metrics.enabled }}
+            - "--metrics"
+            {{- end }}
             - "-h"
             - "0.0.0.0"
             {{- else if eq .Values.feast_mode "registry" }}
@@ -77,6 +80,9 @@ spec:
             - "--log-level"
             - "{{ .Values.logLevel }}"
             - "serve_registry"
+            {{- if .Values.metrics.enabled }}
+            - "--metrics"
+            {{- end }}
             {{- else }}
             {{- if .Values.metrics.enabled }}
             - "feast"
