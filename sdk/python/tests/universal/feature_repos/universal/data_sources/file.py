@@ -34,7 +34,10 @@ from feast.wait import wait_retry_backoff  # noqa: E402
 from tests.universal.feature_repos.universal.data_source_creator import (
     DataSourceCreator,
 )
-from tests.utils.auth_permissions_util import include_auth_config
+from tests.utils.auth_permissions_util import (
+    SHARED_KEYCLOAK_URL_ENV,
+    include_auth_config,
+)
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
 from tests.utils.ssl_certifcates_util import generate_self_signed_cert
 
@@ -514,6 +517,8 @@ auth:
 
     @staticmethod
     def xdist_groups() -> list[str]:
+        if os.environ.get(SHARED_KEYCLOAK_URL_ENV):
+            return []
         return ["keycloak"]
 
     @staticmethod

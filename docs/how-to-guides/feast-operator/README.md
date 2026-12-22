@@ -24,7 +24,7 @@ look for store-specific YAML options in the Feast SDK docs.
 | # | Guide | Topic |
 |---|-------|-------|
 | 1 | [Project Provisioning](01-project-provisioning.md) | `feastProjectDir`: git clone, `feast init`, or a repository packaged in an image |
-| 2 | [Persistence](02-persistence.md) | File (path + PVC) vs DB store for offline/online/registry; Secret format |
+| 2 | [Persistence](02-persistence.md) | File (path + PVC) vs DB store; `runtime.pythonPackages`; custom feature-server image |
 | 3 | [Serving & Observability](03-serving-and-observability.md) | Feature server workers, log level, Prometheus metrics, offline push batching, MCP |
 | 4 | [Registry Topology](04-registry-topology.md) | Local vs remote registry, cross-namespace `feastRef`, remote TLS |
 | 5 | [Security](05-security.md) | Kubernetes RBAC roles vs OIDC auth; TLS for all servers |
@@ -41,7 +41,8 @@ look for store-specific YAML options in the Feast SDK docs.
 - **"How do I enable Prometheus scraping for the feature server?"** → [Guide 3](03-serving-and-observability.md)
 - **"How do I make all services share a remote registry?"** → [Guide 4](04-registry-topology.md)
 - **"How do I get the client `feature_store.yaml` for connecting to my Feast services?"** → [Guide 4 — Client ConfigMap](04-registry-topology.md#client-side-configuration-auto-generated-configmap)
-- **"How do I use a contrib offline store like Trino or Iceberg?"** → [Guide 2 — Custom Image](02-persistence.md#building-a-custom-feature-server-image)
+- **"How do I use a contrib offline store like Trino or Iceberg?"** → [Guide 2 — runtime.pythonPackages](02-persistence.md#installing-packages-at-pod-start-servicesruntimepythonpackages) (or [custom image](02-persistence.md#building-a-custom-feature-server-image) when needed)
+- **"Can I run Spark offline without baking a Feast+Spark image?"** → Prefer [custom image](02-persistence.md#building-a-custom-feature-server-image) / [SparkApplication](06-batch-and-jobs.md#sparkapplication-batch-engine-optional); optional alternative: [Spark + pythonPackages](02-persistence.md#spark-offline-store-without-a-feastspark-custom-image-optional)
 - **"How do I enable Kubernetes RBAC or OIDC auth?"** → [Guide 5](05-security.md)
 - **"How do I schedule nightly materialization?"** → [Guide 6](06-batch-and-jobs.md)
 - **"What if two materialize jobs overlap?"** → [Guide 7 — Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization)

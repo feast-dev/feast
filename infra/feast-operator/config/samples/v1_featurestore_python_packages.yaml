@@ -1,0 +1,38 @@
+# Example: install pip packages at pod start via services.runtime.pythonPackages.
+# For Spark on a Spark base image (optional alternative to a Feast+Spark custom image),
+# see docs: how-to-guides/feast-operator/02-persistence.md
+#   ("Spark offline store without a Feast+Spark custom image").
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: sample-python-packages
+spec:
+  feastProject: my_project
+  services:
+    # Shared env for feast-init, feast-apply, and feast-pip-install.
+    # Needed when the image has no `feast` on PATH (e.g. Spark runtime image):
+    # initContainerConfigs:
+    #   env:
+    #     - name: PATH
+    #       value: /opt/feast/user-packages/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    #     - name: HOME
+    #       value: /tmp
+    runtime:
+      pythonPackages:
+        packages:
+          - feast[trino]==0.69.0
+          # - openlineage-python>=1.40.0
+        # env:
+        #   - name: PIP_INDEX_URL
+        #     value: https://pypi.example.com/simple
+        #   - name: UV_INDEX_URL
+        #     value: https://pypi.example.com/simple
+    onlineStore:
+      server: {}
+    offlineStore:
+      server: {}
+      persistence:
+        store:
+          type: trino
+          secretRef:
+            name: feast-offline-store

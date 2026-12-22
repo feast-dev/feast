@@ -109,6 +109,39 @@ metadata:
           "apiVersion": "feast.dev/v1",
           "kind": "FeatureStore",
           "metadata": {
+            "name": "sample-python-packages"
+          },
+          "spec": {
+            "feastProject": "my_project",
+            "services": {
+              "offlineStore": {
+                "persistence": {
+                  "store": {
+                    "secretRef": {
+                      "name": "feast-offline-store"
+                    },
+                    "type": "trino"
+                  }
+                },
+                "server": {}
+              },
+              "onlineStore": {
+                "server": {}
+              },
+              "runtime": {
+                "pythonPackages": {
+                  "packages": [
+                    "feast[trino]==0.69.0"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "apiVersion": "feast.dev/v1",
+          "kind": "FeatureStore",
+          "metadata": {
             "name": "sample-remote-servers"
           },
           "spec": {
@@ -176,7 +209,7 @@ metadata:
         }
       ]
     capabilities: Basic Install
-    createdAt: "2026-12-04T13:49:07Z"
+    createdAt: "2026-12-20T13:28:59Z"
     operators.operatorframework.io/builder: operator-sdk-v1.41.0
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
   name: feast-operator.v0.69.0
