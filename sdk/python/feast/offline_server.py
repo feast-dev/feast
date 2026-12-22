@@ -2,7 +2,9 @@ import ast
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import traceback
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Union, cast
@@ -835,6 +837,7 @@ def start_server(
         host=host,
         tls_certificates=tls_certificates,
     )
+    _exit_on_sigterm()
     try:
         logger.info(f"Offline store server serving at: {location}")
         server.serve()
@@ -844,3 +847,14 @@ def start_server(
         server.shutdown()
         logger.info("offline server stopped.")
         sys.exit(0)
+
+
+def _exit_on_sigterm() -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handle_sigterm(signum, frame):
+        logger.info("SIGTERM received, stopping the offline server.")
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
