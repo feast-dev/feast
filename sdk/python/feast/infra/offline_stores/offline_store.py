@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import time
 import warnings
 from abc import ABC
@@ -87,6 +88,13 @@ def _extract_retrieval_metadata(job: "RetrievalJob") -> tuple:
     except (NotImplementedError, AttributeError):
         pass
     return [], 0
+
+
+def _is_missing_value(value: Any) -> bool:
+    """Return True for the values pandas uses to mark a missing entry."""
+    if value is None or value is pd.NaT:
+        return True
+    return isinstance(value, float) and math.isnan(value)
 
 
 class RetrievalJob(ABC):
@@ -288,8 +296,14 @@ class RetrievalJob(ABC):
         df = self.to_df(timeout=timeout)
         tensor_dict = {}
         for column in df.columns:
+            # Infer the feature type from the retrieved values, not from the
+            # substituted ones: default_value stands in for a missing value and
+            # says nothing about the feature's actual type.
+            first_non_null = next(
+                (v for v in df[column].tolist() if not _is_missing_value(v)),
+                default_value,
+            )
             values = df[column].fillna(default_value).tolist()
-            first_non_null = next((v for v in values if v is not None), None)
             if isinstance(first_non_null, (int, float, bool)):
                 tensor_dict[column] = torch.tensor(values, device=device)
             else:
