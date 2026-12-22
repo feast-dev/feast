@@ -123,8 +123,10 @@ def test_batch_feature_view_udf_materialization_uses_raw_source_columns(
         entity_rows=[{"item_id": 1}, {"item_id": 2}],
     ).to_dict()
 
-    assert online["derived_embedding"][0] == [1.0, 2.0]
-    assert online["derived_embedding"][1] == [3.0, 4.0]
+    assert [list(row) for row in online["derived_embedding"]] == [
+        [1.0, 2.0],
+        [3.0, 4.0],
+    ]
 
 
 def test_pull_from_table_or_query_with_empty_feature_columns(bigquery_environment):
@@ -154,7 +156,14 @@ def test_pull_from_table_or_query_with_empty_feature_columns(bigquery_environmen
     assert "raw_embedding" in latest_df.columns
     latest_df = latest_df.sort_values("item_id")
     assert latest_df["item_id"].tolist() == [1, 2]
-    assert latest_df["raw_embedding"].tolist() == [[1.0, 2.0], [3.0, 4.0]]
+    # BigQuery returns repeated numeric fields as NumPy arrays, and a plain
+    # .tolist() on the column leaves those inner arrays in place, so comparing
+    # them to a list of lists raises an ambiguous truth-value error. Normalize
+    # every row to a Python list first.
+    assert [list(row) for row in latest_df["raw_embedding"]] == [
+        [1.0, 2.0],
+        [3.0, 4.0],
+    ]
 
     all_df = BigQueryOfflineStore.pull_all_from_table_or_query(
         config=fs.config,
