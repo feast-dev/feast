@@ -277,6 +277,27 @@ class TestOnDemandPythonTransformation(unittest.TestCase):
             + online_python_response["acc_rate"][0]
         )
 
+    def test_python_singleton_view_single_row_array_and_empty(self):
+        entity_rows = [{"driver_id": 1001, "acc_rate": 0.25, "conv_rate": 0.25}]
+        online_response = self.store.get_online_features(
+            entity_rows=entity_rows,
+            features=[
+                "driver_hourly_stats:conv_rate",
+                "driver_hourly_stats:acc_rate",
+                "python_singleton_view:conv_rate_plus_acc_python_singleton",
+                "python_singleton_view:conv_rate_plus_acc_python_singleton_array",
+            ],
+        ).to_dict()
+
+        assert online_response["conv_rate_plus_acc_python_singleton_array"] == [
+            [0.1, 0.2, 0.3]
+        ]
+
+        empty_transform = self.store.get_on_demand_feature_view(
+            "python_singleton_view"
+        ).feature_transformation.transform_singleton({"conv_rate": [], "acc_rate": []})
+        assert empty_transform == {"conv_rate": [], "acc_rate": []}
+
     def test_python_singleton_view_multiple_entity_rows(self):
         entity_rows = [
             {"driver_id": 1001},
