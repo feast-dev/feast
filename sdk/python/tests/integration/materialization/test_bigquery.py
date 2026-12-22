@@ -79,6 +79,11 @@ def _apply_batch_feature_view(environment):
         ttl=timedelta(days=1),
         schema=[Field(name="derived_embedding", dtype=Array(Float64))],
         source=source,
+        # BatchFeatureView defaults to online=False, and materialize() rejects a
+        # view that is not online-enabled before the offline store is ever
+        # reached, so the regression has to opt in to the online store to be
+        # able to verify the written values.
+        online=True,
         udf=lambda df: df.assign(derived_embedding=df["raw_embedding"]),
     )
 
