@@ -282,9 +282,13 @@ _Appears in:_
 This enables annotation-driven integrations like OpenTelemetry auto-instrumentation,
 Istio sidecar injection, Vault agent injection, etc. |
 | `disableInitContainers` _boolean_ | Disable the 'feast repo initialization' initContainer |
-| `initImage` _string_ | InitImage overrides the image for init containers (feast-init, feast-apply).
+| `initImage` _string_ | InitImage overrides the image for init containers (feast-init, feast-apply, feast-pip-install).
 Resolution order: InitImage → FeastProjectDir.Packaged.Image → RELATED_IMAGE_FEATURE_SERVER → DefaultImage. |
+| `initContainerConfigs` _[InitContainerConfigs](#initcontainerconfigs)_ | InitContainerConfigs applies shared env/envFrom to feast-init, feast-apply, and feast-pip-install.
+Per-source env still wins on name conflict: feastProjectDir.git.env, server env (feast-apply),
+and runtime.pythonPackages.env (feast-pip-install). |
 | `runFeastApplyOnInit` _boolean_ | Runs feast apply on pod start to populate the registry. Defaults to true. Ignored when DisableInitContainers is true. |
+| `runtime` _[RuntimeConfig](#runtimeconfig)_ | Runtime installs runtime dependencies into FeatureStore pods at startup (see RuntimeConfig). |
 | `volumes` _[Volume](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volume-v1-core) array_ | Volumes specifies the volumes to mount in the FeatureStore deployment. A corresponding `VolumeMount` should be added to whichever feast service(s) require access to said volume(s). |
 | `scaling` _[ScalingConfig](#scalingconfig)_ | Scaling configures horizontal scaling for the FeatureStore deployment (e.g. HPA autoscaling).
 For static replicas, use spec.replicas instead. |
@@ -381,6 +385,22 @@ OR 'url."https://api:\${TOKEN}@github.com/".insteadOf': 'https://github.com/' |
 | `featureRepoPath` _string_ | FeatureRepoPath is the relative path to the feature repo subdirectory. Default is 'feature_repo'. |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
 | `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+
+
+#### InitContainerConfigs
+
+
+
+InitContainerConfigs configures env for FeatureStore init containers
+(feast-init, feast-apply, feast-pip-install).
+
+_Appears in:_
+- [FeatureStoreServices](#featurestoreservices)
+
+| Field | Description |
+| --- | --- |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core) array_ | Env is environment variables applied to feast-init, feast-apply, and feast-pip-install. |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core) array_ | EnvFrom sources environment variables for those init containers. |
 
 
 #### JobSpec
@@ -1042,6 +1062,23 @@ Default requested storage size depends on the associated service:
 - 5Gi for registry |
 
 
+#### PythonPackagesConfig
+
+
+
+PythonPackagesConfig configures pip package installation at FeatureStore pod start.
+
+_Appears in:_
+- [RuntimeConfig](#runtimeconfig)
+
+| Field | Description |
+| --- | --- |
+| `packages` _string array_ | Packages is the list of pip requirements to install (PEP 508 / pip requirement strings).
+Entries must not start with "-" so they cannot be interpreted as installer options. |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core) array_ | Env is environment variables for the feast-pip-install init container. |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core) array_ | EnvFrom sources environment variables for the feast-pip-install init container. |
+
+
 #### Registry
 
 
@@ -1158,6 +1195,20 @@ _Appears in:_
 | `hostname` _string_ | Host address of the remote registry service - <domain>:<port>, e.g. `registry.<namespace>.svc.cluster.local:80` |
 | `feastRef` _[FeatureStoreRef](#featurestoreref)_ | Reference to an existing `FeatureStore` CR in the same k8s cluster. |
 | `tls` _[TlsRemoteRegistryConfigs](#tlsremoteregistryconfigs)_ |  |
+
+
+#### RuntimeConfig
+
+
+
+RuntimeConfig configures runtime dependency installation for FeatureStore pods.
+
+_Appears in:_
+- [FeatureStoreServices](#featurestoreservices)
+
+| Field | Description |
+| --- | --- |
+| `pythonPackages` _[PythonPackagesConfig](#pythonpackagesconfig)_ | PythonPackages installs pip packages at pod start onto PYTHONPATH. |
 
 
 #### ScalingConfig
