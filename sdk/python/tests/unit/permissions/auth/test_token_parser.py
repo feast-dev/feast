@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import ssl
 import threading
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 from starlette.authentication import (
     AuthenticationError,
 )
+from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
 
 from feast.permissions.auth.kubernetes_token_parser import KubernetesTokenParser
 from feast.permissions.auth.oidc_token_parser import OidcTokenParser
@@ -917,6 +919,150 @@ def test_k8s_namespace_groups(get_only):
     ]
     rbac.list_cluster_role.assert_called_once_with()
     assert rbac.read_cluster_role.call_count == (4 if get_only else 0)
+
+
+_K8S_PARSER_LOGGER = "feast.permissions.auth.kubernetes_token_parser"
+_K8S_ROLES_URL = "/apis/rbac.authorization.k8s.io/v1/clusterroles"
+
+
+def _k8s_group_binding(role, group):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name=group),
+        role_ref=SimpleNamespace(name=role),
+        subjects=[SimpleNamespace(kind="Group", name=group)],
+    )
+
+
+def _k8s_parser_with_cluster_roles(list_error, read_errors=None):
+    """
+    Parser with one namespaced group ("team") and three ClusterRole-derived groups.
+
+    ``list_cluster_role`` raises ``list_error``; ``read_cluster_role`` raises
+    ``read_errors[name]`` and otherwise returns a role granting namespace access.
+    """
+    with patch("kubernetes.config.load_incluster_config"):
+        parser = KubernetesTokenParser()
+    rbac = MagicMock()
+    parser.rbac_v1 = rbac
+    rbac.list_namespaced_role_binding.return_value.items = [
+        _k8s_group_binding("local", "team")
+    ]
+    rbac.list_cluster_role_binding.return_value.items = [
+        _k8s_group_binding("reader", "developers"),
+        _k8s_group_binding("viewer", "analysts"),
+        _k8s_group_binding("flaky", "unlucky"),
+    ]
+    rbac.list_cluster_role.side_effect = list_error
+
+    def read_role(name):
+        if name in (read_errors or {}):
+            raise read_errors[name]
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name),
+            rules=[
+                SimpleNamespace(
+                    resources=["namespaces"], verbs=["get"], resource_names=None
+                )
+            ],
+        )
+
+    rbac.read_cluster_role.side_effect = read_role
+    return parser
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProtocolError("Connection aborted."),
+        MaxRetryError(None, _K8S_ROLES_URL),
+        ReadTimeoutError(None, _K8S_ROLES_URL, "Read timed out."),
+        ValueError("Invalid value for `rules`"),
+        ApiException(status=0, reason="SSLError"),
+        ApiException(status=500),
+    ],
+    ids=[
+        "ProtocolError",
+        "MaxRetryError",
+        "ReadTimeoutError",
+        "ValueError",
+        "ApiException-0",
+        "ApiException-500",
+    ],
+)
+def test_k8s_get_only_read_failure_keeps_other_groups(error):
+    parser = _k8s_parser_with_cluster_roles(ApiException(status=403), {"flaky": error})
+
+    assert parser._extract_namespace_access_groups("features") == [
+        "analysts",
+        "developers",
+        "team",
+    ]
+    # Every referenced role is still attempted, whichever one fails.
+    read_names = {
+        call.kwargs["name"] for call in parser.rbac_v1.read_cluster_role.call_args_list
+    }
+    assert read_names == {"reader", "viewer", "flaky"}
+    assert parser.rbac_v1.read_cluster_role.call_count == 3
+
+
+def test_k8s_get_only_all_reads_fail_keeps_role_binding_groups():
+    parser = _k8s_parser_with_cluster_roles(
+        ApiException(status=403),
+        {
+            "reader": ProtocolError("Connection aborted."),
+            "viewer": MaxRetryError(None, _K8S_ROLES_URL),
+            "flaky": ApiException(status=404),
+        },
+    )
+
+    assert parser._extract_namespace_access_groups("features") == ["team"]
+    assert parser.rbac_v1.read_cluster_role.call_count == 3
+
+
+def test_k8s_get_only_read_failure_log_levels(caplog):
+    parser = _k8s_parser_with_cluster_roles(
+        ApiException(status=403),
+        {
+            "flaky": ProtocolError("Connection aborted."),
+            "viewer": ApiException(status=404),
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG, logger=_K8S_PARSER_LOGGER):
+        assert parser._extract_namespace_access_groups("features") == [
+            "developers",
+            "team",
+        ]
+
+    records = [r for r in caplog.records if r.name == _K8S_PARSER_LOGGER]
+    by_level = {
+        level: [r.getMessage() for r in records if r.levelno == level]
+        for level in (logging.DEBUG, logging.WARNING, logging.ERROR)
+    }
+    # A transport failure is visible; a missing role stays quiet.
+    assert len(by_level[logging.WARNING]) == 1
+    assert "flaky" in by_level[logging.WARNING][0]
+    assert "Connection aborted" in by_level[logging.WARNING][0]
+    assert any("viewer" in message for message in by_level[logging.DEBUG])
+    # The per-role failure is handled where it happens, not by the outer handler.
+    assert by_level[logging.ERROR] == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ApiException(status=500), ProtocolError("Connection aborted.")],
+    ids=["ApiException-500", "ProtocolError"],
+)
+def test_k8s_cluster_role_list_failure_does_not_fall_back(error):
+    parser = _k8s_parser_with_cluster_roles(error)
+
+    with pytest.raises(type(error)) as raised:
+        parser._get_cluster_roles({"reader", "viewer", "flaky"})
+    assert raised.value is error
+
+    # Only a forbidden list falls back to per-role reads.
+    assert parser._extract_namespace_access_groups("features") == ["team"]
+    parser.rbac_v1.read_cluster_role.assert_not_called()
 
 
 @pytest.mark.parametrize("source", ["default", "yaml", "env"])
