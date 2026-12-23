@@ -645,12 +645,12 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.FLOAT_LIST: (
         FloatList,
         "float_list_val",
-        [np.float32, np.float64, float],
+        [np.float32, np.float64, float, int, np.int32, np.int64],
     ),
     ValueType.DOUBLE_LIST: (
         DoubleList,
         "double_list_val",
-        [np.float64, np.float32, float],
+        [np.float64, np.float32, float, int, np.int32, np.int64],
     ),
     ValueType.INT32_LIST: (Int32List, "int32_list_val", [np.int64, np.int32, int]),
     ValueType.INT64_LIST: (Int64List, "int64_list_val", [np.int64, np.int32, int]),
@@ -695,12 +695,12 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.FLOAT_SET: (
         FloatSet,
         "float_set_val",
-        [np.float32, np.float64, float],
+        [np.float32, np.float64, float, int, np.int32, np.int64],
     ),
     ValueType.DOUBLE_SET: (
         DoubleSet,
         "double_set_val",
-        [np.float64, np.float32, float],
+        [np.float64, np.float32, float, int, np.int32, np.int64],
     ),
     ValueType.INT32_SET: (Int32Set, "int32_set_val", [np.int64, np.int32, int]),
     ValueType.INT64_SET: (Int64Set, "int64_set_val", [np.int64, np.int32, int]),
