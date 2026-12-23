@@ -122,7 +122,9 @@ def test_source_validation_and_absolute_cache_dir(monkeypatch):
 
     calls = {}
     fake_datasets = ModuleType("datasets")
-    fake_datasets.load_dataset = lambda path, **kwargs: calls.update(path=path, **kwargs)
+    fake_datasets.load_dataset = lambda path, **kwargs: calls.update(
+        path=path, **kwargs
+    )
     monkeypatch.setitem(sys.modules, "datasets", fake_datasets)
     config = SimpleNamespace(
         offline_store=SimpleNamespace(dataset_cache_dir="/tmp/hf-cache"),

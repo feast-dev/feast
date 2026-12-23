@@ -11,9 +11,7 @@ from feast.value_type import ValueType
 
 dataset_repo = os.environ.get("HF_DATASET_REPO", "organization/dataset-name")
 
-driver = Entity(
-    name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
-)
+driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
 
 driver_source = HuggingFaceSource(
     path=dataset_repo,
