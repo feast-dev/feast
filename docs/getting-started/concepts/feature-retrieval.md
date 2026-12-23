@@ -434,3 +434,20 @@ print(json.dumps(r.json(), indent=4, sort_keys=True))
 ```
 
 </details>
+
+### Including event timestamps in Python
+
+`get_online_features()` returns an `OnlineResponse`. Its `to_dict()`, `to_df()`, and `to_arrow()` methods omit event timestamps by default. Set `include_event_timestamps=True` to add a timestamp column for each returned column, including join keys. The SDK appends `__ts` to each name.
+
+```python
+response = store.get_online_features(
+    features=["driver_hourly_stats:conv_rate"],
+    entity_rows=[{"driver_id": 1001}],
+)
+values = response.to_dict(include_event_timestamps=True)
+print(values["conv_rate__ts"])  # Event times in Unix seconds
+```
+
+If the response contains both `conv_rate` and a feature named `conv_rate__ts`, the timestamp and the feature would share a column name. A feature named `driver_id__ts` can also collide with the timestamp for the `driver_id` join key. In either case, requesting timestamps raises a `ValueError` that names the conflicting column. To keep the original values without timestamps, call `response.to_dict()` or set `include_event_timestamps=False`.
+
+Feast 0.69.0 can silently overwrite a feature value or a timestamp. If you use a [remote online store](../../reference/online-stores/remote.md), upgrade the client application's `feast` package to a version that includes the collision check. Upgrading the feature server alone leaves the client's behavior unchanged.
