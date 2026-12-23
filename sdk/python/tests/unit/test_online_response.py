@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import math
-from typing import Any
 
 import pyarrow as pa
 import pytest
@@ -44,7 +43,7 @@ def _response(feature_name, values, feature_types=None):
 
 def _export_columns(
     response: OnlineResponse, method: str, **kwargs: bool
-) -> dict[str, Any]:
+) -> dict[str, list[object]]:
     if method == "to_df":
         return response.to_df(**kwargs).to_dict(orient="list")
     if method == "to_arrow":
