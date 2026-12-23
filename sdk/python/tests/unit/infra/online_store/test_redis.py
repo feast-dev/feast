@@ -1,16 +1,19 @@
 import asyncio
+import struct
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import List, Tuple, Union
 from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import call as mock_call
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from feast import Entity, FeatureView, Field, FileSource, RepoConfig
+from feast import Entity, FeatureView, Field, FileSource, OnlineConfig, RepoConfig
 from feast.errors import FeastExtrasDependencyImportError
-from feast.infra.online_stores.helpers import _mmh3
+from feast.infra.key_encoding_utils import serialize_entity_key
+from feast.infra.online_stores.helpers import _mmh3, _redis_key
 from feast.infra.online_stores.redis import (
     GlideReadFrom,
     RedisClient,
@@ -22,6 +25,7 @@ from feast.infra.online_stores.redis import (
     _load_glide_sync,
 )
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
+from feast.protos.feast.types.Value_pb2 import Map as MapProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.types import Int32
 
@@ -281,15 +285,32 @@ def _make_pipe_mock(hkeys_results):
     return pipe
 
 
+@pytest.fixture
+def entity_hash_keys(repo_config: RepoConfig, feature_view: FeatureView) -> List[bytes]:
+    return [
+        _redis_key(
+            repo_config.project,
+            EntityKeyProto(
+                join_keys=feature_view.join_keys,
+                entity_values=[ValueProto(int32_val=value)],
+            ),
+        )
+        for value in (1, 2)
+    ]
+
+
 def test_delete_table_does_not_call_hgetall(
-    redis_online_store: RedisOnlineStore, repo_config, feature_view
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+    entity_hash_keys: List[bytes],
 ):
     """delete_table must not call hgetall directly (old N+1 pattern)."""
     fv_name = feature_view.name
     fv_bytes = fv_name.encode("utf8")
 
     mock_client = MagicMock()
-    mock_client.scan_iter.return_value = iter([b"key1", b"key2"])
+    mock_client.scan_iter.side_effect = [iter(entity_hash_keys), iter(())]
 
     pipe = _make_pipe_mock(
         [
@@ -310,11 +331,14 @@ def test_delete_table_does_not_call_hgetall(
 
 
 def test_delete_table_skips_unrelated_keys(
-    redis_online_store: RedisOnlineStore, repo_config, feature_view
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+    entity_hash_keys: List[bytes],
 ):
     """delete_table must not issue delete/hdel for keys that don't have this FV."""
     mock_client = MagicMock()
-    mock_client.scan_iter.return_value = iter([b"key1"])
+    mock_client.scan_iter.side_effect = [iter(entity_hash_keys[:1]), iter(())]
 
     pipe = _make_pipe_mock(
         [
@@ -326,6 +350,7 @@ def test_delete_table_skips_unrelated_keys(
     with patch.object(redis_online_store, "_get_client", return_value=mock_client):
         redis_online_store.delete_table(repo_config, feature_view)
 
+    pipe.hkeys.assert_called_once_with(entity_hash_keys[0])
     pipe.delete.assert_not_called()
     pipe.hdel.assert_not_called()
 
@@ -341,6 +366,96 @@ def test_delete_table_no_keys_skips_pipelines(
         redis_online_store.delete_table(repo_config, feature_view)
 
     mock_client.pipeline.assert_not_called()
+
+
+@pytest.mark.parametrize("version", [2, 3])
+@pytest.mark.parametrize("cleanup", ["apply", "teardown"])
+def test_cleanup_only_queues_commands_for_the_configured_project(
+    redis_online_store: RedisOnlineStore,
+    feature_view: FeatureView,
+    version: int,
+    cleanup: str,
+) -> None:
+    config = RepoConfig(
+        provider="local",
+        project="prod",
+        registry="dummy_registry.db",
+        online_store={"type": "redis", "connection_string": "localhost:6379"},
+        entity_key_serialization_version=version,
+    )
+    values = [
+        ValueProto(string_val="région"),
+        ValueProto(int64_val=2**40),
+        ValueProto(int32_val=-123),
+        ValueProto(bytes_val=b"\x00\xffprod"),
+        ValueProto(unix_timestamp_val=1758823656),
+        ValueProto(uuid_val="a8098c1a-f86e-41da-bd1a-00112444be1e"),
+        ValueProto(time_uuid_val="cdb68c00-22c9-11ef-9262-0242ac120002"),
+    ]
+    feature_view.entity_columns = [
+        Field(name=f"entity_{i}", dtype=Int32) for i in reversed(range(len(values)))
+    ]
+    entity = EntityKeyProto(join_keys=feature_view.join_keys, entity_values=values)
+    encoded_entity = serialize_entity_key(entity, version)
+    entity.entity_values[-1].time_uuid_val = ""
+    encoded_shared_entity = serialize_entity_key(entity, version)
+
+    owned = encoded_entity + b"prod"
+    owned_shared = encoded_shared_entity + b"prod"
+    other_project = encoded_entity + b"team_a_prod"
+    other_project_shared = encoded_shared_entity + b"team_a_prod"
+    malformed = encoded_entity[:-1] + b"prod"
+    candidates = [owned, owned_shared, other_project, other_project_shared, malformed]
+
+    client = MagicMock()
+    client.scan_iter.side_effect = [iter(candidates), iter(())]
+    timestamp_field = f"_ts:{feature_view.name}".encode()
+    fields = [[timestamp_field], [timestamp_field, b"_ts:other_fv"]]
+    pipe = _make_pipe_mock(fields * 2 + [[timestamp_field]])
+    client.pipeline.return_value = pipe
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        if cleanup == "apply":
+            redis_online_store.update(config, [feature_view], [], [], [], partial=False)
+        else:
+            redis_online_store.teardown(config, [feature_view], [])
+
+    if cleanup == "apply":
+        assert pipe.delete.call_args_list == [mock_call(owned)]
+        feature_fields = [
+            _mmh3(f"{feature_view.name}:{feature.name}")
+            for feature in feature_view.features
+        ]
+        pipe.hdel.assert_called_once_with(
+            owned_shared, *feature_fields, timestamp_field
+        )
+        assert pipe.hkeys.call_args_list == [mock_call(owned), mock_call(owned_shared)]
+    else:
+        assert pipe.delete.call_args_list == [mock_call(owned), mock_call(owned_shared)]
+        pipe.hdel.assert_not_called()
+
+
+def test_cleanup_scan_escapes_literal_glob_characters(
+    redis_online_store: RedisOnlineStore,
+    repo_config: RepoConfig,
+    feature_view: FeatureView,
+) -> None:
+    # model_copy also exercises scan escaping when project validation is bypassed.
+    config = repo_config.model_copy(update={"project": "prod*?[]\\"})
+    feature_view.entity_columns = [Field(name="entity*?[]\\", dtype=Int32)]
+    client = MagicMock()
+    client.scan_iter.side_effect = [iter(()), iter(())]
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        redis_online_store.teardown(config, [feature_view], [])
+
+    assert client.scan_iter.call_args_list == [
+        mock_call(
+            struct.pack("<3I", 1, 2, len("entity*?[]\\"))
+            + b"entity\\*\\?\\[\\]\\\\*prod\\*\\?\\[\\]\\\\"
+        ),
+        mock_call(b"seq:prod\\*\\?\\[\\]\\\\:feature_view_1:*"),
+    ]
 
 
 def test_skip_dedup_default_is_false():
@@ -1090,3 +1205,217 @@ def test_teardown_without_a_glide_client_does_not_raise(
     redis_online_store.teardown(repo_config, [], [])
 
     assert redis_online_store._glide_client is None
+
+
+def _append_client_and_pipe():
+    """Return a mock Redis client and the pipeline it hands out."""
+    pipe = MagicMock()
+    pipe.__enter__ = MagicMock(return_value=pipe)
+    pipe.__exit__ = MagicMock(return_value=False)
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+    return client, pipe
+
+
+def test_online_append_keeps_each_event_for_an_entity(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """Each event is kept, even when its values repeat an earlier event.
+
+    An event with the same time and values as another is stored once.
+    """
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=10, write_mode="append"
+    )
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    data = _single_entity_batch(
+        [
+            (start, 1),
+            (start + timedelta(seconds=1), 2),
+            (start + timedelta(seconds=2), 3),
+            (start + timedelta(seconds=3), 1),
+            (start + timedelta(seconds=3), 1),
+        ]
+    )
+    client, pipe = _append_client_and_pipe()
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        redis_online_store.online_append(_dedup_config(), feature_view, data)
+
+    pipe.hset.assert_not_called()
+    pipe.zadd.assert_called_once()
+    key, events = pipe.zadd.call_args.args
+    assert key.startswith(b"seq:test:feature_view_1:")
+    start_micros = int(start.timestamp()) * 1_000_000
+    values_by_offset = {}
+    for member, score in events.items():
+        (member_micros,) = struct.unpack(">q", member[:8])
+        assert member_micros == score
+        values = MapProto.FromString(member[8:])
+        values_by_offset[score - start_micros] = values.val["feature_10"].int32_val
+    assert values_by_offset == {0: 1, 1_000_000: 2, 2_000_000: 3, 3_000_000: 1}
+    pipe.zremrangebyrank.assert_called_once_with(key, 0, -11)
+    pipe.zremrangebyscore.assert_not_called()
+    pipe.expire.assert_not_called()
+
+
+@pytest.mark.parametrize("key_ttl_seconds", [None, 60])
+def test_online_append_applies_max_length_and_max_age(
+    redis_online_store: RedisOnlineStore, feature_view, key_ttl_seconds
+):
+    """Trims by max_age and max_length. Only key_ttl_seconds sets a key TTL."""
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=2, max_age=timedelta(days=1), write_mode="append"
+    )
+    config = RepoConfig(
+        provider="local",
+        project="test",
+        entity_key_serialization_version=3,
+        registry="dummy_registry.db",
+        online_store=RedisOnlineStoreConfig(key_ttl_seconds=key_ttl_seconds),
+    )
+    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    client, pipe = _append_client_and_pipe()
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        with patch("feast.utils._utc_now", return_value=now):
+            redis_online_store.online_append(
+                config, feature_view, _single_entity_batch([(now, 1)])
+            )
+
+    key = pipe.zadd.call_args.args[0]
+    cutoff_micros = int((now - timedelta(days=1)).timestamp()) * 1_000_000
+    pipe.zremrangebyscore.assert_called_once_with(key, "-inf", f"({cutoff_micros}")
+    pipe.zremrangebyrank.assert_called_once_with(key, 0, -3)
+    if key_ttl_seconds:
+        pipe.expire.assert_called_once_with(name=key, time=key_ttl_seconds)
+    else:
+        pipe.expire.assert_not_called()
+
+
+def test_online_append_keeps_a_newer_event_when_a_late_event_repeats_its_values(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """A late, older event with the same values doesn't move the newer event's
+    time, so the max_age trim can't drop it. Same batch or a later write."""
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_age=timedelta(hours=1), write_mode="append"
+    )
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    newer = now - timedelta(minutes=5)
+    older = now - timedelta(hours=2)
+    cutoff_micros = int((now - timedelta(hours=1)).timestamp()) * 1_000_000
+
+    def scores_left_after(writes):
+        """Replay the ZADDs and the max_age trim the way Redis applies them."""
+        client, pipe = _append_client_and_pipe()
+        with patch.object(redis_online_store, "_get_client", return_value=client):
+            with patch("feast.utils._utc_now", return_value=now):
+                for batch in writes:
+                    redis_online_store.online_append(
+                        _dedup_config(), feature_view, _single_entity_batch(batch)
+                    )
+        members: dict = {}
+        for call in pipe.zadd.call_args_list:
+            members.update(call.args[1])
+        return sorted(s for s in members.values() if s >= cutoff_micros)
+
+    newer_micros = int(newer.timestamp()) * 1_000_000
+    assert scores_left_after([[(newer, 7), (older, 7)]]) == [newer_micros]
+    assert scores_left_after([[(newer, 7)], [(older, 7)]]) == [newer_micros]
+
+
+def test_online_append_async_uses_async_client(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """Queues the same commands on the async client's pipeline."""
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=10, write_mode="append"
+    )
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    data = _single_entity_batch([(start, 1), (start + timedelta(seconds=1), 2)])
+
+    async_pipe = AsyncMock()
+    async_pipe.__aenter__ = AsyncMock(return_value=async_pipe)
+    async_pipe.__aexit__ = AsyncMock(return_value=False)
+    async_pipe.zadd = MagicMock()
+    async_pipe.zremrangebyrank = MagicMock()
+    mock_async_client = AsyncMock()
+    mock_async_client.pipeline = MagicMock(return_value=async_pipe)
+
+    with patch.object(
+        redis_online_store,
+        "_get_client_async",
+        AsyncMock(return_value=mock_async_client),
+    ):
+        asyncio.run(
+            redis_online_store.online_append_async(_dedup_config(), feature_view, data)
+        )
+
+    key, events = async_pipe.zadd.call_args.args
+    assert key.startswith(b"seq:test:feature_view_1:")
+    assert len(events) == 2
+    async_pipe.zremrangebyrank.assert_called_once_with(key, 0, -11)
+    async_pipe.execute.assert_awaited_once()
+
+
+def test_online_read_sequence_reads_what_online_append_wrote(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """Reads the key online_append wrote to and decodes its members, newest first."""
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=10, write_mode="append"
+    )
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    data = _single_entity_batch([(start, 1), (start + timedelta(seconds=1), 2)])
+    client, pipe = _append_client_and_pipe()
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        redis_online_store.online_append(_dedup_config(), feature_view, data)
+        key, events = pipe.zadd.call_args.args
+        newest_first = sorted(events, key=events.get, reverse=True)
+        pipe.execute.return_value = [newest_first]
+        result = redis_online_store.online_read_sequence(
+            _dedup_config(), feature_view, [data[0][0]], ["feature_10", "feature_11"]
+        )
+
+    pipe.zrevrangebyscore.assert_called_once_with(key, "+inf", "-inf", 0, 10)
+    assert [(ts, values["feature_10"].int32_val) for ts, values in result[0]] == [
+        (start + timedelta(seconds=1), 2),
+        (start, 1),
+    ]
+    assert result[0][0][1]["feature_11"] == ValueProto()
+
+
+def test_online_read_sequence_asc_caps_at_max_length_and_skips_old_events(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """asc reads from the max_age cutoff up, and never past max_length."""
+    feature_view.online_config = OnlineConfig(
+        mode="sequence", max_length=10, max_age=timedelta(days=1), write_mode="append"
+    )
+    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    entity_key = _single_entity_batch([(now, 1)])[0][0]
+    client, pipe = _append_client_and_pipe()
+    pipe.execute.return_value = [[]]
+
+    with patch.object(redis_online_store, "_get_client", return_value=client):
+        with patch("feast.utils._utc_now", return_value=now):
+            result = redis_online_store.online_read_sequence(
+                _dedup_config(),
+                feature_view,
+                [entity_key],
+                limit=5,
+                offset=8,
+                order="asc",
+            )
+            past_max_length = redis_online_store.online_read_sequence(
+                _dedup_config(), feature_view, [entity_key], offset=10
+            )
+
+    cutoff_micros = int((now - timedelta(days=1)).timestamp()) * 1_000_000
+    key = redis_online_store._sequence_key(_dedup_config(), feature_view, entity_key)
+    pipe.zrangebyscore.assert_called_once_with(key, cutoff_micros, "+inf", 8, 2)
+    assert result == [[]]
+    assert past_max_length == [[]]
+    pipe.zrevrangebyscore.assert_not_called()

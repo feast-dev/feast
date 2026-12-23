@@ -26,6 +26,7 @@ Feature views consist of:
 * (optional) `owner`: the email of the primary maintainer
 * (optional) `org`: the organizational unit that owns the feature view (e.g. `"ads"`, `"search"`); useful for grouping feature views by team or product area
 * (optional) a TTL, which limits how far back Feast will look when generating historical datasets. During online retrieval, values older than the TTL are still returned, but their field status is `OUTSIDE_MAX_AGE` instead of `PRESENT`
+* (optional) `online_config`, which declares online retention and write semantics
 * (optional) `enable_validation=True`, which enables schema validation during materialization (see [Schema Validation](#schema-validation) below)
 
 Feature views allow Feast to model your existing feature data in a consistent way in both an offline (training) and online (serving) environment. Feature views generally contain features that are properties of a specific object, in which case that object is defined as an entity and included in the feature view.
@@ -58,6 +59,50 @@ Feature views are used during
 * The generation of training datasets by querying the data source of feature views in order to find historical feature values. A single training dataset may consist of features from multiple feature views.
 * Loading of feature values into an online store. Feature views determine the storage schema in the online store. Feature values can be loaded from batch sources or from [stream sources](../../reference/data-sources/push.md).
 * Retrieval of features from the online store. Feature views provide the schema definition to Feast in order to look up features from the online store.
+
+## Online retention configuration
+
+`OnlineConfig` declares whether a feature view uses the current latest-value model or a sequence of historical values per entity. Sequence mode requires append writes. A maximum length and a maximum age are optional retention limits; leave both unset to keep an unlimited sequence.
+
+```python
+from datetime import timedelta
+
+from feast import FeatureView, OnlineConfig
+
+user_interactions = FeatureView(
+    name="user_interactions",
+    entities=[user],
+    schema=[...],
+    source=interactions_source,
+    online_config=OnlineConfig(
+        mode="sequence",
+        max_length=50,
+        max_age=timedelta(days=90),
+        write_mode="append",
+    ),
+)
+```
+
+When you run `feast materialize` or `feast materialize-incremental`, a sequence-mode feature view keeps every event in the time range, not only the latest one per entity. Feast keeps the newest `max_length` events per entity and appends them to the online store. The online store then drops events older than `max_age` and keeps the newest `max_length` for each entity it writes to. Running the same time range again adds no duplicates.
+
+Materializing sequence-mode feature views works with the local, Ray, Spark and Flink compute engines, and needs an online store that supports append writes (currently Redis). Other combinations fail before any data is read.
+
+To read the last N events per entity, pass `sequence_length` to `get_online_features`. Each feature value is then a list, and a `<feature>__timestamps` list holds the event time of each value. Every feature of a feature view gets the same timestamps list. `sequence_offset` skips events for paging, and `sequence_order` is `"desc"` (newest first, the default) or `"asc"`. Without `sequence_length`, a sequence-mode feature view returns its newest event. Feature views without sequence mode in the same request return their latest value; only a request where no feature view uses sequence mode raises an error when `sequence_length` is above 1. The feature view's `ttl` sets one status for the whole list, from the first event in it (the newest with `"desc"`), and doesn't remove older events from the list. `max_age` is what drops old events. The [Python feature server](../../reference/feature-servers/python-feature-server.md) accepts the same fields.
+
+```python
+response = store.get_online_features(
+    features=["user_interactions:item_id"],
+    entity_rows=[{"user_id": "u123"}],
+    sequence_length=20,
+).to_dict()
+# {"user_id": ["u123"],
+#  "item_id": [["i9", "i4", ...]],
+#  "item_id__timestamps": [[datetime(...), datetime(...), ...]]}
+```
+
+{% hint style="warning" %}
+Sequence configuration is currently an experimental registry contract. Online stores continue to use their existing latest-value behavior until they explicitly implement sequence append, retrieval, and eviction support.
+{% endhint %}
 
 ## Feature views without entities
 
@@ -235,18 +280,22 @@ This enables data scientists to easily impact the online feature retrieval path.
 5. Verify with `get_online_features` on dev branch that the transformation correctly outputs online features
 6. Submit a pull request to the staging / prod branches which impact production traffic
 
+In this example, `driver_hourly_stats_view` is an existing `FeatureView` with a `conv_rate` field.
+
 ```python
+import pandas as pd
+
 from feast import Field, RequestSource
 from feast.on_demand_feature_view import on_demand_feature_view
-from feast.types import Float64
+from feast.types import Float64, Int64
 
 # Define a request data source which encodes features / information only
 # available at request time (e.g. part of the user initiated HTTP request)
 input_request = RequestSource(
     name="vals_to_add",
     schema=[
-        Field(name="val_to_add", dtype=PrimitiveFeastType.INT64),
-        Field(name="val_to_add_2": dtype=PrimitiveFeastType.INT64),
+        Field(name="val_to_add", dtype=Int64),
+        Field(name="val_to_add_2", dtype=Int64),
     ]
 )
 

@@ -18,9 +18,11 @@ def bootstrap():
     driver_stats_df = create_driver_hourly_stats_df(
         driver_entities, start_date, end_date
     )
+    # Spark 4.x rejects Parquet TIMESTAMP_NANOS; write microsecond timestamps.
     driver_stats_df.to_parquet(
         path=str(data_path / "driver_hourly_stats.parquet"),
         allow_truncated_timestamps=True,
+        coerce_timestamps="us",
     )
 
     customer_entities = [201, 202, 203]
@@ -30,6 +32,7 @@ def bootstrap():
     customer_profile_df.to_parquet(
         path=str(data_path / "customer_daily_profile.parquet"),
         allow_truncated_timestamps=True,
+        coerce_timestamps="us",
     )
 
 

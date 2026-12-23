@@ -50,3 +50,33 @@ def test_int64_column_without_nulls_is_unchanged():
     protos = _columns_to_proto_values(data, [("value", ValueType.INT64)])["value"]
 
     assert [p.int64_val for p in protos] == [LARGE, 7]
+
+
+@pytest.mark.parametrize("batch_type", [pa.RecordBatch, pa.Table])
+@pytest.mark.parametrize(
+    ("arrow_type", "value_type", "field"),
+    [
+        (pa.list_(pa.int64()), ValueType.INT64_LIST, "int64_list_val"),
+        (pa.large_list(pa.int64()), ValueType.INT64_LIST, "int64_list_val"),
+        (pa.list_(pa.int32()), ValueType.INT32_LIST, "int32_list_val"),
+    ],
+)
+def test_integer_list_column_with_a_null_element(
+    batch_type, arrow_type, value_type, field
+):
+    data = batch_type.from_pydict({"value": pa.array([[1, None, 2], [3]], arrow_type)})
+
+    protos = _columns_to_proto_values(data, [("value", value_type)])["value"]
+
+    # A null element becomes 0, as when the same list is written from Python
+    assert [list(getattr(p, field).val) for p in protos] == [[1, 0, 2], [3]]
+
+
+def test_int64_list_column_with_a_null_element_keeps_values_above_2_53_exact():
+    data = pa.RecordBatch.from_pydict(
+        {"value": pa.array([[LARGE, None]], pa.list_(pa.int64()))}
+    )
+
+    protos = _columns_to_proto_values(data, [("value", ValueType.INT64_LIST)])["value"]
+
+    assert list(protos[0].int64_list_val.val) == [LARGE, 0]

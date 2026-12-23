@@ -1842,32 +1842,37 @@ class TestTrinoNodesEdgeCases:
 
 class TestTrinoUtilsStreamingAndOnlineWrite:
     def test_stream_trino_arrow_batches_no_columns(self):
-        from feast.infra.compute_engines.trino.utils import stream_trino_arrow_batches
+        from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+            stream_trino_arrow_batches,
+        )
 
         mock_client = MagicMock()
         mock_cursor = MagicMock()
         mock_cursor.description = None
         mock_cursor._query = None
-        mock_client.get_cursor.return_value = mock_cursor
+        mock_cursor.fetchmany.return_value = []
+        mock_client.new_cursor.return_value = mock_cursor
 
         batches = list(stream_trino_arrow_batches(mock_client, "SELECT 1"))
         assert len(batches) == 0
 
     def test_stream_trino_arrow_batches_fetch(self):
-        from feast.infra.compute_engines.trino.utils import stream_trino_arrow_batches
+        from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+            stream_trino_arrow_batches,
+        )
 
         mock_client = MagicMock()
         mock_cursor = MagicMock()
         mock_cursor.description = [("id", "bigint", None, None, None, None, None)]
         mock_cursor.fetchmany.side_effect = [[(1,), (2,)], []]
-        mock_client.get_cursor.return_value = mock_cursor
+        mock_client.new_cursor.return_value = mock_cursor
 
         batches = list(
             stream_trino_arrow_batches(mock_client, "SELECT id FROM tbl", batch_size=2)
         )
         assert len(batches) == 1
         assert batches[0].num_rows == 2
-        mock_client.get_cursor.assert_called_once()
+        mock_client.new_cursor.assert_called_once()
 
     def test_write_arrow_batches_to_online_store(self):
         from feast.infra.compute_engines.trino.utils import (

@@ -361,6 +361,8 @@ class CachingRegistry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         pass
 
@@ -371,6 +373,8 @@ class CachingRegistry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         if self._use_cache(allow_cache):
             self._refresh_cached_registry_if_necessary()
@@ -380,9 +384,16 @@ class CachingRegistry(BaseRegistry):
                 tags,
                 namespace=namespace,
                 collection=collection,
+                asset_type=asset_type,
+                format=format,
             )
         return self._list_saved_datasets(
-            project, tags, namespace=namespace, collection=collection
+            project,
+            tags,
+            namespace=namespace,
+            collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     @abstractmethod

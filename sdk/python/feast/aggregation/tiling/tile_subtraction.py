@@ -66,16 +66,14 @@ def convert_cumulative_to_windowed(
             tile_end = int(row["_tile_end"])
             window_start = tile_end - window_size_ms
 
-            exact_match = group_df[group_df["_tile_end"] == window_start]
-            if len(exact_match) > 0:
-                prev_tile = exact_match.iloc[0]
-                has_prev_tile = True
-            else:
-                # Only use exact matches to ensure correct window boundaries
-                # If no exact match exists, any previous tile would end before
-                # window_start, which would compute an incorrect window that's
-                # larger than requested
-                has_prev_tile = False
+            # Subtract the latest tile ending at or before window_start, so the
+            # window holds the hops whose end is in (window_start, tile_end], the
+            # same hops max/min use below. When the window is not a multiple of
+            # the hop size, no tile ends exactly at window_start.
+            prev_tiles = group_df[group_df["_tile_end"] <= window_start]
+            has_prev_tile = len(prev_tiles) > 0
+            if has_prev_tile:
+                prev_tile = prev_tiles.iloc[-1]
 
             # Create windowed row (will contain windowed aggregations)
             windowed_row = row.to_dict()
@@ -188,8 +186,11 @@ def deduplicate_keep_latest(
     if df.empty or timestamp_col not in df.columns:
         return df
 
+    # Keep whole rows: groupby().first() would fill a null in the latest row with
+    # the value of an older one.
     return (
         df.sort_values(by=timestamp_col, ascending=False)
-        .groupby(entity_keys, as_index=False)
-        .first()
+        .drop_duplicates(subset=entity_keys, keep="first")
+        .sort_values(by=entity_keys)
+        .reset_index(drop=True)
     )

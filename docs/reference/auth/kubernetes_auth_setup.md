@@ -18,7 +18,7 @@ When deploying Feast using the Feast operator, **Kubernetes authentication is en
 
 - All HTTP/gRPC requests to Feast services must include a valid Kubernetes bearer token in the `Authorization` header.
 - The server validates the token via the Kubernetes Token Access Review API and extracts user identity (username, groups, namespaces, roles).
-- If no `Permission` objects are defined, authenticated users get full access (with a warning logged).
+- If no `Permission` objects are defined **anywhere in the registry**, authenticated users get full access (with a warning logged). Once any project defines permissions, a project with none of its own falls back to the server project's permissions and is otherwise denied — see [Shared and multi-project registries](../../getting-started/architecture/rbac.md#shared-and-multi-project-registries).
 - Unauthenticated requests receive a `401 Unauthorized` response.
 
 ### Disabling Authentication
@@ -202,7 +202,7 @@ Run `feast apply` from CLI/API/SDK on server or from client(if permitted) to app
 
 5. **"No permissions defined" Warning in Logs**
    - This is expected when Kubernetes auth is enabled but no `Permission` objects have been applied.
-   - Authenticated users get full access by default. Define permissions via `permissions.py` + `feast apply` to enforce fine-grained authorization.
+   - When the registry has no permissions at all, authenticated users get full access by default. Define permissions via `permissions.py` + `feast apply` to enforce fine-grained authorization. Once any project defines permissions, projects without their own permissions are no longer open — they fall back to the server project and are otherwise denied.
 
 ## Migration Guide
 
@@ -214,6 +214,16 @@ Run `feast apply` from CLI/API/SDK on server or from client(if permitted) to app
 4. **Test Gradually**: Start with read-only permissions and gradually expand
 5. **Monitor**: Watch logs to ensure proper authentication and authorization
 
+### Upgrading to enforced multi-project permissions
+
+Earlier releases treated a project with no `Permission` objects as open to all authenticated users, even when other projects were protected. Feast now treats the registry as enforcing as soon as **any** project defines permissions: a project without its own permissions falls back to the server project's permissions and is otherwise denied. See [Shared and multi-project registries](../../getting-started/architecture/rbac.md#shared-and-multi-project-registries).
+
+After upgrading:
+
+1. **Ensure the server project has permissions.** Requests not tied to a specific project (for example `ListProjects`) are authorized against the server project. If it defines none while other projects do, callers may be denied — define at least the permissions your readers and admins need there.
+2. **Declare intentionally open projects explicitly.** If you relied on a project being open because it had no permissions, apply a `Permission` with the default `AllowAll` policy to it.
+3. **Review projects created by unprivileged users.** Before this change, any authenticated user could create and write to a permission-less project; audit and remove any that should not exist.
+
 
 ## Best Practices
 
@@ -224,7 +234,7 @@ Run `feast apply` from CLI/API/SDK on server or from client(if permitted) to app
 
 ## Related Documentation
 
-- [Authorization Manager](./authz_manager.md)
-- [Permission Model](../concepts/permission.md)
-- [RBAC Architecture](../architecture/rbac.md)
-- [Kubernetes RBAC Authorization](./authz_manager.md#kubernetes-rbac-authorization)
+- [Authorization Manager](../../getting-started/components/authz_manager.md)
+- [Permission Model](../../getting-started/concepts/permission.md)
+- [RBAC Architecture](../../getting-started/architecture/rbac.md)
+- [Kubernetes RBAC Authorization](../../getting-started/components/authz_manager.md#kubernetes-rbac-authorization)

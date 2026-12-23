@@ -74,9 +74,9 @@ var _ = Describe("FeatureStore Controller - Feast service LogLevel", func() {
 								},
 							},
 							OfflineStore: &feastdevv1.OfflineStore{
-								Server: &feastdevv1.ServerConfigs{
+								Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 									LogLevel: strPtr("info"),
-								},
+								}},
 							},
 							UI: &feastdevv1.ServerConfigs{
 								LogLevel: strPtr("info"),

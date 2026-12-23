@@ -3,7 +3,7 @@ import os
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple, Union
 
 import dill
 import fsspec
@@ -14,6 +14,7 @@ import ray
 from ray.data import Dataset
 from ray.data.context import DatasetContext, ShuffleStrategy
 
+from feast.data_format import DeltaFormat
 from feast.data_source import DataSource
 from feast.dataframe import DataFrameEngine, FeastDataFrame
 from feast.errors import (
@@ -23,6 +24,10 @@ from feast.errors import (
 from feast.feature_logging import LoggingConfig, LoggingSource
 from feast.feature_view import DUMMY_ENTITY_ID, DUMMY_ENTITY_VAL, FeatureView
 from feast.feature_view_utils import resolve_feature_view_source_with_fallback
+from feast.infra.offline_stores.delta_utils import (
+    get_delta_storage_options,
+    is_delta_file_source,
+)
 from feast.infra.offline_stores.file_source import (
     FileLoggingDestination,
     FileSource,
@@ -39,10 +44,13 @@ from feast.infra.offline_stores.offline_utils import (
     infer_event_timestamp_from_entity_df,
 )
 from feast.infra.ray_initializer import (
+    CodeFlareRayWrapper,
+    _require_delta_reader,
     ensure_ray_initialized,
     get_ray_wrapper,
 )
 from feast.infra.ray_shared_utils import (
+    RemoteDatasetProxy,
     _build_required_columns,
     apply_field_mapping,
     ensure_timestamp_compatibility,
@@ -775,16 +783,10 @@ class RayDataProcessor:
                             ).reset_index(drop=True)
 
                 try:
+                    # Only the feature rows are deduplicated. Every entity row is
+                    # a separate request, so rows that share an entity key and a
+                    # timestamp are all kept (merge_asof matches each of them).
                     if feature_join_keys:
-                        batch_dedup_cols = [
-                            k for k in entity_join_keys if k in batch_sorted.columns
-                        ]
-                        if timestamp_field in batch_sorted.columns:
-                            batch_dedup_cols.append(timestamp_field)
-                        if batch_dedup_cols:
-                            batch_sorted = batch_sorted.drop_duplicates(
-                                subset=batch_dedup_cols, keep="last"
-                            )
                         feature_dedup_cols = [
                             k for k in feature_join_keys if k in features_sorted.columns
                         ]
@@ -1206,6 +1208,19 @@ class RayRetrievalJob(RetrievalJob):
             raise ValueError(
                 f"Ray offline store only supports SavedDatasetFileStorage, got {type(storage)}"
             )
+        if isinstance(storage.file_options.file_format, DeltaFormat):
+            raise NotImplementedError(
+                f"The Ray offline store cannot persist a saved dataset to "
+                f"'{storage.file_options.uri}' with file format DeltaFormat; "
+                "only Parquet saved datasets are supported. Writing Parquet "
+                "files under a DeltaFormat declaration would create a "
+                "directory without a Delta transaction log, which cannot be "
+                "read back as a Delta table. Persist with ParquetFormat "
+                "storage instead. To serve a saved dataset from a Delta "
+                "table, write the retrieval result with a Delta writer and "
+                "register a FileSource with file_format=DeltaFormat pointing "
+                "at it."
+            )
         destination_path = storage.file_options.uri
         if not destination_path.startswith(REMOTE_STORAGE_SCHEMES):
             if not allow_overwrite and os.path.exists(destination_path):
@@ -1242,6 +1257,14 @@ class RayRetrievalJob(RetrievalJob):
         except Exception:
             df = self.to_df()
             return pa.Table.from_pandas(df).schema
+
+
+def _unused_column_name(column: str, existing_columns: Set[str]) -> str:
+    """Return a temporary name for a source column that collides with request data."""
+    name = f"__{column}"
+    while name in existing_columns:
+        name = f"_{name}"
+    return name
 
 
 def _make_filter_range(timestamp_field: str, start_date: datetime, end_date: datetime):
@@ -1465,8 +1488,8 @@ class RayOfflineStore(OfflineStore):
             source: A FileSource or RaySource descriptor.
             config: The Feast repo configuration.
             columns: Optional list of columns to project.  For FileSource the
-                list is pushed down to ``read_parquet`` as a read-time
-                optimisation.  For RaySource the full dataset is loaded first
+                list is pushed down to the Parquet or Delta reader. For
+                RaySource the full dataset is loaded first
                 and then ``select_columns`` is applied, because most Ray Data
                 readers do not support column pushdown.
 
@@ -1495,16 +1518,41 @@ class RayOfflineStore(OfflineStore):
             return ds
 
         if isinstance(source, FileSource):
-            # Legacy path: Parquet via ray_wrapper — push columns down at read
-            # time so that only the required columns are deserialised.
-            ray_wrapper = get_ray_wrapper()
             source_path = self._get_source_path(source, config)
-            return ray_wrapper.read_parquet(source_path, columns=columns)
+            return RayOfflineStore._read_file_source(
+                source, source_path, columns=columns
+            )
 
         raise ValueError(
             f"Unsupported source type '{type(source).__name__}'. "
-            f"Use FileSource (Parquet) or RaySource "
+            f"Use FileSource (Parquet or Delta) or RaySource "
             f"(images, HuggingFace, CSV, JSON, binary files, MongoDB, and more)."
+        )
+
+    @staticmethod
+    def _read_file_source(
+        source: FileSource,
+        source_path: str,
+        columns: Optional[List[str]] = None,
+    ) -> Dataset:
+        """Read a FileSource into a ray.data.Dataset.
+
+        Parquet sources keep the directory read with column pushdown. Delta
+        sources are read through the table's current snapshot instead: the
+        transaction log decides which data files and partition values are
+        live, so files that an overwrite or compaction removed are not
+        returned even before they are vacuumed from disk.
+        """
+        if not is_delta_file_source(source, "Ray offline store"):
+            # Parquet via ray_wrapper — push columns down at read time so that
+            # only the required columns are deserialised.
+            return get_ray_wrapper().read_parquet(source_path, columns=columns)
+
+        _require_delta_reader()
+        return get_ray_wrapper().read_delta(
+            source_path,
+            storage_options=get_delta_storage_options(source) or None,
+            columns=columns,
         )
 
     def _optimize_dataset_for_operation(self, ds: Dataset, operation: str) -> Dataset:
@@ -1543,6 +1591,16 @@ class RayOfflineStore(OfflineStore):
         import time
 
         start_time = time.time()
+
+        if isinstance(feature_view.batch_source, FileSource) and isinstance(
+            feature_view.batch_source.file_format, DeltaFormat
+        ):
+            raise NotImplementedError(
+                f"The Ray offline store cannot write to file source "
+                f"'{feature_view.batch_source.name}' with file format "
+                "DeltaFormat; only Parquet writes are supported. The Parquet "
+                "writer does not commit to the Delta transaction log."
+            )
 
         RayOfflineStore._ensure_ray_initialized(config)
 
@@ -1711,6 +1769,9 @@ class RayOfflineStore(OfflineStore):
                 start_date,
                 end_date,
                 columns=columns_to_read,
+                file_source=(
+                    data_source if isinstance(data_source, FileSource) else None
+                ),
             )
             df = ds.to_pandas()
             if field_mapping:
@@ -1744,7 +1805,11 @@ class RayOfflineStore(OfflineStore):
             df = df.reset_index(drop=True)
             return df
         except Exception as e:
-            raise RuntimeError(f"Failed to load data from {source_path}: {e}")
+            if isinstance(data_source, FileSource) and is_delta_file_source(
+                data_source, "Ray offline store"
+            ):
+                raise
+            raise RuntimeError(f"Failed to load data from {source_path}: {e}") from e
 
     @staticmethod
     def _load_and_filter_dataset_ray(
@@ -1838,6 +1903,9 @@ class RayOfflineStore(OfflineStore):
                     start_date,
                     end_date,
                     columns=columns_to_read,
+                    file_source=(
+                        data_source if isinstance(data_source, FileSource) else None
+                    ),
                 )
 
             if field_mapping:
@@ -1872,15 +1940,23 @@ class RayOfflineStore(OfflineStore):
                 ),
                 batch_format="pandas",
             )
+            schema = ds.schema()
+            if schema is None:
+                # Ray can have no schema when the scan or filter produces no blocks.
+                return ds
             timestamp_columns_existing = [
-                col for col in timestamp_columns if col in ds.schema().names
+                col for col in timestamp_columns if col in schema.names
             ]
             if timestamp_columns_existing:
                 ds = ds.sort(timestamp_columns_existing, descending=True)
 
             return ds
         except Exception as e:
-            raise RuntimeError(f"Failed to load/filter dataset: {e}")
+            if isinstance(data_source, FileSource) and is_delta_file_source(
+                data_source, "Ray offline store"
+            ):
+                raise
+            raise RuntimeError(f"Failed to load/filter dataset: {e}") from e
 
     @staticmethod
     def _pull_latest_processing_ray(
@@ -1889,6 +1965,8 @@ class RayOfflineStore(OfflineStore):
         timestamp_field: str,
         created_timestamp_column: Optional[str],
         field_mapping: Optional[Dict[str, str]] = None,
+        *,
+        delta_source: bool = False,
     ) -> Dataset:
         """
         Ray-native processing for pull_latest operations with deduplication.
@@ -1919,7 +1997,10 @@ class RayOfflineStore(OfflineStore):
         if created_timestamp_column_mapped:
             timestamp_columns.append(created_timestamp_column_mapped)
 
-        available_join_keys = [k for k in join_key_columns if k in ds.schema().names]
+        schema = ds.schema()
+        if schema is None:
+            return ds
+        available_join_keys = [k for k in join_key_columns if k in schema.names]
         if not available_join_keys:
             return ds
 
@@ -1939,6 +2020,10 @@ class RayOfflineStore(OfflineStore):
                 )
             return group.drop_duplicates(subset=available_join_keys, keep="first")
 
+        if delta_source and isinstance(ds, RemoteDatasetProxy):
+            return CodeFlareRayWrapper._map_groups(
+                ds, available_join_keys, _keep_latest_in_group
+            )
         return ds.groupby(available_join_keys).map_groups(
             _keep_latest_in_group, batch_format="pandas"
         )
@@ -2025,6 +2110,10 @@ class RayOfflineStore(OfflineStore):
                 timestamp_field,
                 created_timestamp_column,
                 field_mapping,
+                delta_source=(
+                    isinstance(data_source, FileSource)
+                    and isinstance(data_source.file_format, DeltaFormat)
+                ),
             )
 
             return ds
@@ -2105,9 +2194,12 @@ class RayOfflineStore(OfflineStore):
 
         source_path = store._get_source_path(data_source, config)
 
-        fs, path_in_fs = fsspec.core.url_to_fs(source_path)
-        if not fs.exists(path_in_fs):
-            raise FileNotFoundError(f"Parquet path does not exist: {source_path}")
+        if isinstance(data_source, FileSource) and not is_delta_file_source(
+            data_source, "Ray offline store"
+        ):
+            fs, path_in_fs = fsspec.core.url_to_fs(source_path)
+            if not fs.exists(path_in_fs):
+                raise FileNotFoundError(f"Parquet path does not exist: {source_path}")
 
         def _load_ray_dataset():
             return store._load_and_filter_dataset_ray(
@@ -2237,10 +2329,42 @@ class RayOfflineStore(OfflineStore):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         columns: Optional[List[str]] = None,
+        file_source: Optional[FileSource] = None,
     ) -> Dataset:
         """Helper method to create a filtered dataset based on timestamp range."""
-        ray_wrapper = get_ray_wrapper()
-        ds = ray_wrapper.read_parquet(source_path, columns=columns)
+        if file_source is not None:
+            ds = RayOfflineStore._read_file_source(
+                file_source, source_path, columns=columns
+            )
+        else:
+            ds = get_ray_wrapper().read_parquet(source_path, columns=columns)
+
+        if file_source is not None and isinstance(file_source.file_format, DeltaFormat):
+            # The schema lookup can surface errors from the deferred CodeFlare read.
+            schema = ds.schema()
+            if schema is None:
+                return ds
+            if timestamp_field not in schema.names:
+                raise ValueError(
+                    f"Timestamp field '{timestamp_field}' not found in columns: {schema.names}"
+                )
+            lower = make_tzaware(start_date) if start_date is not None else None
+            upper = make_tzaware(end_date) if end_date is not None else None
+            if lower is None and upper is None:
+                return ds
+
+            def within_delta_bounds(row: Dict[str, Any]) -> bool:
+                value = row[timestamp_field]
+                if pd.isna(value):
+                    return False
+                timestamp = pd.Timestamp(value)
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.tz_localize("UTC")
+                return (lower is None or timestamp >= lower) and (
+                    upper is None or timestamp <= upper
+                )
+
+            return ds.filter(within_delta_bounds)
 
         try:
             col_names = ds.schema().names
@@ -2355,6 +2479,8 @@ class RayOfflineStore(OfflineStore):
                 for k, v in mapping.items():
                     global_field_mappings[v] = k
 
+        # Request columns after any rename below, to keep internal names unused.
+        entity_columns = set(entity_df_sample.columns)
         if global_field_mappings:
             cols_to_rename = {
                 v: k
@@ -2363,7 +2489,14 @@ class RayOfflineStore(OfflineStore):
             }
             if cols_to_rename:
                 entity_ds = apply_field_mapping(entity_ds, cols_to_rename)
+                entity_columns = {
+                    cols_to_rename.get(col, col) for col in entity_df_sample.columns
+                }
 
+        # Columns that earlier feature views add to the result.
+        added_columns: Set[str] = set()
+        delta_output_columns: Set[str] = set()
+        legacy_join_pending = False
         result_ds = entity_ds
         for fv in regular_feature_views:
             fv_feature_refs = [
@@ -2475,11 +2608,17 @@ class RayOfflineStore(OfflineStore):
                     f"Feature view {fv.name} marked as having transformation but no UDF found"
                 )
 
-            feature_size = feature_ds.size_bytes() or 0
+            source = source_info.data_source
+            delta_source = isinstance(source, FileSource) and isinstance(
+                source.file_format, DeltaFormat
+            )
+            empty_delta = delta_source and feature_ds.schema() is None
+            feature_size = 0 if empty_delta else feature_ds.size_bytes() or 0
 
             field_mapping = getattr(fv.batch_source, "field_mapping", None)
             if field_mapping:
-                feature_ds = apply_field_mapping(feature_ds, field_mapping)
+                if not empty_delta:
+                    feature_ds = apply_field_mapping(feature_ds, field_mapping)
                 # Update original_join_keys to logical names after forward mapping
                 original_join_keys = [
                     field_mapping.get(k, k) for k in original_join_keys
@@ -2498,15 +2637,113 @@ class RayOfflineStore(OfflineStore):
                 # Also map requested_feats back to logical names after forward mapping
                 requested_feats = [field_mapping.get(f, f) for f in requested_feats]
 
+            output_names: Dict[str, str] = {}
+            if delta_source:
+                if legacy_join_pending:
+                    # A preceding Parquet/RaySource join can emit suffixed names.
+                    prior_schema = result_ds.schema()
+                    if prior_schema is not None:
+                        added_columns.update(prior_schema.names)
+                    legacy_join_pending = False
+                keys_and_timestamps = set(
+                    join_keys + original_join_keys + [timestamp_field]
+                )
+                if created_col:
+                    keys_and_timestamps.add(created_col)
+                # Output names are public: only request columns and earlier
+                # output can force a suffix. Join keys and the source timestamp
+                # field are also excluded from reuse because the join emits them
+                # on the left side, but the created timestamp column is only an
+                # internal join input, so a feature may keep that name.
+                internal_names = keys_and_timestamps
+                if created_col:
+                    internal_names = internal_names - {created_col}
+                used = entity_columns | added_columns | internal_names
+                prefix = (
+                    f"{fv.projection.name_to_use()}__" if full_feature_names else ""
+                )
+                desired = {name: f"{prefix}{name}" for name in requested_feats}
+                desired_names = set(desired.values())
+                for source_name, name in desired.items():
+                    if name in used:
+                        name = f"{name}_right"
+                        while name in used or name in desired_names:
+                            name = f"{name}_right"
+                    output_names[source_name] = name
+                    used.add(name)
+
+                if empty_delta:
+                    # No live feature rows: retain requests with the same output
+                    # names as a populated snapshot.
+                    missing = dict.fromkeys(output_names.values())
+
+                    def add_missing_features(
+                        batch: pd.DataFrame, missing: Dict[str, None] = missing
+                    ) -> pd.DataFrame:
+                        return batch.assign(**missing)
+
+                    result_ds = result_ds.map_batches(
+                        add_missing_features, batch_format="pandas"
+                    )
+                    added_columns.update(output_names.values())
+                    delta_output_columns.update(output_names.values())
+                    continue
+
+                aliases = {src: dst for src, dst in output_names.items() if src != dst}
+                if aliases:
+
+                    def alias_features(
+                        batch: pd.DataFrame,
+                        aliases: Dict[str, str] = aliases,
+                        keep: Set[str] = keys_and_timestamps,
+                    ) -> pd.DataFrame:
+                        columns = {dst: batch[src] for src, dst in aliases.items()}
+                        return batch.drop(columns=aliases.keys() - keep).assign(
+                            **columns
+                        )
+
+                    feature_ds = feature_ds.map_batches(
+                        alias_features, batch_format="pandas"
+                    )
+                requested_feats = list(output_names.values())
+            else:
+                legacy_join_pending = True
+
+            # The joins below use one timestamp column name for both sides. If
+            # that name is occupied on the left, join on an internal name so
+            # a request column or a prior Delta feature is not used as the cutoff.
+            join_timestamp_field = timestamp_field
             if (
                 timestamp_field != "event_timestamp"
-                and timestamp_field not in entity_df_sample.columns
+                and (
+                    timestamp_field in entity_df_sample.columns
+                    or timestamp_field in delta_output_columns
+                )
+                and "event_timestamp" in entity_df_sample.columns
+            ):
+                join_timestamp_field = _unused_column_name(
+                    timestamp_field,
+                    set(entity_df_sample.columns)
+                    | entity_columns
+                    | added_columns
+                    | set(join_keys)
+                    | set(original_join_keys)
+                    | set(requested_feats)
+                    | ({created_col} if created_col else set()),
+                )
+                feature_ds = apply_field_mapping(
+                    feature_ds, {timestamp_field: join_timestamp_field}
+                )
+
+            if (
+                join_timestamp_field != "event_timestamp"
+                and join_timestamp_field not in entity_df_sample.columns
                 and "event_timestamp" in entity_df_sample.columns
             ):
 
                 def add_timestamp_field(
                     batch: pd.DataFrame,
-                    timestamp_field: str = timestamp_field,
+                    timestamp_field: str = join_timestamp_field,
                 ) -> pd.DataFrame:
                     batch = batch.copy()
                     batch[timestamp_field] = batch["event_timestamp"]
@@ -2515,7 +2752,7 @@ class RayOfflineStore(OfflineStore):
                 result_ds = result_ds.map_batches(
                     add_timestamp_field, batch_format="pandas"
                 )
-                result_ds = normalize_timestamp_columns(result_ds, timestamp_field)
+                result_ds = normalize_timestamp_columns(result_ds, join_timestamp_field)
 
             if store._resource_manager is None:
                 raise ValueError("Resource manager not initialized")
@@ -2531,7 +2768,7 @@ class RayOfflineStore(OfflineStore):
                     )
                 feature_df = feature_ds.to_pandas()
                 feature_df = ensure_timestamp_compatibility(
-                    feature_df, [timestamp_field]
+                    feature_df, [join_timestamp_field]
                 )
 
                 if store._data_processor is None:
@@ -2540,9 +2777,9 @@ class RayOfflineStore(OfflineStore):
                     result_ds,
                     feature_df,
                     join_keys,
-                    timestamp_field,
+                    join_timestamp_field,
                     requested_feats,
-                    full_feature_names,
+                    full_feature_names and not delta_source,
                     fv.projection.name_to_use(),
                     original_join_keys if fv.projection.join_key_map else None,
                 )
@@ -2553,7 +2790,7 @@ class RayOfflineStore(OfflineStore):
                         f"Using distributed join for {fv.name} (size: {feature_size // 1024**2}MB)"
                     )
                 feature_ds = ensure_timestamp_compatibility(
-                    feature_ds, [timestamp_field]
+                    feature_ds, [join_timestamp_field]
                 )
 
                 if store._data_processor is None:
@@ -2562,14 +2799,39 @@ class RayOfflineStore(OfflineStore):
                     result_ds,
                     feature_ds,
                     join_keys,
-                    timestamp_field,
+                    join_timestamp_field,
                     requested_feats,
                     window_size=config.offline_store.window_size_for_joins,
-                    full_feature_names=full_feature_names,
+                    full_feature_names=full_feature_names and not delta_source,
                     feature_view_name=fv.projection.name_to_use(),
                     original_join_keys=original_join_keys
                     if fv.projection.join_key_map
                     else None,
+                )
+
+            if join_timestamp_field != timestamp_field:
+
+                def drop_join_timestamp_field(
+                    batch: pd.DataFrame,
+                    join_timestamp_field: str = join_timestamp_field,
+                ) -> pd.DataFrame:
+                    return batch.drop(columns=[join_timestamp_field], errors="ignore")
+
+                result_ds = result_ds.map_batches(
+                    drop_join_timestamp_field, batch_format="pandas"
+                )
+
+            if join_timestamp_field == timestamp_field:
+                added_columns.add(timestamp_field)
+            if delta_source:
+                added_columns.update(requested_feats)
+                delta_output_columns.update(requested_feats)
+            else:
+                added_columns.update(
+                    f"{fv.projection.name_to_use()}__{feat}"
+                    if full_feature_names
+                    else feat
+                    for feat in requested_feats
                 )
 
         def finalize_result(batch: pd.DataFrame) -> pd.DataFrame:

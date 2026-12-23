@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -118,6 +119,36 @@ class TestTextChunker:
         for chunk in chunks:
             assert len(chunk["text"]) <= 50
 
+    def test_unspaced_chinese_text_is_chunked(self):
+        """A Chinese paragraph has no spaces, so it used to count as one word."""
+        chunker = TextChunker()
+        text = "".join(f"第{i}条：本协议自双方签字之日起生效。" for i in range(40))
+
+        chunks = chunker.load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert len(text) > 500
+        assert len(chunks) > 1
+        assert chunks[0]["text"] == text[:100]
+        assert all(" " not in c["text"] for c in chunks)
+        assert text.endswith(chunks[-1]["text"])
+
+    def test_mixed_chinese_and_latin_keeps_latin_words_whole(self):
+        """Latin words inside Chinese text stay one unit and keep their spacing."""
+        config = ChunkingConfig(
+            chunk_size=6, chunk_overlap=0, min_chunk_size=1, max_chunk_chars=None
+        )
+        chunker = TextChunker(config=config)
+
+        chunks = chunker.load_parse_and_chunk(
+            source="使用 Feast 特征库管理在线特征",
+            source_id="doc1",
+            source_column="text",
+        )
+
+        assert [c["text"] for c in chunks] == ["使用 Feast 特征库", "管理在线特征"]
+
     def test_empty_text_returns_no_chunks(self):
         """Empty string produces zero chunks."""
         chunker = TextChunker()
@@ -233,6 +264,69 @@ class TestMultiModalEmbedder:
         embedder = MultiModalEmbedder()
 
         assert embedder.get_embedding_dim("audio") is None
+
+    def test_get_embedding_dim_image_uses_projection_dim(self):
+        """get_embedding_dim for image returns CLIP's projection_dim rather than vision hidden_size."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 512
+
+    def test_get_embedding_dim_image_falls_back_to_vision_hidden_size(self):
+        """get_embedding_dim for image falls back to vision_config.hidden_size when projection_dim is absent."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 768
+
+    def test_image_embed_empty_inputs_without_loaded_model(self):
+        """Empty image input list returns an empty 2D float32 array without loading the CLIP model."""
+        embedder = MultiModalEmbedder()
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 0)
+        assert result.dtype == np.float32
+        assert embedder._image_model is None
+        assert embedder._image_processor is None
+
+    def test_image_embed_empty_inputs_with_loaded_model(self):
+        """Empty image input list preserves embedding dimension when the image model is loaded."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 512)
+        assert result.dtype == np.float32
+
+    def test_embed_dataframe_empty_image_dataframe(self):
+        """embed_dataframe handles an empty image DataFrame without raising ValueError."""
+        embedder = MultiModalEmbedder()
+        df = pd.DataFrame({"image": pd.Series([], dtype=object)})
+
+        result = embedder.embed_dataframe(
+            df, column_mapping={"image": ("image", "image_embedding")}
+        )
+
+        assert "image_embedding" in result.columns
+        assert len(result) == 0
 
     def test_embed_dataframe(self):
         """embed_dataframe adds embedding columns via column_mapping."""

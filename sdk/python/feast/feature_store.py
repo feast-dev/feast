@@ -66,6 +66,8 @@ from feast.errors import (
     DataFrameSerializationError,
     DataSourceRepeatNamesException,
     FeatureViewNotFoundException,
+    ProjectNotFoundException,
+    ProjectObjectNotFoundException,
     PushSourceNotFoundException,
     RequestDataNotFoundInEntityDfException,
 )
@@ -87,7 +89,12 @@ from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
 )
-from feast.infra.provider import Provider, RetrievalJob, get_provider
+from feast.infra.provider import (
+    Provider,
+    RetrievalJob,
+    _sequence_read_kwargs,
+    get_provider,
+)
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
 from feast.infra.registry.sql import SqlRegistry
@@ -96,6 +103,7 @@ from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
 from feast.permissions.permission import Permission
 from feast.project import Project
+from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.serving.ServingService_pb2 import (
     FieldStatus,
     GetOnlineFeaturesResponse,
@@ -1997,12 +2005,56 @@ class FeatureStore:
 
         entities = self.list_entities()
 
+        # Computed before teardown_infra: building infra objects can open
+        # connections (a SqliteTable creates its database file), which must not
+        # happen once the provider has removed them.
+        remaining_infra = self._infra_remaining_after_teardown(tables)
+
         self._get_provider().teardown_infra(self.project, tables, entities)  # type: ignore[arg-type]
 
-        for project in self.list_projects():
-            self.registry.delete_project(project.name)
+        # Forget the torn-down infra objects, otherwise the next apply diffs
+        # against them and does not re-create the tables. This runs while the
+        # project is still registered, so the file registry does not re-create
+        # it. SQL registries also drop the record in delete_project.
+        self.registry.update_infra(remaining_infra, self.project, commit=True)
+
+        try:
+            self.registry.delete_project(self.project)
+        except (ProjectNotFoundException, ProjectObjectNotFoundException):
+            pass
 
         self._teardown_openlineage()
+
+    def _infra_remaining_after_teardown(self, tables: List[BaseFeatureView]) -> Infra:
+        """Returns the tracked infra minus the objects that tearing down `tables` removes.
+
+        The file registry keeps a single infra record for every project in it,
+        so it can't simply be cleared: records of other projects' tables must
+        survive, or a later apply of those projects can't reconcile them.
+        """
+        torn_down_views = RegistryProto()
+        for table in tables:
+            if isinstance(table, LabelView):
+                torn_down_views.label_views.append(table.to_proto())
+            elif isinstance(table, StreamFeatureView):
+                torn_down_views.stream_feature_views.append(table.to_proto())
+            else:
+                torn_down_views.feature_views.append(table.to_proto())
+        torn_down = [
+            infra_object.to_infra_object_proto()
+            for infra_object in self._get_provider()
+            .plan_infra(self.config, torn_down_views)
+            .infra_objects
+        ]
+
+        current_infra = self.registry.get_infra(self.project)
+        return Infra(
+            infra_objects=[
+                infra_object
+                for infra_object in current_infra.infra_objects
+                if infra_object.to_infra_object_proto() not in torn_down
+            ]
+        )
 
     def _teardown_openlineage(self):
         """Clean up OpenLineage data for this project's namespace during teardown."""
@@ -2289,6 +2341,9 @@ class FeatureStore:
             tags=tags,
             feature_service_name=feature_service.name if feature_service else None,
         )
+        # Populate catalog fields (uuid, format, metadata_location, …) from
+        # storage / lakehouse table format when the caller left them empty.
+        dataset.fill_catalog_defaults()
 
         dataset.min_event_timestamp = from_.metadata.min_event_timestamp
         dataset.max_event_timestamp = from_.metadata.max_event_timestamp
@@ -2334,6 +2389,29 @@ class FeatureStore:
             config=self.config, dataset=dataset
         )
         return dataset.with_retrieval_job(retrieval_job)
+
+    def get_saved_dataset_by_uuid(self, asset_uuid: str) -> SavedDataset:
+        """Find a saved dataset by stable ``uuid`` and attach a retrieval job."""
+        if not flags_helper.is_test():
+            warnings.warn(
+                "Retrieving datasets is an experimental feature. "
+                "This API is unstable and it could and most probably will be changed in the future. "
+                "We do not guarantee that future changes will maintain backward compatibility.",
+                RuntimeWarning,
+            )
+        dataset = self.registry.get_saved_dataset_by_uuid(asset_uuid, self.project)
+        retrieval_job = self._get_provider().retrieve_saved_dataset(
+            config=self.config, dataset=dataset
+        )
+        return dataset.with_retrieval_job(retrieval_job)
+
+    def list_saved_datasets_by_label(
+        self, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        """List saved datasets that carry a catalog label."""
+        return self.registry.list_saved_datasets_by_label(
+            self.project, label, allow_cache=allow_cache
+        )
 
     def create_dataset_from_retrieval(
         self,
@@ -3834,6 +3912,22 @@ class FeatureStore:
             transform_on_write=transform_on_write,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Tiling-enabled stream feature view: the incoming rows are raw
+            # events (the aggregation source columns), not the feature view's
+            # windowed features, so tile them for request-time merge rather
+            # than running the materialized-write validation and ingest below.
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            produce_tiles_for_feature_view(
+                self._get_provider().online_store, self.config, feature_view, df
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
@@ -3841,7 +3935,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3884,7 +3978,7 @@ class FeatureStore:
                 return  # Early return for empty dataframe
 
             # Check if feature columns are empty (entity columns may have data but feature columns are empty)
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -3957,7 +4051,7 @@ class FeatureStore:
                 return
 
             # Check if feature columns are empty
-            feature_column_names = [f.name for f in feature_view.features]
+            feature_column_names = _feature_columns_in_df(feature_view, df)
             if feature_column_names:
                 feature_df = df[feature_column_names]
                 if feature_df.empty or feature_df.isnull().all().all():
@@ -4048,6 +4142,9 @@ class FeatureStore:
         ],
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         """
         Retrieves the latest online feature data.
@@ -4068,6 +4165,13 @@ class FeatureStore:
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            sequence_length: The number of events to return per entity for feature views with
+                online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
+                feature value is a list, with a "<feature>__timestamps" list of event times next to
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
+            sequence_offset: The number of events to skip per entity, for paging through a sequence.
+            sequence_order: "desc" for newest first, "asc" for oldest first.
 
         Returns:
             OnlineResponse containing the feature data in records.
@@ -4102,6 +4206,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         # Auto-log to MLflow if configured
@@ -4140,6 +4245,9 @@ class FeatureStore:
         ],
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         """
         [Alpha] Retrieves the latest online feature data asynchronously.
@@ -4160,6 +4268,13 @@ class FeatureStore:
             full_feature_names: If True, feature names will be prefixed with the corresponding feature view name,
                 changing them from the format "feature" to "feature_view__feature" (e.g. "daily_transactions"
                 changes to "customer_fv__daily_transactions").
+            sequence_length: The number of events to return per entity for feature views with
+                online_config mode="sequence". 0 or 1 returns one value per feature. Above 1, each
+                feature value is a list, with a "<feature>__timestamps" list of event times next to
+                it. Feature views without sequence mode return their latest value, but a request
+                where no feature view uses sequence mode raises an error when this is above 1.
+            sequence_offset: The number of events to skip per entity, for paging through a sequence.
+            sequence_order: "desc" for newest first, "asc" for oldest first.
 
         Returns:
             OnlineResponse containing the feature data in records.
@@ -4179,6 +4294,7 @@ class FeatureStore:
             project=self.project,
             full_feature_names=full_feature_names,
             include_feature_view_version_metadata=include_feature_view_version_metadata,
+            **_sequence_read_kwargs(sequence_length, sequence_offset, sequence_order),
         )
 
         try:
@@ -4805,9 +4921,10 @@ class FeatureStore:
         )
 
         online_features_response = GetOnlineFeaturesResponse(results=[])
+        read_rows = list(zip(datevals, list_of_feature_dicts))
         utils._populate_response_from_feature_data(
             requested_features=features_to_request,
-            read_rows=list(zip(datevals, list_of_feature_dicts)),
+            read_rows=[read_rows[positions[0]] for positions in idxs],
             indexes=idxs,
             online_features_response=online_features_response,
             full_feature_names=False,
@@ -5168,6 +5285,8 @@ class FeatureStore:
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         """
         Retrieves the list of saved datasets from the registry.
@@ -5177,6 +5296,8 @@ class FeatureStore:
             tags: Filter by tags.
             namespace: Filter by logical namespace grouping.
             collection: Filter by collection sub-grouping within namespace.
+            asset_type: Filter by catalog asset type (e.g. table, volume).
+            format: Filter by storage/table format (e.g. iceberg, parquet).
 
         Returns:
             A list of saved datasets.
@@ -5187,6 +5308,8 @@ class FeatureStore:
             tags=tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     async def initialize(self) -> None:
@@ -5295,6 +5418,21 @@ def _expand_singleton_output(output: Dict[str, Any]) -> List[Dict[str, Any]]:
         {k: v[i] if isinstance(v, list) else v for k, v in output.items()}
         for i in range(num_rows)
     ]
+
+
+def _feature_columns_in_df(feature_view: Any, df: pd.DataFrame) -> List[str]:
+    """Columns of ``df`` that hold ``feature_view``'s features.
+
+    Ingestion renames ``df`` with ``batch_source.field_mapping``, so a feature
+    may arrive under its source column name instead of the feature name.
+    """
+    field_mapping = getattr(
+        getattr(feature_view, "batch_source", None), "field_mapping", None
+    )
+    if not isinstance(field_mapping, dict):
+        field_mapping = {}
+    column_for_name = {field_mapping.get(c, c): c for c in df.columns}
+    return [column_for_name.get(f.name, f.name) for f in feature_view.features]
 
 
 def _entity_keys_from_dataframe(feature_view: Any, df: pd.DataFrame) -> List[EntityKey]:

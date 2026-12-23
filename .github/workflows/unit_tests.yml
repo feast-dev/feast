@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
         os: [ ubuntu-latest, macos-15 ]
   
     env:
@@ -52,7 +52,14 @@ jobs:
             which make || brew install make
           fi
       - name: Install dependencies
-        run: make install-python-dependencies-ci
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            export UV_COMPILE_BYTECODE=1
+          fi
+          make install-python-dependencies-ci
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            uv run --no-sync python -m compileall -q -j 0 sdk/python/feast
+          fi
       - name: Test Python
         env:
           # The exact dependency set is installed by `uv pip sync` from the
@@ -84,6 +91,7 @@ jobs:
             export RAY_DISABLE_RUNTIME_ENV_HOOK=1
             export PYTHONDONTWRITEBYTECODE=1
             echo "Applied macOS workarounds for Python ${{ matrix.python-version }}"
+            export PYTEST_UNIT_WORKERS=4
           fi
 
           make test-python-unit
@@ -133,6 +141,8 @@ jobs:
           echo "${{ github.workspace }}/.venv/bin" >> $GITHUB_PATH
       - name: Install feast locally
         run: make install-feast-locally
+      - name: Install the gcp extra for the Bigtable end-to-end test
+        run: uv pip install -e ".[gcp]"
       - name: Run Go tests with coverage
         run: |
           # The Go packages share a registry fixture and must run sequentially.

@@ -393,6 +393,13 @@ def arrow_to_ch_type(t_str: str, nullable: bool) -> str:
     try:
         if t_str.startswith("timestamp"):
             return _arrow_to_ch_timestamp_type(t_str)
+        if t_str.startswith("date"):
+            # Date only holds 1970-01-01 to 2149-06-06 and clamps other values; Date32
+            # also holds dates outside that range.
+            return "Date32"
+        decimal = re.fullmatch(r"decimal\d+\((\d+), (\d+)\)", t_str)
+        if decimal is not None:
+            return f"Decimal({decimal.group(1)}, {decimal.group(2)})"
         return {
             "bool": "Boolean",
             "int8": "Int8",
@@ -402,10 +409,11 @@ def arrow_to_ch_type(t_str: str, nullable: bool) -> str:
             "uint8": "UInt8",
             "uint16": "UInt16",
             "uint32": "UInt32",
-            "uint64": "Uint64",
+            "uint64": "UInt64",
             "float": "Float32",
             "double": "Float64",
             "string": "String",
+            "large_string": "String",
         }[t_str]
     except KeyError:
         raise ValueError(f"Unsupported type: {t_str}")
@@ -575,10 +583,7 @@ WITH entity_dataframe AS (
  Thus we only need to compute the latest timestamp of each feature.
 */
 "{{ featureview.name }}__latest" AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        "{{featureview.name}}__entity_row_unique_id"
+    SELECT *
     FROM
     (
         SELECT *,
@@ -596,20 +601,12 @@ WITH entity_dataframe AS (
 ),
 
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 "{{ featureview.name }}__cleaned" AS (
-    SELECT base.*
-    FROM "{{ featureview.name }}__base" as base
-    INNER JOIN "{{ featureview.name }}__latest"
-    USING(
-        "{{featureview.name}}__entity_row_unique_id",
-        event_timestamp
-        {% if featureview.created_timestamp_column %}
-            ,created_timestamp
-        {% endif %}
-    )
+    SELECT * FROM "{{ featureview.name }}__latest"
 ){% if loop.last %}{% else %}, {% endif %}
 
 

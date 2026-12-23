@@ -1,7 +1,8 @@
 import json
 import logging
+from collections import defaultdict
 from datetime import datetime, timedelta
-from typing import Callable, Dict, List, Optional, Set, Union, cast
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
 
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window
@@ -16,6 +17,7 @@ from pyspark.sql.types import (
     LongType,
     MapType,
     StringType,
+    StructField,
     StructType,
     TimestampType,
 )
@@ -176,6 +178,7 @@ class SparkReadNode(DAGNode):
         spark_session: SparkSession,
         start_time: Optional[datetime] = None,
         end_time: Optional[datetime] = None,
+        allow_pull_latest: bool = True,
     ):
         super().__init__(name)
         self.source = source
@@ -183,6 +186,7 @@ class SparkReadNode(DAGNode):
         self.spark_session = spark_session
         self.start_time = start_time
         self.end_time = end_time
+        self.allow_pull_latest = allow_pull_latest
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         retrieval_job = create_offline_store_retrieval_job(
@@ -191,6 +195,7 @@ class SparkReadNode(DAGNode):
             context=context,
             start_time=self.start_time,
             end_time=self.end_time,
+            allow_pull_latest=self.allow_pull_latest,
         )
         if isinstance(retrieval_job, SparkRetrievalJob):
             spark_df = cast(SparkRetrievalJob, retrieval_job).to_spark_df()
@@ -209,6 +214,111 @@ class SparkReadNode(DAGNode):
                 "end_date": self.end_time,
             },
         )
+
+
+def _tile_and_window(
+    pdf: pd.DataFrame,
+    aggs_by_window: Dict[timedelta, List[Aggregation]],
+    entity_keys: List[str],
+    timestamp_col: str,
+    hop_size: timedelta,
+    hop_range: Optional[Tuple[int, int]],
+) -> pd.DataFrame:
+    """Tile ``pdf`` for each window, join the windows and keep each entity's latest row."""
+    from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
+    from feast.aggregation.tiling.tile_subtraction import (
+        convert_cumulative_to_windowed,
+        deduplicate_keep_latest,
+    )
+
+    windowed_pdfs = []
+    for time_window, window_aggs in aggs_by_window.items():
+        # Step 1: Generate cumulative tiles
+        tiles_pdf = apply_sawtooth_window_tiling(
+            df=pdf,
+            aggregations=window_aggs,
+            group_by_keys=entity_keys,
+            timestamp_col=timestamp_col,
+            window_size=time_window,
+            hop_size=hop_size,
+            hop_range=hop_range,
+        )
+
+        if tiles_pdf.empty:
+            continue
+
+        # Step 2: Convert to windowed aggregations
+        windowed_pdf = convert_cumulative_to_windowed(
+            tiles_df=tiles_pdf,
+            entity_keys=entity_keys,
+            timestamp_col=timestamp_col,
+            window_size=time_window,
+            aggregations=window_aggs,
+        )
+
+        if not windowed_pdf.empty:
+            windowed_pdfs.append(windowed_pdf)
+
+    if not windowed_pdfs:
+        return pd.DataFrame()
+
+    # Step 3: Join all windows (outer merge on entity keys + timestamp)
+    final_pdf = windowed_pdfs[0]
+    join_keys = entity_keys + [timestamp_col]
+    for other_pdf in windowed_pdfs[1:]:
+        final_pdf = pd.merge(
+            final_pdf, other_pdf, on=join_keys, how="outer", suffixes=("", "_dup")
+        )
+        # Drop duplicate columns from merge
+        final_pdf = final_pdf.loc[:, ~final_pdf.columns.str.endswith("_dup")]
+
+    # Step 4: Deduplicate (keep latest timestamp per entity)
+    if timestamp_col in final_pdf.columns and not final_pdf.empty:
+        final_pdf = deduplicate_keep_latest(final_pdf, entity_keys, timestamp_col)
+    return final_pdf
+
+
+def _tiled_output_schema(
+    input_schema: StructType,
+    entity_keys: List[str],
+    timestamp_col: str,
+    aggs_by_window: Dict[timedelta, List[Aggregation]],
+    hop_size: timedelta,
+) -> StructType:
+    """
+    Spark schema of ``_tile_and_window``'s output.
+
+    The tiling names its columns after the aggregations, so run it on one
+    placeholder row to learn the names. Entity keys keep their input types, the
+    timestamp is a tile end (``TimestampType``, as ``createDataFrame`` gave the
+    driver path) and every tile and feature value is a float.
+    """
+    input_types = {field.name: field.dataType for field in input_schema.fields}
+    probe = pd.DataFrame(
+        {
+            **{
+                agg.column: [0.0]
+                for window_aggs in aggs_by_window.values()
+                for agg in window_aggs
+            },
+            **{key: [0] for key in entity_keys},
+            timestamp_col: [pd.Timestamp(0)],
+        }
+    )
+    columns = _tile_and_window(
+        probe, aggs_by_window, entity_keys, timestamp_col, hop_size, None
+    ).columns
+
+    fields = []
+    for column in columns:
+        if column in entity_keys:
+            data_type = input_types[column]
+        elif column == timestamp_col:
+            data_type = TimestampType()
+        else:
+            data_type = DoubleType()
+        fields.append(StructField(column, data_type, nullable=True))
+    return StructType(fields)
 
 
 class SparkAggregationNode(DAGNode):
@@ -247,13 +357,20 @@ class SparkAggregationNode(DAGNode):
     def _execute_tiled_aggregation(self, input_df: DataFrame) -> DAGValue:
         """
         Execute aggregation using tiling.
+
+        The pandas tiling runs on the executors, one entity at a time
+        (``groupBy(...).applyInPandas``), so the input never has to fit on the
+        driver. Every entity is tiled over the hop range of the whole input,
+        which gives the same result as tiling all entities in one pass.
         """
-        entity_keys = self.group_by_keys
+        from feast.aggregation.tiling.orchestrator import compute_hop_range
+
+        entity_keys = list(self.group_by_keys)
+        timestamp_col = self.timestamp_col
+        hop_size = self.hop_size or timedelta(minutes=5)
 
         # Group aggregations by time window to process separately
-        from collections import defaultdict
-
-        aggs_by_window = defaultdict(list)
+        aggs_by_window: Dict[timedelta, List[Aggregation]] = defaultdict(list)
         for agg in self.aggregations:
             if agg.time_window is None:
                 raise ValueError(
@@ -262,91 +379,55 @@ class SparkAggregationNode(DAGNode):
                 )
             aggs_by_window[agg.time_window].append(agg)
 
-        from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
-        from feast.aggregation.tiling.tile_subtraction import (
-            convert_cumulative_to_windowed,
-            deduplicate_keep_latest,
+        # Tiling reads only the keys, the timestamp and the aggregated columns,
+        # and skips rows with a null key or timestamp, as pandas groupby does.
+        input_df = input_df.select(
+            *dict.fromkeys(
+                entity_keys
+                + [timestamp_col]
+                + [agg.column for agg in self.aggregations]
+            )
+        ).dropna(subset=entity_keys + [timestamp_col])
+        schema = _tiled_output_schema(
+            input_df.schema, entity_keys, timestamp_col, aggs_by_window, hop_size
         )
 
-        input_pdf = input_df.toPandas()
+        # Find the hop range with the same pandas code that builds the tiles, so
+        # both read the timestamps the same way (session time zone, which repeats
+        # an hour when clocks go back; string parsing). Only one row is collected.
+        def batch_hop_range(batches: Iterator[pd.DataFrame]) -> Iterator[pd.DataFrame]:
+            for pdf in batches:
+                batch_range = compute_hop_range(pdf[timestamp_col], hop_size)
+                if batch_range is not None:
+                    yield pd.DataFrame({"lo": [batch_range[0]], "hi": [batch_range[1]]})
 
-        # Process each time window in pandas
-        windowed_pdfs = []
-        for time_window, window_aggs in aggs_by_window.items():
-            # Step 1: Generate cumulative tiles
-            tiles_pdf = apply_sawtooth_window_tiling(
-                df=input_pdf,
-                aggregations=window_aggs,
-                group_by_keys=entity_keys,
-                timestamp_col=self.timestamp_col,
-                window_size=time_window,
-                hop_size=self.hop_size or timedelta(minutes=5),
-            )
+        bounds = (
+            input_df.select(timestamp_col)
+            .mapInPandas(batch_hop_range, schema="lo long, hi long")
+            .agg(F.min("lo"), F.max("hi"))
+            .first()
+        )
+        hop_range = (
+            None if bounds is None or bounds[0] is None else (bounds[0], bounds[1])
+        )
 
-            if tiles_pdf.empty:
-                continue
-
-            # Step 2: Convert to windowed aggregations
-            windowed_pdf = convert_cumulative_to_windowed(
-                tiles_df=tiles_pdf,
-                entity_keys=entity_keys,
-                timestamp_col=self.timestamp_col,
-                window_size=time_window,
-                aggregations=window_aggs,
-            )
-
-            if not windowed_pdf.empty:
-                windowed_pdfs.append(windowed_pdf)
-
-        if not windowed_pdfs:
-            # No results, return empty Spark DataFrame with correct schema
-            # Build expected columns: entity_keys + timestamp_col + feature columns
-            expected_columns = entity_keys + [self.timestamp_col]
-            for time_window, window_aggs in aggs_by_window.items():
-                for agg in window_aggs:
-                    feature_name = agg.resolved_name(time_window)
-                    if feature_name not in expected_columns:
-                        expected_columns.append(feature_name)
-
-            empty_data = {}
-            for col in entity_keys:
-                empty_data[col] = pd.Series(dtype="string")
-            if self.timestamp_col in expected_columns:
-                empty_data[self.timestamp_col] = pd.Series(dtype="datetime64[ns]")
-            for col in expected_columns:
-                if col not in empty_data:
-                    empty_data[col] = pd.Series(dtype="float64")
-
-            empty_pdf = pd.DataFrame(empty_data)
-            final_df = self.spark_session.createDataFrame(empty_pdf)
+        if hop_range is None:
+            final_df = self.spark_session.createDataFrame([], schema)
         else:
-            # Step 3: Join all windows in pandas (outer merge on entity keys + timestamp)
-            if len(windowed_pdfs) == 1:
-                final_pdf = windowed_pdfs[0]
-            else:
-                final_pdf = windowed_pdfs[0]
-                join_keys = entity_keys + [self.timestamp_col]
-                for pdf in windowed_pdfs[1:]:
-                    final_pdf = pd.merge(
-                        final_pdf,
-                        pdf,
-                        on=join_keys,
-                        how="outer",
-                        suffixes=("", "_dup"),
-                    )
-                    # Drop duplicate columns from merge
-                    final_pdf = final_pdf.loc[
-                        :, ~final_pdf.columns.str.endswith("_dup")
-                    ]
 
-            # Step 4: Deduplicate in pandas (keep latest timestamp per entity)
-            if self.timestamp_col in final_pdf.columns and not final_pdf.empty:
-                final_pdf = deduplicate_keep_latest(
-                    final_pdf, entity_keys, self.timestamp_col
-                )
+            def tile_entity(key: Tuple, pdf: pd.DataFrame) -> pd.DataFrame:
+                out = _tile_and_window(
+                    pdf, aggs_by_window, entity_keys, timestamp_col, hop_size, hop_range
+                ).reindex(columns=schema.names)
+                # The tiling reads rows with iterrows, which turns integer keys
+                # into floats. Put back the group's exact key values.
+                for col, value in zip(entity_keys, key):
+                    out[col] = value
+                return out
 
-            # Step 5: Convert to Spark once at the end
-            final_df = self.spark_session.createDataFrame(final_pdf)
+            final_df = input_df.groupBy(*entity_keys).applyInPandas(
+                tile_entity, schema=schema
+            )
 
         return DAGValue(
             data=final_df,
@@ -516,29 +597,42 @@ class SparkDedupNode(DAGNode):
         column_info: ColumnInfo,
         spark_session: SparkSession,
         inputs=None,
+        keep: int = 1,
     ):
         super().__init__(name, inputs=inputs)
         self.column_info = column_info
         self.spark_session = spark_session
+        self.keep = keep
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.SPARK)
         input_df: DataFrame = input_value.data
 
-        # Dedup based on join keys and event timestamp column
-        # Dedup with row_number
+        # Dedup based on join keys and event timestamp column, keeping the
+        # newest `keep` events per entity
         partition_cols = self.column_info.join_keys
         deduped_df = input_df
         if partition_cols:
-            ordering = [F.col(self.column_info.timestamp_column).desc()]
-            if self.column_info.created_timestamp_column:
-                ordering.append(F.col(self.column_info.created_timestamp_column).desc())
+            if self.keep == 1:
+                # Dedup with row_number: exactly one row per entity.
+                ordering = [F.col(self.column_info.timestamp_column).desc()]
+                if self.column_info.created_timestamp_column:
+                    ordering.append(
+                        F.col(self.column_info.created_timestamp_column).desc()
+                    )
+                rank = F.row_number()
+            else:
+                # Dedup with dense_rank over the event timestamp alone, so
+                # duplicate rows of the same event share a rank instead of each
+                # consuming a slot of `keep`.
+                ordering = [F.col(self.column_info.timestamp_column).desc()]
+                rank = F.dense_rank()
 
             window = Window.partitionBy(*partition_cols).orderBy(*ordering)
             deduped_df = (
-                input_df.withColumn("row_num", F.row_number().over(window))
-                .filter("row_num = 1")
+                input_df.withColumn("row_num", rank.over(window))
+                .filter(F.col("row_num") <= self.keep)
                 .drop("row_num")
             )
 

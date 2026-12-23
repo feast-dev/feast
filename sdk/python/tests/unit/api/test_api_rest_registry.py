@@ -728,6 +728,44 @@ def test_saved_datasets_via_rest(fastapi_test_app):
     assert data["error_type"] == "RequestValidationError"
 
 
+def test_saved_dataset_preview_without_event_range_via_rest(fastapi_test_app):
+    response = fastapi_test_app.get(
+        "/saved_datasets/test_saved_dataset?project=demo_project"
+    )
+    storage_path = response.json()["spec"]["storage"]["fileStorage"]["uri"]
+
+    # Registering existing storage stores no event range, and editing the
+    # dataset registers it again with allow_override.
+    payload = {
+        "name": "registered_dataset",
+        "project": "demo_project",
+        "features": ["user_profile:age", "user_profile:income"],
+        "join_keys": ["user_id"],
+        "storage_path": storage_path,
+    }
+    response = fastapi_test_app.post("/saved_datasets", json=payload)
+    assert response.status_code == 200
+    payload.update(description="Edited description", allow_override=True)
+    response = fastapi_test_app.post("/saved_datasets", json=payload)
+    assert response.status_code == 200
+
+    response = fastapi_test_app.get(
+        "/saved_datasets/registered_dataset?project=demo_project"
+    )
+    assert response.status_code == 200
+    meta = response.json()["meta"]
+    assert "minEventTimestamp" not in meta
+    assert "maxEventTimestamp" not in meta
+
+    response = fastapi_test_app.get(
+        "/saved_datasets/data/registered_dataset?project=demo_project"
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_rows"] == 3
+    assert sorted(row["user_id"] for row in data["rows"]) == [1, 2, 3]
+
+
 @pytest.fixture
 def fastapi_test_app_with_multiple_objects():
     """Test app with multiple objects for pagination and sorting tests."""
@@ -1472,6 +1510,34 @@ def test_saved_datasets_all_via_rest(fastapi_test_app):
     for sd in data["savedDatasets"]:
         assert "project" in sd
         assert sd["project"] == "demo_project"
+
+
+@pytest.mark.parametrize(
+    "path,key",
+    [
+        ("entities", "entities"),
+        ("feature_views", "featureViews"),
+        ("feature_services", "featureServices"),
+        ("saved_datasets", "savedDatasets"),
+    ],
+)
+def test_all_endpoints_sort_by_name_via_rest(
+    fastapi_test_app_with_multiple_objects, path, key
+):
+    """The /all endpoints sort by fields nested under spec, like the per-project ones."""
+    client = fastapi_test_app_with_multiple_objects
+
+    for order in ("asc", "desc"):
+        response = client.get(f"/{path}/all?sort_by=name&sort_order={order}")
+        assert response.status_code == 200
+        names = [obj["spec"]["name"] for obj in response.json()[key]]
+        assert len(names) > 1
+        assert names == sorted(names, reverse=(order == "desc"))
+
+    first = client.get(f"/{path}/all?sort_by=name&page=1&limit=2").json()
+    second = client.get(f"/{path}/all?sort_by=name&page=2&limit=2").json()
+    paged = [obj["spec"]["name"] for obj in first[key] + second[key]]
+    assert paged == sorted(paged)
 
 
 def test_lineage_registry_all_via_rest(fastapi_test_app):
@@ -2482,3 +2548,37 @@ def test_validate_projects_does_not_swallow_base_exceptions():
     with patch.object(search, "list_all_projects", side_effect=KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
             search._validate_projects(["p"], MagicMock(), allow_cache=True)
+
+
+def test_openlineage_hides_lineage_from_user_without_projects(tmp_path):
+    """A user allowed no Feast project must see no lineage, not all of it."""
+    from fastapi import FastAPI
+
+    from feast.api.registry import rest as rest_module
+    from feast.openlineage.config import OpenLineageConfig, OpenLineageConsumerConfig
+    from feast.openlineage.store import OpenLineageStore
+    from feast.permissions import security_manager as sm_module
+
+    connection_string = f"sqlite:///{tmp_path}/lineage.db"
+    ol_store = OpenLineageStore(connection_string=connection_string)
+    ol_store.initialize()
+    ol_store.upsert_job("other-team", "secret_job", {"facets": {}})
+
+    feast_store = MagicMock()
+    feast_store.config.openlineage = OpenLineageConfig(
+        enabled=True,
+        consumer=OpenLineageConsumerConfig(
+            enabled=True, connection_string=connection_string
+        ),
+    )
+    app = FastAPI()
+    rest_module._register_openlineage_consumer(app, feast_store)
+
+    with (
+        patch.object(sm_module, "get_security_manager", return_value=MagicMock()),
+        patch.object(sm_module, "permitted_resources", return_value=[]),
+    ):
+        resp = TestClient(app).get("/lineage/openlineage/jobs")
+
+    assert resp.status_code == 200
+    assert resp.json()["jobs"] == []

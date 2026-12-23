@@ -74,6 +74,7 @@ ContainerConfigs k8s container settings for the server
 _Appears in:_
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -132,6 +133,7 @@ _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -280,9 +282,13 @@ _Appears in:_
 This enables annotation-driven integrations like OpenTelemetry auto-instrumentation,
 Istio sidecar injection, Vault agent injection, etc. |
 | `disableInitContainers` _boolean_ | Disable the 'feast repo initialization' initContainer |
-| `initImage` _string_ | InitImage overrides the image for init containers (feast-init, feast-apply).
+| `initImage` _string_ | InitImage overrides the image for init containers (feast-init, feast-apply, feast-pip-install).
 Resolution order: InitImage → FeastProjectDir.Packaged.Image → RELATED_IMAGE_FEATURE_SERVER → DefaultImage. |
+| `initContainerConfigs` _[InitContainerConfigs](#initcontainerconfigs)_ | InitContainerConfigs applies shared env/envFrom to feast-init, feast-apply, and feast-pip-install.
+Per-source env still wins on name conflict: feastProjectDir.git.env, server env (feast-apply),
+and runtime.pythonPackages.env (feast-pip-install). |
 | `runFeastApplyOnInit` _boolean_ | Runs feast apply on pod start to populate the registry. Defaults to true. Ignored when DisableInitContainers is true. |
+| `runtime` _[RuntimeConfig](#runtimeconfig)_ | Runtime installs runtime dependencies into FeatureStore pods at startup (see RuntimeConfig). |
 | `volumes` _[Volume](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volume-v1-core) array_ | Volumes specifies the volumes to mount in the FeatureStore deployment. A corresponding `VolumeMount` should be added to whichever feast service(s) require access to said volume(s). |
 | `scaling` _[ScalingConfig](#scalingconfig)_ | Scaling configures horizontal scaling for the FeatureStore deployment (e.g. HPA autoscaling).
 For static replicas, use spec.replicas instead. |
@@ -379,6 +385,22 @@ OR 'url."https://api:\${TOKEN}@github.com/".insteadOf': 'https://github.com/' |
 | `featureRepoPath` _string_ | FeatureRepoPath is the relative path to the feature repo subdirectory. Default is 'feature_repo'. |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
 | `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+
+
+#### InitContainerConfigs
+
+
+
+InitContainerConfigs configures env for FeatureStore init containers
+(feast-init, feast-apply, feast-pip-install).
+
+_Appears in:_
+- [FeatureStoreServices](#featurestoreservices)
+
+| Field | Description |
+| --- | --- |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core) array_ | Env is environment variables applied to feast-init, feast-apply, and feast-pip-install. |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core) array_ | EnvFrom sources environment variables for those init containers. |
 
 
 #### JobSpec
@@ -695,6 +717,43 @@ _Appears in:_
 | `batchIntervalSeconds` _integer_ | Seconds between batch flushes to the offline store. |
 
 
+#### OfflineServerConfigs
+
+
+
+OfflineServerConfigs creates a remote offline server for the feast service, with specified container configurations.
+
+_Appears in:_
+- [OfflineStore](#offlinestore)
+
+| Field | Description |
+| --- | --- |
+| `image` _string_ |  |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core)_ |  |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core)_ |  |
+| `imagePullPolicy` _[PullPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#pullpolicy-v1-core)_ |  |
+| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#resourcerequirements-v1-core)_ |  |
+| `nodeSelector` _map[string]string_ |  |
+| `tls` _[TlsConfigs](#tlsconfigs)_ |  |
+| `logLevel` _string_ | LogLevel sets the logging level for the server
+Allowed values: "debug", "info", "warning", "error", "critical". |
+| `metrics` _boolean_ | Metrics exposes Prometheus-compatible metrics for the Feast server when enabled. |
+| `dualStack` _boolean_ | DualStack binds the server to the IPv6 wildcard address instead of 0.0.0.0,
+which serves both IPv6 and IPv4 clients on Linux. Enable it on IPv6-only or dual-stack clusters.
+Unset or false binds 0.0.0.0 (IPv4 only) for every server that takes a host flag, including the registry's REST server. |
+| `volumeMounts` _[VolumeMount](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#volumemount-v1-core) array_ | VolumeMounts defines the list of volumes that should be mounted into the feast container.
+This allows attaching persistent storage, config files, secrets, or other resources
+required by the Feast components. Ensure that each volume mount has a corresponding
+volume definition in the Volumes field. |
+| `workerConfigs` _[WorkerConfigs](#workerconfigs)_ | WorkerConfigs defines the worker configuration for the Feast server.
+These options are primarily used for production deployments to optimize performance. |
+| `enableSqlEntityDf` _boolean_ | EnableSqlEntityDf allows clients to pass a SQL-string entity_df to the offline
+server's get_historical_features API. The query runs under the offline store's
+own credentials and is not restricted to the requested feature views' sources,
+so it is disabled by default. When enabled, its use additionally requires an
+admin-level (project UPDATE) permission at request time. |
+
+
 #### OfflineStore
 
 
@@ -706,7 +765,7 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `server` _[ServerConfigs](#serverconfigs)_ | Creates a remote offline server container |
+| `server` _[OfflineServerConfigs](#offlineserverconfigs)_ | Creates a remote offline server container |
 | `persistence` _[OfflineStorePersistence](#offlinestorepersistence)_ |  |
 
 
@@ -930,6 +989,7 @@ _Appears in:_
 - [ContainerConfigs](#containerconfigs)
 - [CronJobContainerConfigs](#cronjobcontainerconfigs)
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1000,6 +1060,23 @@ Default requested storage size depends on the associated service:
 - 10Gi for offline store
 - 5Gi for online store
 - 5Gi for registry |
+
+
+#### PythonPackagesConfig
+
+
+
+PythonPackagesConfig configures pip package installation at FeatureStore pod start.
+
+_Appears in:_
+- [RuntimeConfig](#runtimeconfig)
+
+| Field | Description |
+| --- | --- |
+| `packages` _string array_ | Packages is the list of pip requirements to install (PEP 508 / pip requirement strings).
+Entries must not start with "-" so they cannot be interpreted as installer options. |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envvar-v1-core) array_ | Env is environment variables for the feast-pip-install init container. |
+| `envFrom` _[EnvFromSource](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.30/#envfromsource-v1-core) array_ | EnvFrom sources environment variables for the feast-pip-install init container. |
 
 
 #### Registry
@@ -1120,6 +1197,20 @@ _Appears in:_
 | `tls` _[TlsRemoteRegistryConfigs](#tlsremoteregistryconfigs)_ |  |
 
 
+#### RuntimeConfig
+
+
+
+RuntimeConfig configures runtime dependency installation for FeatureStore pods.
+
+_Appears in:_
+- [FeatureStoreServices](#featurestoreservices)
+
+| Field | Description |
+| --- | --- |
+| `pythonPackages` _[PythonPackagesConfig](#pythonpackagesconfig)_ | PythonPackages installs pip packages at pod start onto PYTHONPATH. |
+
+
 #### ScalingConfig
 
 
@@ -1175,7 +1266,7 @@ _Appears in:_
 - [FeatureStoreServices](#featurestoreservices)
 - [LineageServerConfig](#lineageserverconfig)
 - [McpServerConfig](#mcpserverconfig)
-- [OfflineStore](#offlinestore)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [OnlineStore](#onlinestore)
 - [RegistryServerConfigs](#registryserverconfigs)
 
@@ -1268,6 +1359,7 @@ TlsConfigs configures server TLS for a feast service. in an openshift cluster, t
 
 _Appears in:_
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 
@@ -1302,6 +1394,7 @@ These settings control gunicorn worker processes for production deployments.
 
 _Appears in:_
 - [McpServerConfig](#mcpserverconfig)
+- [OfflineServerConfigs](#offlineserverconfigs)
 - [RegistryServerConfigs](#registryserverconfigs)
 - [ServerConfigs](#serverconfigs)
 

@@ -6,7 +6,7 @@
 
 Kinesis sources allow users to register Kinesis streams as data sources. Feast currently does not launch or monitor jobs to ingest data from Kinesis. Users are responsible for launching and monitoring their own ingestion jobs, which should write feature values to the online store through [FeatureStore.write_to_online_store](https://rtd.feast.dev/en/latest/index.html#feast.feature_store.FeatureStore.write_to_online_store). An example of how to launch such a job with Spark to ingest from Kafka can be found [here](https://github.com/feast-dev/feast/tree/master/sdk/python/feast/infra/contrib); by using a different plugin, the example can be adapted to Kinesis. Feast also provides functionality to write to the offline store using the `write_to_offline_store` functionality.
 
-Kinesis sources must have a batch source specified. The batch source will be used for retrieving historical features. Thus users are also responsible for writing data from their Kinesis streams to a batch data source such as a data warehouse table. When using a Kinesis source as a stream source in the definition of a feature view, a batch source doesn't need to be specified in the feature view definition explicitly.
+When using a Kinesis source in a `FeatureView`, specify a batch source on the `KinesisSource` for historical retrieval. Your ingestion job is responsible for writing the stream data to that batch source.
 
 ## Stream sources
 Streaming data sources are important sources of feature values. A typical setup with streaming data looks like:
@@ -19,13 +19,12 @@ Streaming data sources are important sources of feature values. A typical setup 
 
 ## Example
 ### Defining a Kinesis source
-Note that the Kinesis source has a batch source.
-```python
-from datetime import timedelta
 
-from feast import Field, FileSource, KinesisSource, stream_feature_view
+Set `region` to the AWS region that hosts your stream.
+
+```python
+from feast import FileSource, KinesisSource
 from feast.data_format import JsonFormat
-from feast.types import Float32
 
 driver_stats_batch_source = FileSource(
     name="driver_stats_source",
@@ -36,38 +35,39 @@ driver_stats_batch_source = FileSource(
 driver_stats_stream_source = KinesisSource(
     name="driver_stats_stream",
     stream_name="drivers",
+    region="us-east-1",
     timestamp_field="event_timestamp",
     batch_source=driver_stats_batch_source,
     record_format=JsonFormat(
         schema_json="driver_id integer, event_timestamp timestamp, conv_rate double, acc_rate double, created timestamp"
     ),
-    watermark_delay_threshold=timedelta(minutes=5),
 )
 ```
 
-### Using the Kinesis source in a stream feature view
-The Kinesis source can be used in a stream feature view.
+### Using the Kinesis source in a feature view
+
+Use a `FeatureView` to serve the rates written by your ingestion job. The Python SDK does not support `KinesisSource` as an input to `StreamFeatureView`.
+
 ```python
-@stream_feature_view(
+from datetime import timedelta
+
+from feast import Entity, FeatureView, Field, ValueType
+from feast.types import Float64, Int32
+
+driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT32)
+
+driver_hourly_stats = FeatureView(
+    name="driver_hourly_stats",
     entities=[driver],
-    ttl=timedelta(seconds=8640000000),
-    mode="spark",
+    ttl=timedelta(days=1),
     schema=[
-        Field(name="conv_percentage", dtype=Float32),
-        Field(name="acc_percentage", dtype=Float32),
+        Field(name="driver_id", dtype=Int32),
+        Field(name="conv_rate", dtype=Float64),
+        Field(name="acc_rate", dtype=Float64),
     ],
-    timestamp_field="event_timestamp",
     online=True,
     source=driver_stats_stream_source,
 )
-def driver_hourly_stats_stream(df: DataFrame):
-    from pyspark.sql.functions import col
-
-    return (
-        df.withColumn("conv_percentage", col("conv_rate") * 100.0)
-        .withColumn("acc_percentage", col("acc_rate") * 100.0)
-        .drop("conv_rate", "acc_rate")
-    )
 ```
 
 ### Ingesting data

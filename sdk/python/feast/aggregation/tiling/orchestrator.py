@@ -6,7 +6,7 @@ Engines (Spark, Ray, etc.) just need to convert to/from pandas.
 """
 
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 import pandas as pd
 
@@ -17,6 +17,35 @@ from feast.aggregation.tiling.base import (
 )
 
 
+def _hop_intervals_ms(timestamps: pd.Series, hop_size_ms: int) -> pd.Series:
+    """Start of the hop each timestamp falls in, in milliseconds since the epoch."""
+    # Measure from the epoch instead of reading the raw integers, which are only
+    # nanoseconds for datetime64[ns] (Arrow-backed frames are often datetime64[us]).
+    timestamps = pd.to_datetime(timestamps)
+    epoch = pd.Timestamp(0, tz=timestamps.dt.tz)
+    timestamp_ms = (timestamps - epoch) // pd.Timedelta(milliseconds=1)
+    return (timestamp_ms // hop_size_ms) * hop_size_ms
+
+
+def compute_hop_range(
+    timestamps: pd.Series, hop_size: timedelta
+) -> Optional[Tuple[int, int]]:
+    """
+    First and last hop covered by ``timestamps``, for ``apply_sawtooth_window_tiling``.
+
+    Engines that tile partitions of the data separately pass the range of the
+    whole input as ``hop_range``, so every partition uses the same hop grid.
+
+    Returns:
+        ``(first_hop_ms, last_hop_ms)``, or None if there are no timestamps.
+    """
+    hops = _hop_intervals_ms(timestamps, int(hop_size.total_seconds() * 1000))
+    hops = hops.dropna()
+    if hops.empty:
+        return None
+    return int(hops.min()), int(hops.max())
+
+
 def apply_sawtooth_window_tiling(
     df: pd.DataFrame,
     aggregations: List[Aggregation],
@@ -24,6 +53,7 @@ def apply_sawtooth_window_tiling(
     timestamp_col: str,
     window_size: timedelta,
     hop_size: timedelta,
+    hop_range: Optional[Tuple[int, int]] = None,
 ) -> pd.DataFrame:
     """
     Generate cumulative tiles.
@@ -39,6 +69,10 @@ def apply_sawtooth_window_tiling(
         timestamp_col: Timestamp column name
         window_size: Size of the time window
         hop_size: Size of hop intervals for tiling
+        hop_range: ``(first_hop_ms, last_hop_ms)`` to build the hop grid over,
+            from ``compute_hop_range``. The grid always covers ``df`` as well.
+            Pass the range of the whole input when tiling it in parts, so that
+            each entity's tiles run to the same last hop as in one pass.
 
     Returns:
         Pandas DataFrame with cumulative tiles
@@ -46,18 +80,9 @@ def apply_sawtooth_window_tiling(
     if df.empty:
         return df
 
-    # Step 1: Add hop interval column
+    # Step 1: Add hop interval column (inclusive lower boundaries, in ms)
     hop_size_ms = int(hop_size.total_seconds() * 1000)
-
-    # Convert timestamp to milliseconds. Measure from the epoch instead of
-    # reading the raw integers, which are only nanoseconds for datetime64[ns]
-    # (Arrow-backed frames are often datetime64[us]).
-    timestamps = pd.to_datetime(df[timestamp_col])
-    epoch = pd.Timestamp(0, tz=timestamps.dt.tz)
-    timestamp_ms = (timestamps - epoch) // pd.Timedelta(milliseconds=1)
-
-    # Compute hop interval (inclusive lower boundaries)
-    df["_hop_interval"] = (timestamp_ms // hop_size_ms) * hop_size_ms
+    df["_hop_interval"] = _hop_intervals_ms(df[timestamp_col], hop_size_ms)
 
     # Step 2: Group by entity keys + hop interval and aggregate
     agg_dict: Dict[str, Tuple[str, Union[str, Callable[[Any], Any]]]] = {}
@@ -119,11 +144,19 @@ def apply_sawtooth_window_tiling(
         col for col in result.columns if col not in group_by_keys + ["_hop_interval"]
     ]
 
-    if ir_columns:
+    if ir_columns and not result.empty:
         # Generate a complete grid of hop intervals for forward-filling
         # This ensures we have tiles even where no data exists
         min_hop = result["_hop_interval"].min()
         max_hop = result["_hop_interval"].max()
+        if hop_range is not None:
+            if hop_range[0] % hop_size_ms or hop_range[1] % hop_size_ms:
+                raise ValueError(
+                    f"hop_range {hop_range} is not aligned to the hop size of "
+                    f"{hop_size_ms} ms; compute it with compute_hop_range."
+                )
+            min_hop = min(min_hop, hop_range[0])
+            max_hop = max(max_hop, hop_range[1])
         all_hops = range(int(min_hop), int(max_hop) + hop_size_ms, hop_size_ms)
 
         # Create cumulative tiles for each entity

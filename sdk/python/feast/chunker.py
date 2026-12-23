@@ -1,8 +1,14 @@
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Optional
 
 import pandas as pd
+
+# Han and Japanese kana are written without spaces between words: count each
+# character as one word, otherwise a whole paragraph is a single "word".
+_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+_WORD_RE = re.compile(f"[{_UNSPACED}]|[^\\s{_UNSPACED}]+")
 
 
 @dataclass
@@ -116,7 +122,7 @@ class TextChunker(BaseChunker):
     def _chunk_by_words(
         self, text: str, source_id: str, source_column: str
     ) -> list[dict]:
-        words = text.split()
+        words = list(_WORD_RE.finditer(text))
         chunks = []
 
         step = self.config.chunk_size - self.config.chunk_overlap
@@ -133,7 +139,10 @@ class TextChunker(BaseChunker):
             if len(chunk_words) < self.config.min_chunk_size:
                 continue
 
-            chunk_text = " ".join(chunk_words)
+            # Slice the original text so unspaced scripts are not split by spaces.
+            chunk_text = " ".join(
+                text[chunk_words[0].start() : chunk_words[-1].end()].split()
+            )
             if self.config.max_chunk_chars:
                 chunk_text = chunk_text[: self.config.max_chunk_chars]
 

@@ -222,14 +222,39 @@ def get_consumer_router(
             offset=offset,
             namespaces=ns_filter if not namespace else None,
         )
-        return {"events": events, "total": len(events)}
+        total = store.count_events(
+            namespace=namespace,
+            job_name=job_name,
+            namespaces=ns_filter if not namespace else None,
+        )
+        return {"events": events, "total": total}
 
     @router.get("/lineage/openlineage/jobs")
-    def list_jobs():
-        """List all jobs from all OpenLineage producers."""
+    def list_jobs(
+        limit: int = Query(50, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        search: Optional[str] = Query(None),
+    ):
+        """List jobs from all OpenLineage producers (paginated).
+
+        Search and the hidden-job (``unknown`` stub) filter are applied in the
+        store before pagination, so a match on any page is found and ``total``
+        reflects the filtered result set.
+        """
         ns_filter = _get_namespace_filter(get_allowed_namespaces)
-        jobs = store.get_jobs(namespaces=ns_filter)
-        return {"jobs": jobs}
+        jobs = store.get_jobs(
+            namespaces=ns_filter,
+            limit=limit,
+            offset=offset,
+            search=search,
+            exclude_unknown=True,
+        )
+        total = store.count_jobs(
+            namespaces=ns_filter,
+            search=search,
+            exclude_unknown=True,
+        )
+        return {"jobs": jobs, "total": total}
 
     @router.get("/lineage/openlineage/datasets")
     def list_datasets():
@@ -297,6 +322,7 @@ def get_consumer_router(
         or matching dataSource URIs).
         """
         ns_filter = _get_namespace_filter(get_allowed_namespaces)
+        allowed_namespaces = ns_filter
         if namespace:
             if ns_filter is not None and namespace not in ns_filter:
                 return {"nodes": [], "edges": [], "symlinks": []}
@@ -360,6 +386,21 @@ def get_consumer_router(
 
         edges = store.get_all_lineage_edges(namespaces=ns_filter)
         symlinks = store.get_all_symlinks()
+        if allowed_namespaces is not None:
+            # A link is only shown when both of its ends are in namespaces the
+            # caller may see, so it cannot reveal another team's datasets.
+            allowed = set(allowed_namespaces)
+            edges = [
+                e
+                for e in edges
+                if e["source_namespace"] in allowed and e["target_namespace"] in allowed
+            ]
+            symlinks = [
+                sl
+                for sl in symlinks
+                if sl["dataset_namespace"] in allowed
+                and sl["linked_namespace"] in allowed
+            ]
         for sl in symlinks:
             edges.append(
                 {
@@ -513,7 +554,8 @@ def get_consumer_router(
             try:
                 return ns_callable()
             except Exception:
-                return None
+                # Fail closed: a broken RBAC check must not expose every namespace.
+                return []
         return None
 
     return router

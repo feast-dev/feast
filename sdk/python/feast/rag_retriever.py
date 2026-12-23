@@ -223,22 +223,46 @@ class FeastRAGRetriever(RagRetriever):
             )
 
             # Process retrieved documents up to n_docs
-            emb_array = np.array([])
-            if num_retrieved > 0:
-                emb_array = np.array(
-                    [np.asarray(emb, dtype=np.float32) for emb in embeddings]
-                )
-                if emb_array.ndim == 1:  # Reshape if it's a flat array
-                    emb_array = emb_array.reshape(num_retrieved, -1)
+            row_embeddings: list[np.ndarray] = []
+            if num_retrieved > 0 and len(embeddings) > 0:
+                if all(emb is not None and np.ndim(emb) == 0 for emb in embeddings):
+                    flat = np.asarray(embeddings, dtype=np.float32).reshape(
+                        num_retrieved, -1
+                    )
+                    row_embeddings = list(flat)
+                else:
+                    inferred_dim = next(
+                        (
+                            len(emb)
+                            for emb in embeddings
+                            if emb is not None and np.ndim(emb) >= 1 and len(emb) > 0
+                        ),
+                        emb_dim,
+                    )
+                    for emb in embeddings:
+                        if emb is None:
+                            row_embeddings.append(
+                                np.zeros(inferred_dim, dtype=np.float32)
+                            )
+                        else:
+                            arr = np.asarray(emb, dtype=np.float32)
+                            if arr.size == 0:
+                                arr = np.zeros(inferred_dim, dtype=np.float32)
+                            row_embeddings.append(arr)
 
             for k in range(n_docs):
                 if k < num_retrieved:
                     # Append actual retrieved data
                     current_query_texts.append(texts[k])
-                    current_query_embeddings.append(emb_array[k])
+                    if k < len(row_embeddings):
+                        current_query_embeddings.append(row_embeddings[k])
+                    else:
+                        current_query_embeddings.append(
+                            np.zeros(emb_dim, dtype=np.float32)
+                        )
                     try:
                         current_query_ids.append(int(ids[k]))
-                    except (ValueError, TypeError):
+                    except (IndexError, ValueError, TypeError):
                         current_query_ids.append(-1)  # Use placeholder for invalid IDs
                 else:
                     # Pad with empty/zero values if fewer than n_docs were found

@@ -180,9 +180,9 @@ func createFeatureStoreVolumeResource(resourceName string, image string, pullPol
 			Services: &feastdevv1.FeatureStoreServices{
 				Volumes: []corev1.Volume{volume},
 				OfflineStore: &feastdevv1.OfflineStore{
-					Server: &feastdevv1.ServerConfigs{
+					Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 						ContainerConfigs: feastdevv1.ContainerConfigs{},
-					},
+					}},
 				},
 				OnlineStore: &feastdevv1.OnlineStore{
 					Server: &feastdevv1.ServerConfigs{
