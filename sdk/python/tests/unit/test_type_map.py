@@ -18,7 +18,9 @@ from feast.type_map import (
     _python_list_to_map_list_proto,
     _python_value_to_map_key_proto,
     arrow_to_pg_type,
+    convert_scalar_column,
     feast_value_type_to_pa,
+    feast_value_type_to_pandas_type,
     feast_value_type_to_python_type,
     mssql_to_feast_value_type,
     pa_to_athena_value_type,
@@ -3074,3 +3076,14 @@ def test_float_collections_accept_integers(value_type, expected_field, values):
     assert len(protos) == 1
     assert protos[0].WhichOneof("val") == expected_field
     assert sorted(getattr(protos[0], expected_field).val) == [1.0, 2.0]
+
+
+def test_convert_scalar_column_keeps_bytes_unchanged():
+    values = [b"ab\x00\x00", b"\xff\x00\x01", None, b"", b"a longer value"]
+    series = pd.Series(values, dtype=object)
+
+    result = convert_scalar_column(
+        series, ValueType.BYTES, feast_value_type_to_pandas_type(ValueType.BYTES)
+    )
+
+    assert result.tolist() == values
