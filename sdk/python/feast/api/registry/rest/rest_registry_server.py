@@ -131,6 +131,10 @@ class RestRegistryServer:
                     "status_code": 403,
                     "detail": str(exc),
                     "error_type": "FeastPermissionError",
+                    # Stable discriminator for clients: "ACCESS_DENIED" for an
+                    # ordinary denial, "PROJECT_PERMISSIONS_NOT_CONFIGURED" when
+                    # the project simply has no permissions to enforce.
+                    "error_code": getattr(exc, "error_code", "ACCESS_DENIED"),
                 },
             )
 

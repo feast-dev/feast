@@ -16,7 +16,7 @@ import sys
 import time
 from collections import Counter
 from datetime import timedelta
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,6 +28,7 @@ from feast.errors import PushSourceNotFoundException
 from feast.feature_server import get_app
 from feast.feature_store import FeatureStore
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+from feast.infra.registry.registry import Registry
 from feast.online_response import OnlineResponse
 from feast.protos.feast.serving.ServingService_pb2 import (
     FeatureList,
@@ -37,6 +38,7 @@ from feast.protos.feast.serving.ServingService_pb2 import (
 )
 from feast.protos.feast.types.Value_pb2 import Value
 from feast.repo_config import RepoConfig
+from feast.tracing import setup_tracing, start_mlflow_tracing, tracing_requested
 from feast.types import Float32, Int64, String, ValueType
 from feast.utils import _utc_now
 from tests.foo_provider import FooProvider
@@ -141,6 +143,57 @@ def test_get_online_features_async_supported(async_online_read, mock_fs_factory)
     client.post("/get-online-features", json=get_online_features_body())
     assert fs.get_online_features.call_count == int(not async_online_read)
     assert fs.get_online_features_async.await_count == int(async_online_read)
+
+
+def test_feature_endpoints_are_traced_and_join_caller_trace(
+    mock_fs_factory, monkeypatch
+):
+    # A stand-in for mlflow: the real one imports IPython, whose sqlite
+    # "timestamp" converter breaks the SQLite online store in later tests.
+    fake_mlflow = MagicMock()
+    monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
+    monkeypatch.setitem(sys.modules, "mlflow.tracing", fake_mlflow.tracing)
+    app = get_app(mock_fs_factory(online_read=False))
+    app.state.mlflow_tracing = True  # set by setup_tracing() in the lifespan
+    traceparent = f"00-{'ab' * 16}-{'cd' * 8}-01"
+    client = TestClient(app)
+
+    client.post(
+        "/get-online-features",
+        json=get_online_features_body(),
+        headers={"traceparent": traceparent},
+    )
+    client.post("/push", json=push_body())
+
+    set_parent = fake_mlflow.tracing.set_tracing_context_from_http_request_headers
+    assert set_parent.call_args.args[0]["traceparent"] == traceparent
+    # /push is not one of the traced endpoints.
+    assert [c.args[0] for c in fake_mlflow.start_span.call_args_list] == [
+        "POST /get-online-features"
+    ]
+
+
+def test_tracing_is_off_when_config_has_no_mlflow_block():
+    assert tracing_requested(SimpleNamespace(config=SimpleNamespace())) is False
+
+
+def test_tracing_warns_when_mlflow_is_too_old(monkeypatch):
+    # MLflow 2: mlflow.tracing has no distributed tracing API.
+    monkeypatch.setitem(sys.modules, "mlflow", ModuleType("mlflow"))
+    monkeypatch.setitem(sys.modules, "mlflow.tracing", ModuleType("mlflow.tracing"))
+    with patch("feast.tracing.logger") as log:
+        assert start_mlflow_tracing() is False
+    assert "needs MLflow 3.9 or later" in log.warning.call_args.args[0]
+
+
+def test_tracing_warns_when_mlflow_is_not_enabled():
+    mlflow_cfg = SimpleNamespace(enabled=False, enable_distributed_tracing=True)
+    with patch("feast.tracing.logger") as log:
+        assert (
+            setup_tracing(SimpleNamespace(config=SimpleNamespace(mlflow=mlflow_cfg)))
+            is False
+        )
+    assert "mlflow.enabled: true" in log.warning.call_args.args[0]
 
 
 @pytest.mark.parametrize(
@@ -857,6 +910,25 @@ def store_and_client(tmp_path):
         yield store, TestClient(get_app(store), raise_server_exceptions=False)
     finally:
         store.teardown()
+
+
+def test_registry_refresh_reads_the_registry_store_once(
+    store_and_client: tuple[FeatureStore, TestClient],
+) -> None:
+    """A registry refresh must fetch the registry from its store only once."""
+    store, client = store_and_client
+    registry = store.registry
+    assert isinstance(registry, Registry)
+    registry_store = registry._registry_store
+    with (
+        patch.object(
+            registry_store,
+            "get_registry_proto",
+            wraps=registry_store.get_registry_proto,
+        ) as get_registry_proto,
+        client,
+    ):
+        assert get_registry_proto.call_count == 1
 
 
 @pytest.mark.parametrize("non_finite", [float("inf"), float("-inf")])

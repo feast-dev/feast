@@ -21,11 +21,11 @@ from typing import (
     Set,
     Tuple,
     Union,
-    cast,
 )
 
 import pandas as pd
 import pyarrow
+import pyarrow.compute
 from dateutil.tz import tzlocal
 from google.protobuf.timestamp_pb2 import Timestamp
 
@@ -512,8 +512,9 @@ def _columns_to_proto_values(
             # column's time zone, which ZONED_TIMESTAMP stores; to_pylist() keeps
             # tz-aware datetime values. It also turns an integer column that has nulls
             # into float64, which rounds values above 2**53; to_pylist() keeps them exact.
-            keep_python_values = value_type == ValueType.ZONED_TIMESTAMP or (
-                array.null_count > 0 and pyarrow.types.is_integer(array.type)
+            # The same goes for the elements of an integer list column.
+            keep_python_values = (
+                value_type == ValueType.ZONED_TIMESTAMP or _has_null_integers(array)
             )
             values = (
                 array.to_pylist()
@@ -524,6 +525,21 @@ def _columns_to_proto_values(
         elif not allow_missing:
             raise ValueError(f"Column {column} not found in table")
     return result
+
+
+def _has_null_integers(
+    array: Union[pyarrow.Array, pyarrow.ChunkedArray],
+) -> bool:
+    """Whether `array` is an integer column, or a list of integers, with a null integer."""
+    if pyarrow.types.is_integer(array.type):
+        return array.null_count > 0
+    if (
+        pyarrow.types.is_list(array.type)
+        or pyarrow.types.is_large_list(array.type)
+        or pyarrow.types.is_fixed_size_list(array.type)
+    ) and pyarrow.types.is_integer(array.type.value_type):
+        return pyarrow.compute.list_flatten(array).null_count > 0
+    return False
 
 
 def _build_entity_keys(
@@ -622,7 +638,7 @@ def _convert_arrow_fv_to_proto(
     # Convert created_timestamps if they exist
     if feature_view.batch_source.created_timestamp_column:
         created_timestamps = [
-            _coerce_datetime(val)
+            None if pd.isna(val) else _coerce_datetime(val)
             for val in pd.to_datetime(
                 table.column(
                     feature_view.batch_source.created_timestamp_column
@@ -889,7 +905,7 @@ def _augment_response_with_on_demand_transforms(
     requested_on_demand_feature_views: List["OnDemandFeatureView"],
     full_feature_names: bool,
     feature_types: Optional[Dict[str, "ValueType"]] = None,
-):
+) -> Set[str]:
     """Computes on demand feature values and adds them to the result rows.
 
     Assumes that 'online_features_response' already contains the necessary request data and input feature
@@ -903,6 +919,9 @@ def _augment_response_with_on_demand_transforms(
         full_feature_names: A boolean that provides the option to add the feature view prefixes to the feature names,
             changing them from the format "feature" to "feature_view__feature" (e.g., "daily_transactions" changes to
             "customer_fv__daily_transactions").
+
+    Returns:
+        The names of the on demand feature values added to the result rows.
     """
     from feast.online_response import OnlineResponse
 
@@ -964,7 +983,7 @@ def _augment_response_with_on_demand_transforms(
                     )
                 elif odfv.mode in {"pandas", "substrait"}:
                     if initial_response_arrow is None:
-                        initial_response_arrow = initial_response.to_arrow()
+                        initial_response_arrow = initial_response._to_arrow()
                     initial_response_arrow = _apply_aggregations_to_response(
                         initial_response_arrow,
                         odfv.aggregations,
@@ -1012,11 +1031,11 @@ def _augment_response_with_on_demand_transforms(
                     if k not in undeclared_columns
                 }
                 transformed_features_dict: Dict[str, List[Any]] = odfv.transform_dict(
-                    odfv_input_dict
+                    odfv_input_dict, full_feature_names
                 )
             elif odfv.mode in {"pandas", "substrait"}:
                 if initial_response_arrow is None:
-                    initial_response_arrow = initial_response.to_arrow()
+                    initial_response_arrow = initial_response._to_arrow()
                 odfv_input_arrow = initial_response_arrow
                 if odfv.mode == "pandas":
                     odfv_input_arrow = initial_response_arrow.select(
@@ -1054,7 +1073,14 @@ def _augment_response_with_on_demand_transforms(
             selected_subset = [f for f in transformed_columns if f in _feature_refs]
 
             proto_values = []
-            schema_dict = {k.name: k.dtype for k in odfv.schema}
+            schema_dict = {
+                (
+                    odfv._get_projected_feature_name(k.name)
+                    if full_feature_names
+                    else k.name
+                ): k.dtype
+                for k in odfv.schema
+            }
             for selected_feature in selected_subset:
                 feature_vector = transformed_features[selected_feature]
                 selected_feature_type = schema_dict.get(selected_feature, None)
@@ -1091,6 +1117,8 @@ def _augment_response_with_on_demand_transforms(
                         event_timestamps=[Timestamp()] * len(proto_values[feature_idx]),
                     )
                 )
+
+    return odfv_result_names
 
 
 def _get_entity_maps(
@@ -1143,21 +1171,14 @@ def _get_table_entity_values(
     entity_name_to_join_key_map: Dict[str, str],
     join_key_proto_values: Dict[str, List[ValueProto]],
 ) -> Dict[str, List[ValueProto]]:
-    # The correct join_keys expected by the OnlineStore for this Feature View.
-    table_join_keys = [
-        entity_name_to_join_key_map[entity_name] for entity_name in table.entities
-    ]
-
-    # If the FeatureView has a Projection then the join keys may be aliased.
-    alias_to_join_key_map = {v: k for k, v in table.projection.join_key_map.items()}
-
-    # Subset to columns which are relevant to this FeatureView and
-    # give them the correct names.
-    entity_values = {
-        alias_to_join_key_map.get(k, k): v
-        for k, v in join_key_proto_values.items()
-        if alias_to_join_key_map.get(k, k) in table_join_keys
-    }
+    # Another projection may use the original join key in the same request.
+    # Select only this projection's input for each online store key.
+    entity_values = {}
+    for entity_name in table.entities:
+        join_key = entity_name_to_join_key_map[entity_name]
+        request_key = table.projection.join_key_map.get(join_key, join_key)
+        if request_key in join_key_proto_values:
+            entity_values[join_key] = join_key_proto_values[request_key]
     return entity_values
 
 
@@ -1970,6 +1991,83 @@ def _populate_response_from_feature_data(
         )
 
 
+SEQUENCE_TIMESTAMPS_SUFFIX = "__timestamps"
+
+
+def _populate_response_from_sequence_data(
+    requested_features: List[str],
+    sequences: List[List[Tuple[datetime, Dict[str, ValueProto]]]],
+    indexes: Iterable[List[int]],
+    online_features_response: GetOnlineFeaturesResponse,
+    full_feature_names: bool,
+    table: "FeatureView",
+    output_len: int,
+    include_feature_view_version_metadata: bool,
+    as_lists: bool,
+):
+    """Populate the GetOnlineFeaturesResponse from online_read_sequence events.
+
+    Without ``as_lists``, each entity gets the first event's values, like an
+    ``online_read`` row. With ``as_lists``, each feature value is the list of
+    the feature's values across the events, in read order, followed by a
+    ``"<feature>__timestamps"`` column listing each event's time. Entities
+    without events get null values and NOT_FOUND.
+    """
+    if not as_lists:
+        read_rows: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = [
+            events[0] if events else (None, None) for events in sequences
+        ]
+        _populate_response_from_feature_data(
+            requested_features,
+            read_rows,
+            indexes,
+            online_features_response,
+            full_feature_names,
+            table,
+            output_len,
+            include_feature_view_version_metadata,
+        )
+        return
+
+    columns = []
+    for name in requested_features:
+        columns += [name, name + SEQUENCE_TIMESTAMPS_SUFFIX]
+
+    read_rows = []
+    for events in sequences:
+        if not events:
+            read_rows.append((None, None))
+            continue
+        timestamps = ValueProto(
+            list_val=RepeatedValueProto(
+                val=[
+                    ValueProto(unix_timestamp_val=int(ts.timestamp()))
+                    for ts, _ in events
+                ]
+            )
+        )
+        row: Dict[str, ValueProto] = {}
+        for name in requested_features:
+            row[name] = ValueProto(
+                list_val=RepeatedValueProto(
+                    val=[values.get(name, ValueProto()) for _, values in events]
+                )
+            )
+            row[name + SEQUENCE_TIMESTAMPS_SUFFIX] = timestamps
+        read_rows.append((events[0][0], row))
+
+    _populate_response_from_feature_data(
+        columns,
+        read_rows,
+        indexes,
+        online_features_response,
+        full_feature_names,
+        table,
+        output_len,
+        include_feature_view_version_metadata,
+    )
+
+
 def has_all_tags(
     object_tags: dict[str, str], requested_tags: Optional[dict[str, str]] = None
 ) -> bool:
@@ -1979,22 +2077,25 @@ def has_all_tags(
 
 
 def tags_list_to_dict(
-    tags_list: Optional[list[str]] = None,
+    tags_list: Optional[Sequence[str]] = None, *, strict: bool = False
 ) -> Optional[dict[str, str]]:
     if not tags_list:
         return None
     tags_dict: dict[str, str] = {}
     for tags_str in tags_list:
-        tags_dict.update(tags_str_to_dict(tags_str))
+        tags_dict.update(tags_str_to_dict(tags_str, strict=strict))
     return tags_dict
 
 
-def tags_str_to_dict(tags: str = "") -> dict[str, str]:
+def tags_str_to_dict(tags: str = "", *, strict: bool = False) -> dict[str, str]:
     tags_list = tags.strip().strip("()").replace('"', "").replace("'", "").split(",")
+    pairs = [tag.partition(":") for tag in tags_list]
+    if strict and any(not separator or not key.strip() for key, separator, _ in pairs):
+        raise ValueError("Tags must use key:value syntax with a non-empty key.")
     return {
         key.strip(): value.strip()
         for key, value in dict(
-            cast(tuple[str, str], tag.split(":", 1)) for tag in tags_list if ":" in tag
+            (key, value) for key, separator, value in pairs if separator
         ).items()
     }
 

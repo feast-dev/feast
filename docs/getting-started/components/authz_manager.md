@@ -29,7 +29,8 @@ When deploying Feast using the [Feast operator](../../../infra/feast-operator/do
 
 This follows an **"Authenticated by Default, Authorized Gradually"** security model:
 - All Feast endpoints require a valid Kubernetes bearer token by default.
-- If no explicit `Permission` objects are defined (via `permissions.py` + `feast apply`), **all authenticated users are granted full access**. A warning is logged to remind administrators to define fine-grained permissions.
+- If **no** `Permission` objects are defined anywhere in the registry (via `permissions.py` + `feast apply`), **all authenticated users are granted full access**. A warning is logged to remind administrators to define fine-grained permissions.
+- Once any project defines permissions, the registry is treated as enforcing RBAC. A project with no permissions of its own then falls back to the **server project's** permissions, and the request is denied if neither grants access — so an unconfigured or newly created project is **not** implicitly open. To intentionally leave a project open, apply a `Permission` with the default `AllowAll` policy rather than relying on the absence of permissions. See [Shared and multi-project registries](../architecture/rbac.md#shared-and-multi-project-registries).
 - Unauthenticated requests are rejected.
 
 This ensures that Feast deployments are never accidentally exposed without authentication, while allowing teams to incrementally adopt fine-grained RBAC.

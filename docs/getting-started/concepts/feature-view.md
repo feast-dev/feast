@@ -83,6 +83,23 @@ user_interactions = FeatureView(
 )
 ```
 
+When you run `feast materialize` or `feast materialize-incremental`, a sequence-mode feature view keeps every event in the time range, not only the latest one per entity. Feast keeps the newest `max_length` events per entity and appends them to the online store. The online store then drops events older than `max_age` and keeps the newest `max_length` for each entity it writes to. Running the same time range again adds no duplicates.
+
+Materializing sequence-mode feature views works with the local, Ray, Spark and Flink compute engines, and needs an online store that supports append writes (currently Redis). Other combinations fail before any data is read.
+
+To read the last N events per entity, pass `sequence_length` to `get_online_features`. Each feature value is then a list, and a `<feature>__timestamps` list holds the event time of each value. Every feature of a feature view gets the same timestamps list. `sequence_offset` skips events for paging, and `sequence_order` is `"desc"` (newest first, the default) or `"asc"`. Without `sequence_length`, a sequence-mode feature view returns its newest event. Feature views without sequence mode in the same request return their latest value; only a request where no feature view uses sequence mode raises an error when `sequence_length` is above 1. The feature view's `ttl` sets one status for the whole list, from the first event in it (the newest with `"desc"`), and doesn't remove older events from the list. `max_age` is what drops old events. The [Python feature server](../../reference/feature-servers/python-feature-server.md) accepts the same fields.
+
+```python
+response = store.get_online_features(
+    features=["user_interactions:item_id"],
+    entity_rows=[{"user_id": "u123"}],
+    sequence_length=20,
+).to_dict()
+# {"user_id": ["u123"],
+#  "item_id": [["i9", "i4", ...]],
+#  "item_id__timestamps": [[datetime(...), datetime(...), ...]]}
+```
+
 {% hint style="warning" %}
 Sequence configuration is currently an experimental registry contract. Online stores continue to use their existing latest-value behavior until they explicitly implement sequence append, retrieval, and eviction support.
 {% endhint %}
@@ -263,18 +280,22 @@ This enables data scientists to easily impact the online feature retrieval path.
 5. Verify with `get_online_features` on dev branch that the transformation correctly outputs online features
 6. Submit a pull request to the staging / prod branches which impact production traffic
 
+In this example, `driver_hourly_stats_view` is an existing `FeatureView` with a `conv_rate` field.
+
 ```python
+import pandas as pd
+
 from feast import Field, RequestSource
 from feast.on_demand_feature_view import on_demand_feature_view
-from feast.types import Float64
+from feast.types import Float64, Int64
 
 # Define a request data source which encodes features / information only
 # available at request time (e.g. part of the user initiated HTTP request)
 input_request = RequestSource(
     name="vals_to_add",
     schema=[
-        Field(name="val_to_add", dtype=PrimitiveFeastType.INT64),
-        Field(name="val_to_add_2": dtype=PrimitiveFeastType.INT64),
+        Field(name="val_to_add", dtype=Int64),
+        Field(name="val_to_add_2", dtype=Int64),
     ]
 )
 

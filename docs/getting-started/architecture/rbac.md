@@ -37,7 +37,17 @@ The RBAC system in Feast uses a permission model that defines the following conc
 - **Action**: A logical operation performed on a resource, such as Create, Describe, Update, Delete, Read, or write operations.
 - **Policy**: A set of rules that enforce authorization decisions on resources. The polices are based on user roles or groups or namespaces or combined.
 
+## Shared and Multi-Project Registries
 
+A single registry server can host many projects, and permissions are defined **per project**. Each request is authorized against the project it targets, so the request's project determines which `Permission` objects apply.
+
+Because the project is supplied by the client, the absence of permissions on a project cannot be treated as "open" once the registry is used for access control — otherwise a user could escape enforcement simply by targeting a project that has none (for example a newly created one). Feast therefore applies the following rules:
+
+- **No permissions anywhere in the registry**: the registry is considered unconfigured, and all authenticated users are granted full access (a warning is logged). This preserves backward compatibility and gradual adoption.
+- **At least one project defines permissions**: the registry is considered to be enforcing RBAC. A project that defines no permissions of its own falls back to the **server project's** permissions (the project the registry server was started with). If neither the target project nor the server project grants access, the request is **denied**.
+- **Intentionally open projects**: to leave a specific project open to all authenticated users, apply a `Permission` with the default `AllowAll` policy to that project. Do not rely on the absence of permissions to mean "open".
+
+This ensures that enabling RBAC on any project cannot be bypassed by reading from or writing to a project that has no permissions of its own.
 
 ## Authorization Architecture
 

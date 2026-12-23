@@ -108,6 +108,13 @@ for more details and the full MCP configuration reference.
 A remote registry lets multiple `FeatureStore` CRs (e.g. in different namespaces or teams)
 share a single registry. One CR owns the registry; the others point at it.
 
+{% hint style="info" %}
+**Cross-cluster DR:** `feastRef` / remote hostname couples consumers to another cluster’s
+registry Service. For multi-site standby clusters, prefer **`registry.local` with the same
+SQL database** on every site so failover does not depend on the primary cluster. See
+[Multi-Site Cross-Kubernetes Cluster Setup](../multi-site-cross-cluster-setup.md).
+{% endhint %}
+
 ### Using a hostname
 
 Point at any existing Feast registry server endpoint:

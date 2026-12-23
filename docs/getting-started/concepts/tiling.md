@@ -245,7 +245,9 @@ customer_features = StreamFeatureView(
 ### Compute Engine Requirements
 
 - **Spark Compute Engine**: Fully supported for streaming and batch
-- **Ray Compute Engine**: Fully supported for streaming and batch
+- **Ray Compute Engine**: Fully supported for streaming and batch; tiled windows
+  run distributed per entity (`groupby().map_groups()`). See the
+  [Ray engine reference](../../reference/compute-engine/ray.md#windowed-aggregations-tiling).
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---
@@ -260,7 +262,8 @@ Tiling in Feast uses a **simple, pure pandas architecture** that works with any 
 ┌─────────────────┐
 │ Engine DataFrame│ (Spark/Ray/etc)
 └────────┬────────┘
-         │ .toPandas() / .to_pandas()
+         │ Spark: groupBy(entity keys).applyInPandas(), on the executors
+         │ Ray: .to_pandas()
          ▼
 ┌─────────────────┐
 │ Pandas DataFrame│
@@ -277,12 +280,18 @@ Tiling in Feast uses a **simple, pure pandas architecture** that works with any 
 │   Windowed      │ (pandas with final aggregations)
 │ Aggregations    │
 └────────┬────────┘
-         │ spark.createDataFrame() / ray.from_pandas()
+         │ Spark: applyInPandas() output schema / Ray: ray.from_pandas()
          ▼
 ┌─────────────────┐
 │ Engine DataFrame│
 └─────────────────┘
 ```
+
+On Spark, the pandas steps run on the executors, one entity at a time, so the
+input never has to fit in driver memory. Before tiling, Spark reads the earliest
+and latest event timestamp of the input, and every entity is tiled over that
+range of hops (the orchestrator's `hop_range` argument). This gives the same
+result as tiling the whole input at once.
 
 
 ## Summary

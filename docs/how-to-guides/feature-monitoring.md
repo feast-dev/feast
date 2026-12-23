@@ -125,7 +125,8 @@ Usage: feast monitor run [OPTIONS]
 
 Options:
   -p, --project TEXT         Feast project name (defaults to feature_store.yaml)
-  -v, --feature-view TEXT    Feature view name (omit for all)
+  -v, --feature-view TEXT    Feature view name for batch metrics (omit for all)
+  -s, --feature-service TEXT Feature service name for log metrics
   -f, --feature-name TEXT    Feature name(s), repeatable (omit for all)
   --start-date TEXT          Start date YYYY-MM-DD (omit for auto-detect)
   --end-date TEXT            End date YYYY-MM-DD (omit for auto-detect)
@@ -141,20 +142,18 @@ If your feature services have logging configured, you can compute metrics from t
 
 ### Setting up feature service logging
 
-In your feature definitions:
+This example configures `driver_service` to log to a local directory. It assumes you have already defined the `driver_stats_fv` feature view.
 
 ```python
 from feast import FeatureService
 from feast.feature_logging import LoggingConfig
-from feast.infra.offline_stores.contrib.postgres_offline_store.postgres_source import (
-    PostgreSQLLoggingDestination,
-)
+from feast.infra.offline_stores.file_source import FileLoggingDestination
 
 driver_service = FeatureService(
     name="driver_service",
     features=[driver_stats_fv],
     logging_config=LoggingConfig(
-        destination=PostgreSQLLoggingDestination(table_name="feast_driver_logs"),
+        destination=FileLoggingDestination(path="data/driver_logs"),
         sample_rate=1.0,
     ),
 )
@@ -171,7 +170,7 @@ feast monitor run --source-type log
 **Specific feature service:**
 
 ```bash
-feast monitor run --source-type log --feature-view driver_service
+feast monitor run --source-type log --feature-service driver_service
 ```
 
 **Both batch and log in one run:**
@@ -467,6 +466,77 @@ The monitoring page is always accessible in the sidebar. To see actual data:
 
 2. Run `feast apply` — this computes baseline metrics automatically
 3. Schedule `feast monitor run` (or click "Compute Metrics" in the UI) to generate daily/weekly/monthly metrics
+
+## Online/Offline Consistency (training/serving skew)
+
+Data quality monitoring tells you whether feature *distributions* drift. It does
+not tell you whether the values served online actually match the values your
+training pipeline would have computed for the same entity at the same moment —
+the training/serving skew that silently degrades models. Feast measures this
+directly with `feast monitor consistency`.
+
+The approach mirrors the "replay and compare" pattern: it reads a feature
+service's online serving logs, replays those exact keys and timestamps through
+the offline store with `get_historical_features` (point-in-time correct), and
+compares the recomputed offline values against the values that were actually
+served online.
+
+### Requirements
+
+The feature service must have **logging configured** so online fetches are
+recorded — set `logging_config` with a destination that supports
+`to_data_source()` (e.g. the file, BigQuery, Snowflake, or Redshift offline
+stores).
+
+### Usage
+
+```bash
+# Measure consistency over all available serving logs
+feast monitor consistency --feature-service driver_activity
+
+# Scope to a window, sample 10% of logged requests to bound offline compute,
+# and fail (exit non-zero) if the overall score drops below 0.99 — use this in
+# CI or a scheduled job to catch skew regressions.
+feast monitor consistency \
+  --feature-service driver_activity \
+  --start-date 2025-03-01 --end-date 2025-03-31 \
+  --sample-rate 0.1 \
+  --tolerance 1e-6 \
+  --fail-threshold 0.99
+```
+
+Example output:
+
+```
+Feature service: driver_activity
+Rows compared:   5000 (sample_rate=0.1)
+
+feature                                   match_rate  mismatch  null_div
+--------------------------------------------------------------------------
+driver_hourly_stats__conv_rate               0.9980         6         4
+driver_hourly_stats__acc_rate                1.0000         0         0
+
+Overall consistency score: 0.9990
+Total null divergences:    4
+Duration: 1820ms
+```
+
+### Interpreting the result
+
+Each feature value pair is classified as:
+
+| Category | Meaning |
+|---|---|
+| `match` | Online and offline agree (floats compared within `--tolerance`). |
+| `mismatch` | Both present but different — a real skew. |
+| `online_null_offline_present` | Online served null/stale (e.g. TTL `OUTSIDE_MAX_AGE`, `NOT_FOUND`) while the offline store shows a value existed. **This is the TTL silent-null failure mode made visible.** |
+| `online_present_offline_null` | Online served a value the offline replay could not reproduce. |
+| `both_null` | Neither side had a value (not counted as skew). |
+
+`match_rate` is `matches / (matches + mismatches)` per feature. The overall
+**consistency score** is the fraction of comparable (both-present) cells that
+matched, across every feature; null divergences are reported separately so they
+are not averaged away.
 
 ## Related: Operational and SOX Metrics
 

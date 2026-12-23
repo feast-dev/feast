@@ -34,6 +34,7 @@
   * [Stateless vs stateful](#stateless-vs-stateful-components)
   * [Scalability](#scalability-guidelines)
 * [Topology Comparison](#topology-comparison)
+* [Multi-Site / Cross-Cluster](#multi-site--cross-cluster)
 * [Next Steps](#next-steps)
 
 ---
@@ -54,6 +55,7 @@ Beyond the core topologies, this guide also covers:
 * [Infrastructure-Specific Recommendations](#infrastructure-specific-recommendations) — store choices for AWS, GCP, and on-premise
 * [Hybrid Store Configuration](#hybrid-store-configuration) — routing to multiple backends from a single deployment
 * [Performance Considerations](#performance-considerations) — tuning for production workloads
+* [Multi-Site / Cross-Cluster](#multi-site--cross-cluster) — active/standby Feast across Kubernetes clusters (see the dedicated guide)
 
 {% hint style="info" %}
 **Prerequisites:** All topologies assume a running Kubernetes cluster with the [Feast Operator installed](./feast-on-kubernetes.md#deploy-feast-feature-servers-on-kubernetes). Familiarity with Feast [concepts](../getting-started/concepts/overview.md) and [components](../getting-started/components/overview.md) is recommended.
@@ -645,6 +647,10 @@ Not all Feast components carry the same recovery urgency. The table below ranks 
 | **Standard** | Automated PostgreSQL backups (daily + WAL archiving) | Redis RDB snapshots or AOF persistence | Per cloud provider SLA |
 | **Enterprise** | Managed DB replication (multi-AZ); cross-region replicas for DR | Managed Redis with automatic failover (ElastiCache Multi-AZ, Memorystore HA) | Managed warehouse replication (Redshift cross-region, BigQuery cross-region) |
 
+{% hint style="info" %}
+**Multi-site (cross-cluster) DR:** Replicating the registry DB and online store is necessary but not sufficient. You must also keep **`feast apply` and materialization single-writer** across clusters (`cronJob.suspend`, Feast RBAC, and optional locks). See [Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md).
+{% endhint %}
+
 ### Sample FeatureStore CR (per tenant)
 
 ```yaml
@@ -975,7 +981,7 @@ auth:
 ```
 
 {% hint style="warning" %}
-**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**. Resources that do not match any configured permission are unsecured. Always define explicit coverage for all critical resources.
+**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**: a direct request fails with a permission error, and in list operations the resource is omitted from the results — an unmatched resource is never returned or left open. This applies once the registry defines permissions; a registry with no permissions at all grants authenticated users full access (see [Shared and multi-project registries](../getting-started/architecture/rbac.md#shared-and-multi-project-registries)). Always define explicit coverage for all critical resources.
 {% endhint %}
 
 ### Recommended RBAC by topology
@@ -1524,9 +1530,28 @@ For detailed scaling configuration, see [Scaling Feast](./scaling-feast.md).
 
 ---
 
+## Multi-Site / Cross-Cluster
+
+The topologies above assume a **single Kubernetes cluster** (with multi-zone HA inside that cluster). For **two or more clusters** sharing a Feast project (regional DR, hot standby serving), use an **active / standby control plane** over a **network-reachable shared data plane**:
+
+* Shared **SQL registry** persistence reachable from every site (not an in-cluster-only primary Service)
+* Shared or replicated **online** store (any [supported online store](../reference/online-stores/README.md); Redis Cluster is a common example) for low failover RTO
+* Shared **offline** backend as needed for materialization / historical retrieval (any [supported offline store](../reference/offline-stores/README.md))
+* **Primary** site only: scheduled `feast apply` / `feast materialize-incremental` (`cronJob.suspend: false`, `concurrencyPolicy: Forbid`)
+* **Standby** site: online + registry servers for serving; **`cronJob.suspend: true`**
+* Feast auth enabled; grant `WRITE_ONLINE` only to the materializer identity
+* Upstream **Feast UI** on the primary site (REST registry enabled)
+
+Full guidance, component tables, sample primary/standby CRs, RBAC examples, optional distributed locks, and a failover runbook:
+
+→ **[Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md)**
+
+---
+
 ## Next Steps
 
 * [Feast on Kubernetes](./feast-on-kubernetes.md) — install the Feast Operator and deploy your first FeatureStore CR
+* [Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md) — active/standby Feast across Kubernetes clusters
 * [Scaling Feast](./scaling-feast.md) — detailed HPA, registry scaling, and materialization engine configuration
 * [Online Server Performance Tuning](./online-server-performance-tuning.md) — worker counts, timeouts, keep-alive, and server-level tuning
 * [Starting Feast Servers in TLS Mode](./starting-feast-servers-tls-mode.md) — enable TLS for secure communication

@@ -58,6 +58,35 @@ def test_null_unix_timestamp_list():
     assert converted[0] is None
 
 
+@pytest.mark.parametrize(
+    "nanoseconds, expected_seconds, expected",
+    [
+        (
+            -500000000,
+            -1,
+            datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+        ),
+        (
+            1704067201000000000,
+            1704067201,
+            datetime(2024, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_unix_timestamp_list_from_nanosecond_array(
+    nanoseconds: int, expected_seconds: int, expected: datetime
+) -> None:
+    array = pyarrow.array(
+        [[nanoseconds, None]], type=pyarrow.list_(pyarrow.timestamp("ns"))
+    )
+    values = array.to_numpy(zero_copy_only=False)
+
+    [proto] = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP_LIST)
+
+    assert proto.unix_timestamp_list_val.val[0] == expected_seconds
+    assert feast_value_type_to_python_type(proto) == [expected, None]
+
+
 @pytest.fixture
 def non_utc_local_timezone(monkeypatch):
     """Run the test with a local timezone that is not UTC."""
@@ -148,6 +177,128 @@ def test_pre_epoch_fractional_second_map_key_floors():
     assert key.unix_timestamp_key == -1
 
 
+def test_float_unix_timestamps_preserved_and_floored():
+    """Finite float/numpy floating Unix timestamps are floored to seconds, while NaN maps to null."""
+    values = [
+        1704067200.0,
+        1704067200.9,
+        -0.5,
+        np.float64(1704067200.0),
+        np.float32(1000.0),
+        float("nan"),
+        np.float64("nan"),
+        np.float32("nan"),
+    ]
+    protos = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP)
+    decoded = [feast_value_type_to_python_type(proto) for proto in protos]
+
+    assert decoded == [
+        datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+        datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+        datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+        datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+        datetime(1970, 1, 1, 0, 16, 40, tzinfo=timezone.utc),
+        None,
+        None,
+        None,
+    ]
+
+
+def test_nullable_int_epoch_column_to_proto_values():
+    """A pandas nullable integer epoch column (float64 with NaN) preserves non-null timestamps."""
+    from feast.utils import _columns_to_proto_values
+
+    df = pd.DataFrame({"ts": [1704067200, None]})
+    batch = pyarrow.RecordBatch.from_pandas(df)
+    protos = _columns_to_proto_values(batch, [("ts", ValueType.UNIX_TIMESTAMP)])["ts"]
+    decoded = [feast_value_type_to_python_type(proto) for proto in protos]
+
+    assert decoded == [datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc), None]
+
+
+def test_nat_and_none_unix_timestamps():
+    """pd.NaT in tz-aware series and None in UNIX_TIMESTAMP_SET map to null without crashing."""
+    tz_series = pd.Series([pd.Timestamp("2024-01-01", tz="UTC"), pd.NaT])
+    protos = python_values_to_proto_values(
+        tz_series.to_numpy(), ValueType.UNIX_TIMESTAMP
+    )
+    assert [feast_value_type_to_python_type(proto) for proto in protos] == [
+        datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+        None,
+    ]
+
+    ts = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    [set_proto] = python_values_to_proto_values(
+        [{ts, None}], ValueType.UNIX_TIMESTAMP_SET
+    )
+    assert feast_value_type_to_python_type(set_proto) == {ts, None}
+
+
+@pytest.mark.parametrize(
+    "value_type, values, expected",
+    [
+        (
+            ValueType.UNIX_TIMESTAMP_LIST,
+            [
+                pd.Timestamp("2024-01-01 12:00", tz="US/Eastern"),
+                pd.Timestamp("1969-12-31 23:59:59.5"),
+                pd.NaT,
+                None,
+            ],
+            [
+                datetime(2024, 1, 1, 17, 0, 0, tzinfo=timezone.utc),
+                datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+                None,
+                None,
+            ],
+        ),
+        (
+            ValueType.UNIX_TIMESTAMP_SET,
+            {pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2024-01-02")},
+            {
+                datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                datetime(2024, 1, 2, 0, 0, 0, tzinfo=timezone.utc),
+            },
+        ),
+        (
+            ValueType.UNKNOWN,
+            [pd.Timestamp("2024-01-01", tz="UTC")],
+            [datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)],
+        ),
+    ],
+)
+def test_pandas_timestamps_in_unix_timestamp_collections(value_type, values, expected):
+    """pd.Timestamp and pd.NaT items are accepted, as in a scalar UNIX_TIMESTAMP.
+
+    A python-mode on demand feature view can return them for an
+    Array(UnixTimestamp) field.
+    """
+    [proto] = python_values_to_proto_values([values], value_type)
+
+    assert feast_value_type_to_python_type(proto) == expected
+
+
+def test_python_datetime_to_int_timestamp_ndarray_fast_path():
+    """1D datetime64 ndarrays use the vectorized int64 fast path; higher-D arrays raise ValueError."""
+    from feast.type_map import (
+        NULL_TIMESTAMP_INT_VALUE,
+        _python_datetime_to_int_timestamp,
+    )
+
+    arr = np.array(
+        ["2024-01-01T00:00:00", "1969-12-31T23:59:59.5", "NaT"],
+        dtype="datetime64[ns]",
+    )
+    result = _python_datetime_to_int_timestamp(arr)
+    assert isinstance(result, np.ndarray)
+    assert result.dtype == np.int64
+    assert result.tolist() == [1704067200, -1, NULL_TIMESTAMP_INT_VALUE]
+
+    arr_2d = np.array([["2024-01-01T00:00:00"]], dtype="datetime64[ns]")
+    with pytest.raises(ValueError, match="Only 1 dimensional arrays are supported."):
+        _python_datetime_to_int_timestamp(arr_2d)
+
+
 @pytest.mark.parametrize(
     "values",
     (
@@ -212,6 +363,39 @@ def test_python_values_to_proto_values_binary(value_type):
     protos = python_values_to_proto_values([b"%PDF-1.3", None], value_type)
     assert feast_value_type_to_python_type(protos[0]) == b"%PDF-1.3"
     assert feast_value_type_to_python_type(protos[1]) is None
+
+
+@pytest.mark.parametrize(
+    "value_type",
+    [ValueType.BYTES, ValueType.PDF_BYTES, ValueType.IMAGE_BYTES, ValueType.UNKNOWN],
+)
+@pytest.mark.parametrize("values", [[b""], [b"", None], [None, b""]])
+def test_empty_bytes_round_trip(
+    value_type: ValueType, values: list[bytes | None]
+) -> None:
+    protos = python_values_to_proto_values(values, value_type)
+
+    assert protos == [
+        ProtoValue() if value is None else ProtoValue(bytes_val=value)
+        for value in values
+    ]
+    assert [feast_value_type_to_python_type(proto) for proto in protos] == values
+
+
+@pytest.mark.parametrize(
+    "value_type, value",
+    [
+        (ValueType.MAP, {"payload": b""}),
+        (ValueType.SCALAR_MAP, {1: b""}),
+        (ValueType.STRUCT, {"payload": b""}),
+    ],
+)
+def test_nested_empty_bytes_round_trip(
+    value_type: ValueType, value: dict[str | int, bytes]
+) -> None:
+    [proto] = python_values_to_proto_values([value], value_type)
+
+    assert feast_value_type_to_python_type(proto) == value
 
 
 @pytest.mark.parametrize(

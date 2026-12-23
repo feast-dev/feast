@@ -51,6 +51,76 @@ from feast.version_utils import normalize_version_string
 warnings.simplefilter("once", DeprecationWarning)
 
 
+MATERIALIZATION_INTERVALS_RETENTION_MODES = (
+    "keep_all",
+    "coalesce",
+    "max_age_days",
+    "max_count",
+)
+
+
+def _merge_materialization_intervals(
+    intervals: List[Tuple[datetime, datetime]],
+) -> List[Tuple[datetime, datetime]]:
+    """Coalesce contiguous or overlapping materialization intervals.
+
+    Intervals are sorted by start time, then merged whenever one starts at or
+    before the running interval's end. The result is the minimal set of
+    disjoint ``(start, end)`` windows covering the same time, so for gap-free
+    incremental materialization the list collapses to a single entry. Merging
+    never drops the maximum end time, so ``most_recent_end_time`` is preserved.
+    """
+    if len(intervals) <= 1:
+        return list(intervals)
+
+    ordered = sorted(intervals, key=lambda interval: interval[0])
+    merged: List[Tuple[datetime, datetime]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end:
+            # Overlapping or contiguous: extend the running window.
+            if end > last_end:
+                merged[-1] = (last_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _apply_interval_retention(
+    intervals: List[Tuple[datetime, datetime]],
+    mode: str = "keep_all",
+    value: Optional[int] = None,
+) -> List[Tuple[datetime, datetime]]:
+    """Bound a materialization-interval list according to a retention policy.
+
+    ``mode`` is one of :data:`MATERIALIZATION_INTERVALS_RETENTION_MODES`. Every
+    mode keeps the interval with the maximum end time, so the materialization
+    cursor (``most_recent_end_time``) is never regressed.
+    """
+    if len(intervals) <= 1:
+        return list(intervals)
+
+    if mode == "coalesce":
+        return _merge_materialization_intervals(intervals)
+
+    if mode == "max_count":
+        if not value or value <= 0:
+            return list(intervals)
+        # Keep the most recent `value` windows by end time (includes the max end).
+        return sorted(intervals, key=lambda interval: interval[1])[-value:]
+
+    if mode == "max_age_days":
+        if not value or value <= 0:
+            return list(intervals)
+        latest_end = max(interval[1] for interval in intervals)
+        cutoff = latest_end - timedelta(days=value)
+        # latest_end always satisfies the cutoff, so the cursor is preserved.
+        return [interval for interval in intervals if interval[1] >= cutoff]
+
+    # keep_all (default): preserve every window.
+    return list(intervals)
+
+
 class FeatureViewState(enum.IntEnum):
     """Lifecycle state of a feature view.
 
@@ -501,6 +571,28 @@ class FeatureView(BaseFeatureView):
         ):
             for interval in existing_materialization_intervals:
                 self.materialization_intervals.append((interval[0], interval[1]))
+
+    def add_materialization_interval(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        retention_mode: str = "keep_all",
+        retention_value: Optional[int] = None,
+    ) -> None:
+        """Record a materialized ``[start_date, end_date]`` window.
+
+        The window is appended, then the list is bounded by the given retention
+        policy (see :func:`_apply_interval_retention` and
+        ``RegistryConfig.materialization_intervals_retention_mode``). The default
+        ``keep_all`` preserves the historical behavior of appending every run;
+        other modes bound growth so the serialized registry stays small and fast
+        to deserialize. All modes preserve ``most_recent_end_time``.
+        """
+        self.materialization_intervals = _apply_interval_retention(
+            [*self.materialization_intervals, (start_date, end_date)],
+            retention_mode,
+            retention_value,
+        )
 
     def to_proto(self) -> FeatureViewProto:
         """

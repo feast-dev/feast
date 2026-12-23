@@ -157,6 +157,8 @@ def trino_to_pa_value_type(trino_type_as_str: str) -> pa.DataType:
         return pa.decimal128(38, 0)
 
     if trino_type_as_str.startswith("timestamp"):
+        if trino_type_as_str.endswith("with time zone"):
+            return pa.timestamp("us", tz="UTC")
         return pa.timestamp("us")
 
     if trino_type_as_str.startswith("varchar"):

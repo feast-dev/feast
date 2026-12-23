@@ -34,6 +34,10 @@ import { useDataMode } from "../../contexts/DataModeContext";
 import { restPost } from "../../queries/restApiClient";
 import TagsEditor, { TagEntry } from "../../components/forms/TagsEditor";
 import JobStatusPanel from "./JobStatusPanel";
+import {
+  projectScopedFilePlaceholder,
+  projectScopedPathHelp,
+} from "./catalogFields";
 
 interface CreateDatasetFormProps {
   onClose: () => void;
@@ -53,7 +57,7 @@ const STORAGE_TYPES = [
   {
     value: "file",
     label: "File (Parquet)",
-    placeholder: "s3://bucket/path/output.parquet",
+    placeholder: "s3://bucket/{project}/path/output.parquet",
   },
   {
     value: "bigquery",
@@ -66,7 +70,11 @@ const STORAGE_TYPES = [
     placeholder: "database.schema.table",
   },
   { value: "redshift", label: "Redshift", placeholder: "schema.table" },
-  { value: "spark", label: "Spark", placeholder: "s3://bucket/path/" },
+  {
+    value: "spark",
+    label: "Spark",
+    placeholder: "s3://bucket/{project}/path/",
+  },
   { value: "trino", label: "Trino", placeholder: "catalog.schema.table" },
   { value: "athena", label: "Athena", placeholder: "database.table" },
   {
@@ -269,8 +277,21 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
     return paths;
   }, [dataSourcesRaw]);
 
-  const currentStorageType =
+  const baseStorageType =
     STORAGE_TYPES.find((s) => s.value === storageType) || STORAGE_TYPES[0];
+  const currentStorageType =
+    storageType === "file" || storageType === "spark"
+      ? {
+          ...baseStorageType,
+          placeholder:
+            storageType === "file"
+              ? projectScopedFilePlaceholder(projectName)
+              : baseStorageType.placeholder.replace(
+                  "{project}",
+                  projectName || "{project}",
+                ),
+        }
+      : baseStorageType;
 
   // Submit create job
   const createMutation = useMutation(
@@ -647,7 +668,11 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
         <EuiFlexItem grow={2}>
           <EuiFormRow
             label="Output Path"
-            helpText="Where to write the generated dataset."
+            helpText={
+              storageType === "file" || storageType === "spark"
+                ? `Where to write the generated dataset. ${projectScopedPathHelp(projectName)}`
+                : "Where to write the generated dataset."
+            }
           >
             <EuiFieldText
               value={storagePath}

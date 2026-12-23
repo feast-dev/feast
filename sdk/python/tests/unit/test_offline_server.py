@@ -3,14 +3,26 @@ import os
 import subprocess
 import sys
 import textwrap
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 from unittest.mock import MagicMock, mock_open, patch
 
 import assertpy
+import pandas as pd
 import pyarrow as pa
 import pyarrow.flight as fl
 import pytest
 
+from feast import (
+    Entity,
+    FeatureService,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+)
 from feast import offline_server as offline_server_module
+from feast.errors import DataSourceObjectNotFoundException, FeastPermissionError
 from feast.infra.offline_stores.remote import (
     RemoteOfflineStore,
     RemoteOfflineStoreConfig,
@@ -20,8 +32,14 @@ from feast.infra.offline_stores.remote import (
 from feast.offline_server import (
     OfflineServer,
     _configure_grpc_fips,
+    _init_auth_manager,
     _is_fips_enabled,
+    _resolve_authorized_data_source,
 )
+from feast.permissions.action import AuthzedAction
+from feast.repo_config import RepoConfig
+from feast.types import Float64, Int64
+from feast.value_type import ValueType
 
 
 def test_create_retrieval_metadata_with_sql_string():
@@ -67,39 +85,185 @@ def test_remote_offline_store_sql_entity_df_routing():
     assertpy.assert_that(job.api_parameters["entity_df_sql"]).is_equal_to(sql)
 
 
-def test_offline_server_get_historical_features_passes_sql_to_store():
-    """OfflineServer forwards entity_df_sql to the backing offline store."""
-    sql = "SELECT driver_id, event_timestamp FROM driver_stats"
-
+def _make_get_historical_features_server(feature_views, enable_sql_entity_df=False):
     mock_job = MagicMock()
     mock_offline_store = MagicMock()
     mock_offline_store.get_historical_features.return_value = mock_job
 
     mock_store = MagicMock()
     mock_store.config.project = "test"
+    mock_store.config.offline_server.enable_sql_entity_df = enable_sql_entity_df
 
     server = MagicMock(spec=OfflineServer)
     server.offline_store = mock_offline_store
     server.store = mock_store
     server.flights = {}
-    server.list_feature_views_by_name.return_value = []
+    server.list_feature_views_by_name.return_value = feature_views
+    return server, mock_offline_store, mock_job
 
-    command = {
+
+def _sql_command(feature_view_names, sql):
+    return {
         "api": "get_historical_features",
         "command_id": "abc",
-        "feature_view_names": [],
-        "name_aliases": [],
-        "feature_refs": ["driver_hourly_stats:conv_rate"],
+        "feature_view_names": feature_view_names,
+        "name_aliases": [None] * len(feature_view_names),
+        "feature_refs": [f"{name}:value" for name in feature_view_names],
         "project": "test",
         "full_feature_names": False,
         "entity_df_sql": sql,
     }
 
-    result = OfflineServer.get_historical_features(server, command, key=None)
+
+def test_offline_server_get_historical_features_rejects_sql_when_disabled():
+    """A SQL entity_df is rejected when enable_sql_entity_df is off (the default)."""
+    server, mock_offline_store, _ = _make_get_historical_features_server(
+        [], enable_sql_entity_df=False
+    )
+    command = _sql_command([], "SELECT 1 AS entity_id")
+
+    with pytest.raises(FeastPermissionError):
+        OfflineServer.get_historical_features(server, command, key=None)
+
+    # The SQL must never reach the offline store.
+    mock_offline_store.get_historical_features.assert_not_called()
+
+
+def test_offline_server_get_historical_features_rejects_sql_for_non_admin():
+    """When enabled, a SQL entity_df still requires the admin-level permission."""
+    server, mock_offline_store, _ = _make_get_historical_features_server(
+        [], enable_sql_entity_df=True
+    )
+    command = _sql_command([], "SELECT 1 AS entity_id")
+
+    # The admin (project UPDATE) permission check denies this caller.
+    with patch(
+        "feast.offline_server.assert_permissions",
+        side_effect=FeastPermissionError("denied"),
+    ):
+        with pytest.raises(FeastPermissionError):
+            OfflineServer.get_historical_features(server, command, key=None)
+
+    mock_offline_store.get_historical_features.assert_not_called()
+
+
+def test_offline_server_get_historical_features_allows_sql_when_enabled_for_admin():
+    """A SQL entity_df runs once it is enabled and the caller passes authorization.
+
+    Beyond the happy path, this asserts the exact authorization contract: every
+    requested feature view is checked for READ_OFFLINE, and the privileged SQL
+    capability is gated on the project object (not a feature view) with the
+    admin-level UPDATE action.
+    """
+    sql = "SELECT 1 AS entity_id"
+    feature_view = MagicMock()
+    server, mock_offline_store, mock_job = _make_get_historical_features_server(
+        [feature_view], enable_sql_entity_df=True
+    )
+    project_obj = server.store.registry.get_project.return_value
+    command = _sql_command(["example_view"], sql)
+
+    # Both the READ_OFFLINE loop and the admin (project UPDATE) check pass.
+    with patch("feast.offline_server.assert_permissions") as mock_assert:
+        result = OfflineServer.get_historical_features(server, command, key=None)
 
     assertpy.assert_that(result).is_equal_to(mock_job)
     _, kwargs = mock_offline_store.get_historical_features.call_args
     assertpy.assert_that(kwargs["entity_df"]).is_equal_to(sql)
+
+    # The requested feature view is authorized for READ_OFFLINE.
+    mock_assert.assert_any_call(
+        resource=feature_view, actions=[AuthzedAction.READ_OFFLINE]
+    )
+    # The privileged SQL check is made exactly once, against the project object
+    # resolved from the registry, with the admin-level UPDATE action -- never
+    # against a feature view.
+    update_calls = [
+        call
+        for call in mock_assert.call_args_list
+        if call.kwargs.get("actions") == [AuthzedAction.UPDATE]
+    ]
+    assertpy.assert_that(update_calls).is_length(1)
+    assertpy.assert_that(update_calls[0].kwargs["resource"]).is_equal_to(project_obj)
+
+
+def test_get_historical_features_direct_rejects_sql_when_disabled():
+    """The direct (do_exchange) entry point gates SQL entity_df too.
+
+    get_historical_features and _get_historical_features_direct are separate entry
+    points that both run _assert_historical_features_authorized. This guards the
+    direct path independently so a future change to its request parsing or
+    authorization flow cannot silently reopen the SQL capability.
+    """
+    sql = "SELECT 1 AS entity_id"
+    server, mock_offline_store, _ = _make_get_historical_features_server(
+        [], enable_sql_entity_df=False
+    )
+    command = _sql_command([], sql)
+
+    with pytest.raises(FeastPermissionError):
+        OfflineServer._get_historical_features_direct(server, command, sql)
+
+    # The SQL must never reach the offline store on the direct path either.
+    mock_offline_store.get_historical_features.assert_not_called()
+
+
+def test_resolve_authorized_data_source_prefers_registry():
+    """A registered data source is resolved from the registry, not the client proto.
+
+    Authorization and execution bind to the registry's stored definition rather
+    than the object parsed from the client-supplied proto.
+    """
+    client_proto = MagicMock(name="client_proto_data_source")
+    client_proto.name = "example_source"
+    registered = MagicMock(name="registered_data_source")
+
+    store = MagicMock()
+    store.get_data_source.return_value = registered
+
+    command = {"data_source_proto": "{}"}
+
+    with (
+        patch.object(
+            OfflineServer,
+            "_extract_data_source_from_command",
+            return_value=client_proto,
+        ),
+        patch("feast.offline_server.assert_permissions") as mock_assert,
+    ):
+        resolved = _resolve_authorized_data_source(store, command)
+
+    store.get_data_source.assert_called_once_with("example_source")
+    assertpy.assert_that(resolved).is_equal_to(registered)
+    # The registry object is what gets authorized, never the client's proto.
+    assertpy.assert_that(mock_assert.call_args.args[0]).is_equal_to(registered)
+    assert client_proto not in mock_assert.call_args.args
+
+
+def test_resolve_authorized_data_source_falls_back_when_unregistered():
+    """An unregistered data source falls back to the client proto, still authorized."""
+    client_proto = MagicMock(name="client_proto_data_source")
+    client_proto.name = "unregistered_source"
+
+    store = MagicMock()
+    store.get_data_source.side_effect = DataSourceObjectNotFoundException(
+        "unregistered_source"
+    )
+
+    command = {"data_source_proto": "{}"}
+
+    with (
+        patch.object(
+            OfflineServer,
+            "_extract_data_source_from_command",
+            return_value=client_proto,
+        ),
+        patch("feast.offline_server.assert_permissions") as mock_assert,
+    ):
+        resolved = _resolve_authorized_data_source(store, command)
+
+    assertpy.assert_that(resolved).is_equal_to(client_proto)
+    assertpy.assert_that(mock_assert.call_args.args[0]).is_equal_to(client_proto)
 
 
 def test_is_fips_enabled_returns_true():
@@ -558,3 +722,119 @@ def test_split_oversized_splits_one_byte_over_cap(monkeypatch):
     batches = list(offline_server_module._split_oversized(batch))
 
     assert [b.num_rows for b in batches] == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# Join key maps of feature service projections over the remote offline store
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name_alias",
+    [
+        # The projection remaps the join key without an alias.
+        None,
+        # Another feature service uses the same alias for a different view.
+        "origin",
+    ],
+)
+def test_remote_historical_features_use_the_projection_join_key_map(
+    tmp_path, name_alias: Optional[str]
+) -> None:
+    now = datetime.now(tz=timezone.utc).replace(microsecond=0)
+    location_path = str(tmp_path / "location.parquet")
+    pd.DataFrame(
+        {
+            "location_id": [1, 2],
+            "temperature": [10.0, 20.0],
+            "event_timestamp": [now - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(location_path)
+    zone_path = str(tmp_path / "zone.parquet")
+    pd.DataFrame(
+        {
+            "zone_id": [1],
+            "demand": [5.0],
+            "event_timestamp": [now - timedelta(hours=1)],
+        }
+    ).to_parquet(zone_path)
+
+    location = Entity(
+        name="location", join_keys=["location_id"], value_type=ValueType.INT64
+    )
+    zone = Entity(name="zone", join_keys=["zone_id"], value_type=ValueType.INT64)
+    location_stats = FeatureView(
+        name="location_stats",
+        entities=[location],
+        ttl=timedelta(days=1),
+        schema=[
+            Field(name="location_id", dtype=Int64),
+            Field(name="temperature", dtype=Float64),
+        ],
+        source=FileSource(
+            name="location_source",
+            path=location_path,
+            timestamp_field="event_timestamp",
+        ),
+    )
+    zone_stats = FeatureView(
+        name="zone_stats",
+        entities=[zone],
+        ttl=timedelta(days=1),
+        schema=[
+            Field(name="zone_id", dtype=Int64),
+            Field(name="demand", dtype=Float64),
+        ],
+        source=FileSource(
+            name="zone_source", path=zone_path, timestamp_field="event_timestamp"
+        ),
+    )
+    trip_view = location_stats.with_name(name_alias) if name_alias else location_stats
+    trips = FeatureService(
+        name="trips",
+        features=[trip_view.with_join_key_map({"location_id": "origin_id"})],
+    )
+    zones = FeatureService(
+        name="zones",
+        features=[
+            zone_stats.with_name("origin").with_join_key_map({"zone_id": "origin_id"})
+        ],
+    )
+
+    def repo_config(offline_store) -> RepoConfig:
+        return RepoConfig(
+            project="remote_join_key_map",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            offline_store=offline_store,
+            entity_key_serialization_version=3,
+            repo_path=str(tmp_path),
+        )
+
+    store = FeatureStore(config=repo_config({"type": "file"}))
+    store.apply([location, zone, location_stats, zone_stats, trips, zones])
+    entity_df = pd.DataFrame({"origin_id": [1, 2], "event_timestamp": [now, now]})
+    local_df = store.get_historical_features(
+        entity_df=entity_df, features=store.get_feature_service("trips")
+    ).to_df()
+
+    _init_auth_manager(store=store)
+    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
+    try:
+        remote_store = FeatureStore(
+            config=repo_config(
+                RemoteOfflineStoreConfig(
+                    type="remote", host="localhost", port=server.port
+                )
+            )
+        )
+        remote_df = remote_store.get_historical_features(
+            entity_df=entity_df, features=remote_store.get_feature_service("trips")
+        ).to_df()
+    finally:
+        server.shutdown()
+
+    expected = [(1, 10.0), (2, 20.0)]
+    assert sorted(zip(local_df["origin_id"], local_df["temperature"])) == expected
+    assert sorted(zip(remote_df["origin_id"], remote_df["temperature"])) == expected

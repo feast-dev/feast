@@ -1,9 +1,18 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pyarrow as pa
 import pytest
 from pyspark.sql.pandas.types import from_arrow_schema
+from pyspark.sql.types import (
+    DoubleType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
 from feast.aggregation import Aggregation
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
@@ -15,6 +24,7 @@ from feast.infra.compute_engines.spark.nodes import (
     SparkJoinNode,
     SparkReadNode,
     SparkTransformationNode,
+    _tile_and_window,
 )
 from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
     SparkRetrievalJob,
@@ -216,6 +226,191 @@ def test_spark_aggregation_node_executes_correctly(spark_session):
     assert result_df[1]["count_value"] == 1
 
 
+TILED_AGGREGATIONS = [
+    Aggregation(column="amount", function=function, time_window=timedelta(hours=1))
+    for function in ("sum", "count", "avg", "std", "var", "max", "min")
+] + [Aggregation(column="amount", function="sum", time_window=timedelta(hours=2))]
+
+
+def _execute_tiled_aggregation(spark_session, input_df, group_by_keys):
+    context = ExecutionContext(
+        project="test_project",
+        repo_config=MagicMock(),
+        offline_store=MagicMock(),
+        online_store=MagicMock(),
+        entity_defs=[],
+        entity_df=None,
+        node_outputs={"source": DAGValue(data=input_df, format=DAGFormat.SPARK)},
+    )
+    node = SparkAggregationNode(
+        name="agg",
+        aggregations=TILED_AGGREGATIONS,
+        group_by_keys=group_by_keys,
+        timestamp_col="event_timestamp",
+        spark_session=spark_session,
+        enable_tiling=True,
+        hop_size=timedelta(minutes=10),
+    )
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+    return node.execute(context)
+
+
+def _tile_in_one_pass(input_df, keys):
+    """What the driver path computed: the whole input tiled in one pandas frame."""
+    aggs_by_window = {}
+    for agg in TILED_AGGREGATIONS:
+        aggs_by_window.setdefault(agg.time_window, []).append(agg)
+    return _tile_and_window(
+        input_df.toPandas(),
+        aggs_by_window,
+        keys,
+        "event_timestamp",
+        timedelta(minutes=10),
+        None,
+    )
+
+
+def _assert_same_rows(actual_df, expected, keys):
+    actual = actual_df.toPandas()
+    assert sorted(actual.columns) == sorted(expected.columns)
+    pd.testing.assert_frame_equal(
+        actual[expected.columns].sort_values(keys).reset_index(drop=True),
+        expected.sort_values(keys).reset_index(drop=True),
+        check_dtype=False,
+    )
+    return actual
+
+
+def test_spark_tiled_aggregation_matches_tiling_in_one_pass(spark_session):
+    """Tiling each entity on the executors gives the rows of tiling all at once."""
+    start = datetime(2026, 1, 1)
+    rows = (
+        # events all along
+        [
+            ("a", 1, start + timedelta(minutes=m), float(m % 11))
+            for m in range(0, 180, 7)
+        ]
+        # stops early, so its windows at the end are empty
+        + [("a", 2, start + timedelta(minutes=m), float(m)) for m in range(0, 40, 9)]
+        # a single event
+        + [("b", 1, start + timedelta(minutes=95), 4.0)]
+    )
+    pdf = pd.DataFrame(
+        rows, columns=["region", "store_id", "event_timestamp", "amount"]
+    )
+    keys = ["region", "store_id"]
+
+    input_df = spark_session.createDataFrame(pdf)
+
+    result = _execute_tiled_aggregation(spark_session, input_df, keys)
+
+    assert result.data.schema["store_id"].dataType == LongType()
+    actual = _assert_same_rows(result.data, _tile_in_one_pass(input_df, keys), keys)
+
+    # Every entity is reported at the latest tile of the whole input.
+    stopped_early = actual.set_index(keys).loc[("a", 2)]
+    assert stopped_early["event_timestamp"] == pd.Timestamp(start + timedelta(hours=3))
+    assert stopped_early["sum_amount_3600s"] == 0
+    assert stopped_early["count_amount_3600s"] == 0
+
+
+def test_spark_tiled_aggregation_skips_null_keys_and_timestamps(spark_session):
+    """Rows the pandas tiling drops do not stretch the hop range of the others."""
+    start = datetime(2026, 1, 1)
+    input_df = spark_session.createDataFrame(
+        [
+            ("a", start, 1.0),
+            ("a", start + timedelta(minutes=30), 2.0),
+            ("b", start + timedelta(minutes=10), 3.0),
+            # The latest timestamp has no key, so it is not part of the range.
+            (None, start + timedelta(hours=3), 4.0),
+            ("c", None, 5.0),
+        ],
+        "user_id string, event_timestamp timestamp, amount double",
+    )
+
+    result = _execute_tiled_aggregation(spark_session, input_df, ["user_id"])
+
+    actual = _assert_same_rows(
+        result.data, _tile_in_one_pass(input_df, ["user_id"]), ["user_id"]
+    )
+    assert actual["user_id"].tolist() == ["a", "b"]
+    assert (
+        actual["event_timestamp"] == pd.Timestamp(start + timedelta(minutes=40))
+    ).all()
+
+
+def test_spark_tiled_aggregation_skips_nan_keys(spark_session):
+    start = datetime(2026, 1, 1)
+    input_df = spark_session.createDataFrame(
+        [(1.5, start, 1.0), (float("nan"), start + timedelta(hours=2), 2.0)],
+        "k double, event_timestamp timestamp, amount double",
+    )
+
+    result = _execute_tiled_aggregation(spark_session, input_df, ["k"])
+
+    _assert_same_rows(result.data, _tile_in_one_pass(input_df, ["k"]), ["k"])
+
+
+def test_spark_tiled_aggregation_when_clocks_go_back(spark_session):
+    """The hop range follows the session's wall clock, like the tiles."""
+    previous = spark_session.conf.get("spark.sql.session.timeZone")
+    spark_session.conf.set("spark.sql.session.timeZone", "America/New_York")
+    try:
+        # 2026-11-01 01:00 EDT, 01:50 EDT and 01:10 EST: the latest wall clock
+        # time is neither the earliest nor the latest instant.
+        input_df = spark_session.createDataFrame(
+            [
+                ("u1", datetime(2026, 11, 1, 5, 0, tzinfo=timezone.utc), 1.0),
+                ("u2", datetime(2026, 11, 1, 5, 50, tzinfo=timezone.utc), 2.0),
+                ("u3", datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc), 3.0),
+            ],
+            "user_id string, event_timestamp timestamp, amount double",
+        )
+
+        result = _execute_tiled_aggregation(spark_session, input_df, ["user_id"])
+
+        _assert_same_rows(
+            result.data, _tile_in_one_pass(input_df, ["user_id"]), ["user_id"]
+        )
+    finally:
+        spark_session.conf.set("spark.sql.session.timeZone", previous)
+
+
+def test_spark_tiled_aggregation_keeps_large_integer_keys(spark_session):
+    key = 2**53 + 1  # not representable as a float
+    input_df = spark_session.createDataFrame(
+        [(key, datetime(2026, 1, 1, minute=m), 1.0) for m in (0, 30)],
+        ["user_id", "event_timestamp", "amount"],
+    )
+
+    result = _execute_tiled_aggregation(spark_session, input_df, ["user_id"])
+
+    [row] = result.data.collect()
+    assert result.data.schema["user_id"].dataType == LongType()
+    assert row["user_id"] == key
+    assert row["sum_amount_3600s"] == 2.0
+
+
+def test_spark_tiled_aggregation_with_empty_input(spark_session):
+    schema = StructType(
+        [
+            StructField("user_id", StringType()),
+            StructField("event_timestamp", TimestampType()),
+            StructField("amount", DoubleType()),
+        ]
+    )
+    input_df = spark_session.createDataFrame([], schema)
+
+    result = _execute_tiled_aggregation(spark_session, input_df, ["user_id"])
+
+    assert result.data.count() == 0
+    assert result.data.schema["user_id"].dataType == StringType()
+    assert result.data.schema["sum_amount_7200s"].dataType == DoubleType()
+    assert result.metadata["window_sizes"] == [3600, 7200]
+
+
 def test_spark_join_node_executes_point_in_time_join(spark_session):
     now = datetime.utcnow()
 
@@ -326,3 +521,42 @@ def test_spark_join_node_executes_point_in_time_join(spark_session):
     assert result_df[1]["driver_id"] == 1002
     assert abs(result_df[1]["source__conv_rate"] - 0.7) < 1e-6
     assert result_df[1]["source__avg_daily_trips"] == 12
+
+
+def test_spark_dedup_node_keeps_newest_rows_per_entity(spark_session):
+    """Sequence-mode materialization keeps the newest `keep` rows per entity."""
+    now = datetime.utcnow()
+    df = spark_session.createDataFrame(
+        [
+            {"driver_id": 1001, "event_timestamp": now - timedelta(hours=3), "v": 1},
+            {"driver_id": 1001, "event_timestamp": now - timedelta(hours=2), "v": 2},
+            {"driver_id": 1001, "event_timestamp": now - timedelta(hours=1), "v": 3},
+            {"driver_id": 1002, "event_timestamp": now, "v": 4},
+        ]
+    )
+    context = ExecutionContext(
+        project="test_proj",
+        repo_config=MagicMock(),
+        offline_store=MagicMock(),
+        online_store=MagicMock(),
+        entity_defs=[],
+        entity_df=None,
+        node_outputs={"source": DAGValue(data=df, format=DAGFormat.SPARK)},
+    )
+    dedup_node = SparkDedupNode(
+        name="dedup",
+        spark_session=spark_session,
+        column_info=ColumnInfo(
+            join_keys=["driver_id"],
+            feature_cols=["v"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+        keep=2,
+    )
+    dedup_node.add_input(MagicMock())
+    dedup_node.inputs[0].name = "source"
+
+    rows = dedup_node.execute(context).data.collect()
+
+    assert sorted(row["v"] for row in rows) == [2, 3, 4]
