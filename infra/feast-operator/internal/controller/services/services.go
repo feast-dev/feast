@@ -46,6 +46,9 @@ import (
 func (feast *FeastServices) ApplyDefaults() error {
 	ApplyDefaultsToStatus(feast.Handler.FeatureStore)
 	feast.applyMlflowDefaults()
+	if err := feast.validatePythonPackagesConfig(); err != nil {
+		return err
+	}
 	if err := feast.setTlsDefaults(); err != nil {
 		return err
 	}
@@ -528,6 +531,7 @@ func (feast *FeastServices) setPod(podSpec *corev1.PodSpec) error {
 	feast.mountEmptyDirVolumes(podSpec)
 	feast.mountMcpServerConfig(podSpec)
 	feast.mountUserDefinedVolumes(podSpec)
+	feast.mountPythonPackages(podSpec)
 	feast.applyNodeSelector(podSpec)
 	feast.applyTolerations(podSpec)
 	feast.applyTopologySpread(podSpec)
@@ -547,6 +551,7 @@ func (feast *FeastServices) setContainers(podSpec *corev1.PodSpec) error {
 		return err
 	}
 
+	feast.setPythonPackagesInitContainer(podSpec, "")
 	feast.setInitContainer(podSpec, fsYamlB64)
 	if feast.isRegistryServer() {
 		feast.setContainer(&podSpec.Containers, RegistryFeastType, fsYamlB64)
@@ -958,7 +963,7 @@ func (feast *FeastServices) setInitContainer(podSpec *corev1.PodSpec, fsYamlB64 
 		featureRepoDir := feast.getFeatureRepoDir()
 		var createCommand string
 		if feastProjectDir.Init != nil {
-			initSlice := []string{"feast", "init"}
+			initSlice := []string{feastCommand, "init"}
 			if feastProjectDir.Init.Minimal {
 				initSlice = append(initSlice, "-m")
 			}
@@ -978,13 +983,6 @@ func (feast *FeastServices) setInitContainer(podSpec *corev1.PodSpec, fsYamlB64 
 				gitSlice = append(gitSlice, "&&", "cd "+projectPath, "&&", "git checkout "+feastProjectDir.Git.Ref)
 			}
 			createCommand = strings.Join(gitSlice, " ")
-
-			if feastProjectDir.Git.Env != nil {
-				container.Env = envOverride(container.Env, *feastProjectDir.Git.Env)
-			}
-			if feastProjectDir.Git.EnvFrom != nil {
-				container.EnvFrom = *feastProjectDir.Git.EnvFrom
-			}
 		} else if feastProjectDir.Packaged != nil {
 			container.Env = append(container.Env,
 				corev1.EnvVar{
@@ -1016,6 +1014,16 @@ func (feast *FeastServices) setInitContainer(podSpec *corev1.PodSpec, fsYamlB64 
 					"echo $" + TmpFeatureStoreYamlEnvVar + " | base64 -d \u003e " + featureRepoDir + "/feature_store.yaml;\necho \"Feast repo creation complete\";\n",
 			}
 		}
+		// Shared init env, then git.env overlays when cloning (git wins on name conflict).
+		feast.applyInitContainerConfigs(&container)
+		if feastProjectDir.Git != nil {
+			if feastProjectDir.Git.Env != nil {
+				container.Env = envOverride(container.Env, *feastProjectDir.Git.Env)
+			}
+			if feastProjectDir.Git.EnvFrom != nil {
+				container.EnvFrom = append(container.EnvFrom, *feastProjectDir.Git.EnvFrom...)
+			}
+		}
 		podSpec.InitContainers = append(podSpec.InitContainers, container)
 
 		if applied.Services.RunFeastApplyOnInit != nil && *applied.Services.RunFeastApplyOnInit {
@@ -1025,6 +1033,7 @@ func (feast *FeastServices) setInitContainer(podSpec *corev1.PodSpec, fsYamlB64 
 				Command:    []string{feastCommand, "apply"},
 				WorkingDir: featureRepoDir,
 			}
+			feast.applyInitContainerConfigs(&applyContainer)
 			// feast apply needs DB/store connectivity, so inherit env, envFrom
 			// and volume mounts from all server container configs.
 			seen := map[string]bool{}
@@ -1768,6 +1777,7 @@ func (feast *FeastServices) setLineageDeployment(deploy *appsv1.Deployment) erro
 	})
 
 	deploy.Spec.Template.Spec.Containers = []corev1.Container{container}
+	feast.applyPythonPackagesToPodSpec(&deploy.Spec.Template.Spec, image)
 
 	return controllerutil.SetControllerReference(cr, deploy, feast.Handler.Scheme)
 }

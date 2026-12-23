@@ -39,6 +39,21 @@ class TokenizerUnavailableError(ContextError):
         return HttpStatusCode.HTTP_400_BAD_REQUEST
 
 
+class TokenizerLoadError(ContextError):
+    """A tokenizer's library is installed, but the tokenizer failed to load.
+
+    A mistyped model id, a gated model without access, or no network, say.
+    Raised rather than falling back to the estimate, so the mistake is seen.
+    """
+
+    def __init__(self, name: str, reason: str):
+        super().__init__(f"Tokenizer '{name}' failed to load: {reason}")
+        self.tokenizer_name = name
+
+    def http_status_code(self) -> int:
+        return HttpStatusCode.HTTP_400_BAD_REQUEST
+
+
 class TokenBudgetExceededError(ContextError):
     def __init__(
         self,
@@ -82,3 +97,17 @@ class RequiredSectionError(TokenBudgetExceededError):
             ),
         )
         self.section = section
+
+
+class TemplateRenderError(ContextError):
+    """A prompt template failed to compile or to render.
+
+    Rendering is strict: a variable missing from the context is an error rather
+    than a blank, so a feature absent at serving time fails the request instead
+    of quietly changing the prompt.
+    """
+
+    def __init__(self, cause: Exception):
+        line = getattr(cause, "lineno", None)
+        where = f" at line {line}" if line else ""
+        super().__init__(f"Cannot render the prompt template{where}: {cause}")

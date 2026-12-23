@@ -63,6 +63,18 @@ class CliRunner:
         env["PYTHONPATH"] = os.pathsep.join(parent_paths)
         return env
 
+    def _spawn_args(self, args: List[str], cwd: Path) -> List[str]:
+        return [
+            "/bin/sh",
+            "-c",
+            'cd "$1" && shift && exec "$@"',
+            "sh",
+            str(cwd),
+            sys.executable,
+            cli.__file__,
+            *args,
+        ]
+
     def run(
         self, args: List[str], cwd: Path, attempts: int = 2
     ) -> subprocess.CompletedProcess:
@@ -83,11 +95,11 @@ class CliRunner:
         for attempt in range(1, attempts + 1):
             try:
                 return subprocess.run(
-                    full_args,
-                    cwd=cwd,
+                    self._spawn_args(args, cwd),
                     capture_output=True,
                     timeout=timeout,
                     env=self._subprocess_env(),
+                    close_fds=False,
                 )
             except subprocess.TimeoutExpired:
                 result = subprocess.CompletedProcess(
@@ -111,11 +123,11 @@ class CliRunner:
         timeout = 120 if is_teardown else 60
 
         proc = subprocess.Popen(
-            [sys.executable, cli.__file__] + args,
-            cwd=cwd,
+            self._spawn_args(args, cwd),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=self._subprocess_env(),
+            close_fds=False,
         )
         try:
             stdout, _ = proc.communicate(timeout=timeout)

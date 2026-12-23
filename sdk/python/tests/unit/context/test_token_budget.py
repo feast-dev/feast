@@ -1,5 +1,4 @@
 import dataclasses
-import inspect
 
 import pytest
 
@@ -33,13 +32,9 @@ def budget(max_tokens: int = 100, consumed: int = 0) -> TokenBudget:
 
 
 class TestConstruction:
-    def test_defaults_to_cl100k_base(self):
-        field = TokenBudget.__dataclass_fields__["tokenizer"]
-        assert field.default_factory is get_tokenizer
-        assert (
-            inspect.signature(get_tokenizer).parameters["spec"].default
-            is TokenizerName.CL100K_BASE
-        )
+    def test_defaults_to_the_estimate(self):
+        assert TokenBudget(max_tokens=10).is_approximate is True
+        assert TokenBudget.of(10).is_approximate is True
 
     def test_accepts_a_tokenizer_name(self):
         assert TokenBudget.of(10, "approximate").tokenizer is get_tokenizer(
@@ -192,9 +187,3 @@ class TestTiktokenBudget:
         assert b.is_approximate is False
         assert b.count_tokens("Hello world") == 2
         assert b.consume("Hello world").remaining == 4094
-
-    def test_the_default_budget_counts_cl100k_base(self):
-        pytest.importorskip("tiktoken")
-        assert TokenBudget(max_tokens=4096).tokenizer_name == (
-            TokenizerName.CL100K_BASE.value
-        )

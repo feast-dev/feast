@@ -22,25 +22,37 @@
 
 ## 📐 Class Signature
 
+By default, `BatchFeatureView` disables online retrieval. Set `online=True` to enable it.
+
 ```python
 class BatchFeatureView(FeatureView):
     def __init__(
+        self,
         *,
         name: str,
-        source: Optional[Union[DataSource, FeatureView, List[FeatureView]]] = None,
+        mode: Union[TransformationMode, str] = TransformationMode.PYTHON,
+        source: Optional[
+            Union[DataSource, "BatchFeatureView", List["BatchFeatureView"]]
+        ] = None,
         sink_source: Optional[DataSource] = None,
-        schema: Optional[List[Field]] = None,
         entities: Optional[List[Entity]] = None,
-        aggregations: Optional[List[Aggregation]] = None,
-        udf: Optional[Callable[[DataFrame], DataFrame]] = None,
-        udf_string: Optional[str] = None,
-        ttl: Optional[timedelta] = timedelta(days=0),
-        online: bool = True,
+        ttl: Optional[timedelta] = None,
+        tags: Optional[Dict[str, str]] = None,
+        online: bool = False,
+        online_config: Optional[OnlineConfig] = None,
         offline: bool = False,
         description: str = "",
-        tags: Optional[Dict[str, str]] = None,
         owner: str = "",
-    )
+        org: str = "",
+        schema: Optional[List[Field]] = None,
+        udf: Optional[Callable[[Any], Any]] = None,
+        udf_string: Optional[str] = "",
+        feature_transformation: Optional[Transformation] = None,
+        batch_engine: Optional[Dict[str, Any]] = None,
+        aggregations: Optional[List[Aggregation]] = None,
+        enable_validation: bool = False,
+        version: str = "latest",
+    ): ...
 ```
 
 ---
