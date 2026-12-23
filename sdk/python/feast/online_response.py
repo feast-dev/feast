@@ -120,7 +120,21 @@ class OnlineResponse:
         include_event_timestamps: bool Optionally include feature timestamps in the dataframe
         """
 
-        return pd.DataFrame(self.to_dict(include_event_timestamps))
+        result = self.to_dict(include_event_timestamps)
+        for name, values in result.items():
+            # Pandas infers float64 for integers mixed with None. Build the
+            # nullable array before that conversion can round large integers.
+            # JSON features can mix types or contain integers outside int64.
+            if (
+                None in values
+                and any(isinstance(v, int) and abs(v) > 2**53 for v in values)
+                and all(
+                    v is None or (type(v) is int and -(2**63) <= v < 2**63)
+                    for v in values
+                )
+            ):
+                result[name] = pd.array(values, dtype="Int64")
+        return pd.DataFrame(result)
 
     def to_arrow(self, include_event_timestamps: bool = False) -> pa.Table:
         """
