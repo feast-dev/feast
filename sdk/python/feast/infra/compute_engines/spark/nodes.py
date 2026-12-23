@@ -27,6 +27,7 @@ from pyspark.sql.types import (
 
 from feast import BatchFeatureView, StreamFeatureView
 from feast.aggregation import Aggregation, resolve_shared_time_window
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.data_source import DataSource
 from feast.infra.common.serde import SerializedArtifacts
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
@@ -216,77 +217,15 @@ class SparkReadNode(DAGNode):
         )
 
 
-def _tile_and_window(
-    pdf: pd.DataFrame,
-    aggs_by_window: Dict[timedelta, List[Aggregation]],
-    entity_keys: List[str],
-    timestamp_col: str,
-    hop_size: timedelta,
-    hop_range: Optional[Tuple[int, int]],
-) -> pd.DataFrame:
-    """Tile ``pdf`` for each window, join the windows and keep each entity's latest row."""
-    from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
-    from feast.aggregation.tiling.tile_subtraction import (
-        convert_cumulative_to_windowed,
-        deduplicate_keep_latest,
-    )
-
-    windowed_pdfs = []
-    for time_window, window_aggs in aggs_by_window.items():
-        # Step 1: Generate cumulative tiles
-        tiles_pdf = apply_sawtooth_window_tiling(
-            df=pdf,
-            aggregations=window_aggs,
-            group_by_keys=entity_keys,
-            timestamp_col=timestamp_col,
-            window_size=time_window,
-            hop_size=hop_size,
-            hop_range=hop_range,
-        )
-
-        if tiles_pdf.empty:
-            continue
-
-        # Step 2: Convert to windowed aggregations
-        windowed_pdf = convert_cumulative_to_windowed(
-            tiles_df=tiles_pdf,
-            entity_keys=entity_keys,
-            timestamp_col=timestamp_col,
-            window_size=time_window,
-            aggregations=window_aggs,
-        )
-
-        if not windowed_pdf.empty:
-            windowed_pdfs.append(windowed_pdf)
-
-    if not windowed_pdfs:
-        return pd.DataFrame()
-
-    # Step 3: Join all windows (outer merge on entity keys + timestamp)
-    final_pdf = windowed_pdfs[0]
-    join_keys = entity_keys + [timestamp_col]
-    for other_pdf in windowed_pdfs[1:]:
-        final_pdf = pd.merge(
-            final_pdf, other_pdf, on=join_keys, how="outer", suffixes=("", "_dup")
-        )
-        # Drop duplicate columns from merge
-        final_pdf = final_pdf.loc[:, ~final_pdf.columns.str.endswith("_dup")]
-
-    # Step 4: Deduplicate (keep latest timestamp per entity)
-    if timestamp_col in final_pdf.columns and not final_pdf.empty:
-        final_pdf = deduplicate_keep_latest(final_pdf, entity_keys, timestamp_col)
-    return final_pdf
-
-
 def _tiled_output_schema(
     input_schema: StructType,
     entity_keys: List[str],
     timestamp_col: str,
-    aggs_by_window: Dict[timedelta, List[Aggregation]],
+    aggregations: List[Aggregation],
     hop_size: timedelta,
 ) -> StructType:
     """
-    Spark schema of ``_tile_and_window``'s output.
+    Spark schema of ``tile_and_window``'s output.
 
     The tiling names its columns after the aggregations, so run it on one
     placeholder row to learn the names. Entity keys keep their input types, the
@@ -296,17 +235,18 @@ def _tiled_output_schema(
     input_types = {field.name: field.dataType for field in input_schema.fields}
     probe = pd.DataFrame(
         {
-            **{
-                agg.column: [0.0]
-                for window_aggs in aggs_by_window.values()
-                for agg in window_aggs
-            },
+            **{agg.column: [0.0] for agg in aggregations},
             **{key: [0] for key in entity_keys},
             timestamp_col: [pd.Timestamp(0)],
         }
     )
-    columns = _tile_and_window(
-        probe, aggs_by_window, entity_keys, timestamp_col, hop_size, None
+    columns = tile_and_window(
+        probe,
+        aggregations=aggregations,
+        group_by_keys=entity_keys,
+        timestamp_col=timestamp_col,
+        hop_size=hop_size,
+        hop_range=None,
     ).columns
 
     fields = []
@@ -368,10 +308,14 @@ class SparkAggregationNode(DAGNode):
         entity_keys = list(self.group_by_keys)
         timestamp_col = self.timestamp_col
         hop_size = self.hop_size or timedelta(minutes=5)
+        # Local so the applyInPandas closure does not capture self (and its
+        # unpicklable SparkContext).
+        aggregations = self.aggregations
 
-        # Group aggregations by time window to process separately
+        # Every aggregation must have a time window; group them by window only to
+        # report the window sizes in metadata (the shared helper regroups them).
         aggs_by_window: Dict[timedelta, List[Aggregation]] = defaultdict(list)
-        for agg in self.aggregations:
+        for agg in aggregations:
             if agg.time_window is None:
                 raise ValueError(
                     f"Tiling is enabled but aggregation on column '{agg.column}' has no time_window set. "
@@ -383,13 +327,11 @@ class SparkAggregationNode(DAGNode):
         # and skips rows with a null key or timestamp, as pandas groupby does.
         input_df = input_df.select(
             *dict.fromkeys(
-                entity_keys
-                + [timestamp_col]
-                + [agg.column for agg in self.aggregations]
+                entity_keys + [timestamp_col] + [agg.column for agg in aggregations]
             )
         ).dropna(subset=entity_keys + [timestamp_col])
         schema = _tiled_output_schema(
-            input_df.schema, entity_keys, timestamp_col, aggs_by_window, hop_size
+            input_df.schema, entity_keys, timestamp_col, aggregations, hop_size
         )
 
         # Find the hop range with the same pandas code that builds the tiles, so
@@ -416,8 +358,13 @@ class SparkAggregationNode(DAGNode):
         else:
 
             def tile_entity(key: Tuple, pdf: pd.DataFrame) -> pd.DataFrame:
-                out = _tile_and_window(
-                    pdf, aggs_by_window, entity_keys, timestamp_col, hop_size, hop_range
+                out = tile_and_window(
+                    pdf,
+                    aggregations=aggregations,
+                    group_by_keys=entity_keys,
+                    timestamp_col=timestamp_col,
+                    hop_size=hop_size,
+                    hop_range=hop_range,
                 ).reindex(columns=schema.names)
                 # The tiling reads rows with iterrows, which turns integer keys
                 # into floats. Put back the group's exact key values.

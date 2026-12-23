@@ -15,6 +15,7 @@ from pyspark.sql.types import (
 )
 
 from feast.aggregation import Aggregation
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
 from feast.infra.compute_engines.dag.model import DAGFormat
 from feast.infra.compute_engines.dag.value import DAGValue
@@ -24,7 +25,6 @@ from feast.infra.compute_engines.spark.nodes import (
     SparkJoinNode,
     SparkReadNode,
     SparkTransformationNode,
-    _tile_and_window,
 )
 from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
     SparkRetrievalJob,
@@ -258,16 +258,13 @@ def _execute_tiled_aggregation(spark_session, input_df, group_by_keys):
 
 def _tile_in_one_pass(input_df, keys):
     """What the driver path computed: the whole input tiled in one pandas frame."""
-    aggs_by_window = {}
-    for agg in TILED_AGGREGATIONS:
-        aggs_by_window.setdefault(agg.time_window, []).append(agg)
-    return _tile_and_window(
+    return tile_and_window(
         input_df.toPandas(),
-        aggs_by_window,
-        keys,
-        "event_timestamp",
-        timedelta(minutes=10),
-        None,
+        aggregations=TILED_AGGREGATIONS,
+        group_by_keys=keys,
+        timestamp_col="event_timestamp",
+        hop_size=timedelta(minutes=10),
+        hop_range=None,
     )
 
 
