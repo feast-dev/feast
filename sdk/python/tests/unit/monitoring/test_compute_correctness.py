@@ -285,6 +285,23 @@ class TestDuckDBComputeCorrectness:
         )
         assert total == 10
 
+    def test_categorical_all_nulls(self):
+        from feast.infra.offline_stores.duckdb import _duckdb_categorical_stats
+
+        self.conn.execute("CREATE TABLE all_nulls (cat_col VARCHAR)")
+        self.conn.execute("INSERT INTO all_nulls VALUES (NULL), (NULL)")
+
+        result = _duckdb_categorical_stats(
+            self.conn, "all_nulls", "cat_col", "1=1", top_n=10
+        )
+
+        assert result["row_count"] == 2
+        assert result["null_count"] == 2
+        assert result["null_rate"] == 1.0
+        assert result["histogram"]["values"] == []
+        assert result["histogram"]["unique_count"] == 0
+        assert result["histogram"]["other_count"] == 0
+
     def test_histogram_bin_edges_cover_range(self):
         from feast.infra.offline_stores.duckdb import _duckdb_numeric_histogram
 
