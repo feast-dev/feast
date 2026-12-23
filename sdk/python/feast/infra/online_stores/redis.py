@@ -46,6 +46,7 @@ from feast.infra.supported_async_methods import SupportedAsyncMethods
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Map as MapProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
+from feast.protos.feast.types.Value_pb2 import ValueType
 from feast.repo_config import FeastConfigBaseModel
 
 try:
@@ -73,6 +74,62 @@ def _sequence_key_prefix(table: FeatureView, config: RepoConfig) -> bytes:
     project only, even when another project's name ends with this one's.
     """
     return f"seq:{config.project}:{_versioned_fv_name(table, config)}:".encode("utf8")
+
+
+_REDIS_GLOB_SPECIAL = frozenset(b"\\*?[]")
+_VARIABLE_LENGTH_ENTITY_VALUE_TYPES = frozenset(
+    {
+        ValueType.STRING,
+        ValueType.BYTES,
+        ValueType.UUID,
+        ValueType.TIME_UUID,
+    }
+)
+
+
+def _escape_redis_glob(raw: bytes) -> bytes:
+    """Escape Redis SCAN glob metacharacters so literal bytes match verbatim."""
+    out = bytearray()
+    for byte in raw:
+        if byte in _REDIS_GLOB_SPECIAL:
+            out.append(0x5C)
+        out.append(byte)
+    return bytes(out)
+
+
+def _is_entity_key_for_project(
+    key: Any,
+    prefix: bytes,
+    num_join_keys: int,
+    project_bytes: bytes,
+    entity_key_serialization_version: int,
+) -> bool:
+    """Return True iff ``key`` is a serialized entity key belonging to ``project_bytes``."""
+    if not isinstance(key, bytes) or not key.startswith(prefix):
+        return False
+    pos = len(prefix)
+    key_len = len(key)
+    int64_size = 4 if 0 <= entity_key_serialization_version <= 1 else 8
+    for _ in range(num_join_keys):
+        if pos + 8 > key_len:
+            return False
+        value_type, value_length = struct.unpack_from("<2I", key, pos)
+        pos += 8
+        if pos + value_length > key_len:
+            return False
+        if value_type == ValueType.INT32:
+            if value_length != 4:
+                return False
+        elif value_type == ValueType.INT64:
+            if value_length != int64_size:
+                return False
+        elif value_type == ValueType.UNIX_TIMESTAMP:
+            if value_length != 8:
+                return False
+        elif value_type not in _VARIABLE_LENGTH_ENTITY_VALUE_TYPES:
+            return False
+        pos += value_length
+    return key[pos:] == project_bytes
 
 
 def _epoch_micros(dt: datetime) -> int:
@@ -341,12 +398,25 @@ class RedisOnlineStore(OnlineStore):
     def delete_entity_values(self, config: RepoConfig, join_keys: List[str]):
         client = self._get_client(config.online_store)
         deleted_count = 0
-        prefix = _redis_key_prefix(join_keys)
+        prefix = _redis_key_prefix(
+            join_keys,
+            entity_key_serialization_version=config.entity_key_serialization_version,
+        )
+        project_bytes = config.project.encode("utf8")
+        scan_pattern = b"".join(
+            [_escape_redis_glob(prefix), b"*", _escape_redis_glob(project_bytes)]
+        )
 
         with client.pipeline(transaction=False) as pipe:
-            for _k in client.scan_iter(
-                b"".join([prefix, b"*", config.project.encode("utf8")])
-            ):
+            for _k in client.scan_iter(scan_pattern):
+                if not _is_entity_key_for_project(
+                    _k,
+                    prefix,
+                    len(join_keys),
+                    project_bytes,
+                    config.entity_key_serialization_version,
+                ):
+                    continue
                 pipe.delete(_k)
                 deleted_count += 1
             pipe.execute()
@@ -373,16 +443,32 @@ class RedisOnlineStore(OnlineStore):
         Uses a two-phase pipelined approach to avoid an O(K) synchronous hkeys
         call inside the scan loop (N+1 pattern).
         """
-        prefix = _redis_key_prefix(table.join_keys)
+        prefix = _redis_key_prefix(
+            table.join_keys,
+            entity_key_serialization_version=config.entity_key_serialization_version,
+        )
+        project_bytes = config.project.encode("utf8")
 
         fv_name = _versioned_fv_name(table, config)
         fv_name_bytes = bytes(fv_name, "utf8")
         redis_hash_keys = [_mmh3(f"{fv_name}:{f.name}") for f in table.features]
         redis_hash_keys.append(bytes(f"_ts:{fv_name}", "utf8"))
 
-        # Phase 1: collect all matching entity keys from SCAN (no per-key round trips)
-        scan_pattern = b"".join([prefix, b"*", config.project.encode("utf8")])
-        all_keys = list(client.scan_iter(scan_pattern))
+        # Phase 1: collect matching entity keys belonging strictly to config.project
+        scan_pattern = b"".join(
+            [_escape_redis_glob(prefix), b"*", _escape_redis_glob(project_bytes)]
+        )
+        all_keys = [
+            _k
+            for _k in client.scan_iter(scan_pattern)
+            if _is_entity_key_for_project(
+                _k,
+                prefix,
+                len(table.join_keys),
+                project_bytes,
+                config.entity_key_serialization_version,
+            )
+        ]
 
         if not all_keys:
             logger.debug(f"Deleted 0 rows for feature view {fv_name}")
@@ -415,7 +501,7 @@ class RedisOnlineStore(OnlineStore):
     ) -> None:
         """Delete the feature view's sequence keys written by online_append,
         in this project only."""
-        scan_pattern = _sequence_key_prefix(table, config) + b"*"
+        scan_pattern = _escape_redis_glob(_sequence_key_prefix(table, config)) + b"*"
         keys = list(client.scan_iter(scan_pattern))
         if not keys:
             return

@@ -4,11 +4,13 @@ from unittest.mock import Mock, patch
 import pandas as pd
 import pyarrow
 import pytest
+from google.api_core.exceptions import PreconditionFailed
 
 from feast.infra.offline_stores.bigquery import (
     BigQueryOfflineStore,
     BigQueryOfflineStoreConfig,
     BigQueryRetrievalJob,
+    _set_table_expiration,
 )
 from feast.infra.offline_stores.bigquery_source import BigQuerySource
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
@@ -155,6 +157,69 @@ def test_pull_all_from_table_or_query_partition_pruning(mock_get_bigquery_client
 
 
 @patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
+def test_pull_all_empty_feature_columns_selects_all(mock_get_bigquery_client):
+    """BatchFeatureView pandas/python UDF mode passes an empty feature list to
+    signal "read all source columns" (FeatureBuilder.get_column_info)."""
+    mock_get_bigquery_client.return_value = Mock()
+    test_repo_config = RepoConfig(
+        registry="gs://ml-test/repo/registry.db",
+        project="test",
+        provider="gcp",
+        online_store=SqliteOnlineStoreConfig(type="sqlite"),
+        offline_store=BigQueryOfflineStoreConfig(type="bigquery", dataset="feast"),
+    )
+    test_data_source = BigQuerySource(
+        table="project:dataset.table",
+        timestamp_field="event_timestamp",
+    )
+    retrieval_job = BigQueryOfflineStore.pull_all_from_table_or_query(
+        config=test_repo_config,
+        data_source=test_data_source,
+        join_key_columns=["driver_id"],
+        feature_name_columns=[],
+        timestamp_field="event_timestamp",
+        start_date=datetime(2021, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2021, 1, 2, tzinfo=timezone.utc),
+    )
+    actual_query = retrieval_job.to_sql()
+    normalized = " ".join(actual_query.split())
+    assert "SELECT * FROM" in normalized
+    assert "`driver_id`" not in normalized.split("FROM")[0]
+
+
+@patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
+def test_pull_latest_empty_feature_columns_selects_all(mock_get_bigquery_client):
+    """BatchFeatureView pandas/python UDF mode passes an empty feature list to
+    signal "read all source columns" (FeatureBuilder.get_column_info)."""
+    mock_get_bigquery_client.return_value = Mock()
+    test_repo_config = RepoConfig(
+        registry="gs://ml-test/repo/registry.db",
+        project="test",
+        provider="gcp",
+        online_store=SqliteOnlineStoreConfig(type="sqlite"),
+        offline_store=BigQueryOfflineStoreConfig(type="bigquery", dataset="feast"),
+    )
+    test_data_source = BigQuerySource(
+        table="project:dataset.table",
+        timestamp_field="event_timestamp",
+    )
+    retrieval_job = BigQueryOfflineStore.pull_latest_from_table_or_query(
+        config=test_repo_config,
+        data_source=test_data_source,
+        join_key_columns=["driver_id"],
+        feature_name_columns=[],
+        timestamp_field="event_timestamp",
+        created_timestamp_column=None,
+        start_date=datetime(2021, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2021, 1, 2, tzinfo=timezone.utc),
+    )
+    actual_query = retrieval_job.to_sql()
+    normalized = " ".join(actual_query.split())
+    assert "SELECT * EXCEPT(_feast_row)" in normalized
+    assert "SELECT *, ROW_NUMBER()" in normalized
+
+
+@patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
 def test_pull_latest_date_type_timestamp_field(mock_get_bigquery_client):
     mock_get_bigquery_client.return_value = Mock()
     test_repo_config = RepoConfig(
@@ -248,6 +313,57 @@ def test_pull_latest_date_type_with_partition_column(mock_get_bigquery_client):
     assert "DATE('2021-01-02')" in actual_query
     assert "_PARTITIONDATE >= '2021-01-01'" in actual_query
     assert "_PARTITIONDATE <= '2021-01-02'" in actual_query
+
+
+class TestSetTableExpiration:
+    def test_succeeds_on_first_attempt(self):
+        client = Mock()
+        table = Mock()
+        client.get_table.return_value = table
+        client.update_table.return_value = table
+
+        result = _set_table_expiration(client, "project.dataset.table")
+
+        assert result is table
+        client.get_table.assert_called_once_with(table="project.dataset.table")
+        client.update_table.assert_called_once_with(table, ["expires"])
+
+    def test_retries_on_stale_etag_then_succeeds(self):
+        """
+        Simulates the race where `update_table`'s conditional PATCH is rejected
+        because the table's etag changed after `get_table` fetched it (e.g. BigQuery
+        still finalizing the table's metadata right after the upload job completed).
+        A refetched table should be retried against until it succeeds.
+        """
+        client = Mock()
+        stale_table = Mock(name="stale_table")
+        fresh_table = Mock(name="fresh_table")
+        client.get_table.side_effect = [stale_table, fresh_table]
+        client.update_table.side_effect = [
+            PreconditionFailed("did not meet condition IF_MATCH"),
+            fresh_table,
+        ]
+
+        result = _set_table_expiration(client, "project.dataset.table")
+
+        assert result is fresh_table
+        assert client.get_table.call_count == 2
+        assert client.update_table.call_count == 2
+        # The retry must act on the refetched table, not the stale one that
+        # triggered the PreconditionFailed.
+        client.update_table.assert_called_with(fresh_table, ["expires"])
+
+    def test_gives_up_after_max_attempts(self):
+        client = Mock()
+        client.get_table.return_value = Mock()
+        client.update_table.side_effect = PreconditionFailed(
+            "did not meet condition IF_MATCH"
+        )
+
+        with pytest.raises(PreconditionFailed):
+            _set_table_expiration(client, "project.dataset.table")
+
+        assert client.update_table.call_count == 5
 
 
 def test_bigquery_source_date_type_proto_roundtrip():

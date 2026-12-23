@@ -1512,6 +1512,34 @@ def test_saved_datasets_all_via_rest(fastapi_test_app):
         assert sd["project"] == "demo_project"
 
 
+@pytest.mark.parametrize(
+    "path,key",
+    [
+        ("entities", "entities"),
+        ("feature_views", "featureViews"),
+        ("feature_services", "featureServices"),
+        ("saved_datasets", "savedDatasets"),
+    ],
+)
+def test_all_endpoints_sort_by_name_via_rest(
+    fastapi_test_app_with_multiple_objects, path, key
+):
+    """The /all endpoints sort by fields nested under spec, like the per-project ones."""
+    client = fastapi_test_app_with_multiple_objects
+
+    for order in ("asc", "desc"):
+        response = client.get(f"/{path}/all?sort_by=name&sort_order={order}")
+        assert response.status_code == 200
+        names = [obj["spec"]["name"] for obj in response.json()[key]]
+        assert len(names) > 1
+        assert names == sorted(names, reverse=(order == "desc"))
+
+    first = client.get(f"/{path}/all?sort_by=name&page=1&limit=2").json()
+    second = client.get(f"/{path}/all?sort_by=name&page=2&limit=2").json()
+    paged = [obj["spec"]["name"] for obj in first[key] + second[key]]
+    assert paged == sorted(paged)
+
+
 def test_lineage_registry_all_via_rest(fastapi_test_app):
     response = fastapi_test_app.get("/lineage/registry/all")
     assert response.status_code == 200
