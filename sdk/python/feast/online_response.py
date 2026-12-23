@@ -92,12 +92,17 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dictionary
+
+        Raises:
+            ValueError: If a requested event timestamp column conflicts with a feature name.
         """
         response: Dict[str, List[Any]] = {}
+        feature_names = self.proto.metadata.feature_names.val
+        if include_event_timestamps:
+            # A timestamp can collide with a feature later in the response.
+            feature_name_set = set(feature_names)
 
-        for feature_ref, feature_vector in zip(
-            self.proto.metadata.feature_names.val, self.proto.results
-        ):
+        for feature_ref, feature_vector in zip(feature_names, self.proto.results):
             feature_type = self._feature_types.get(feature_ref)
             response[feature_ref] = [
                 feast_value_type_to_python_type(v, feature_type)
@@ -106,6 +111,12 @@ class OnlineResponse:
 
             if include_event_timestamps:
                 timestamp_ref = feature_ref + TIMESTAMP_POSTFIX
+                if timestamp_ref in feature_name_set:
+                    raise ValueError(
+                        f"Event timestamp column '{timestamp_ref}' for '{feature_ref}' "
+                        "conflicts with an existing feature. Set include_event_timestamps=False "
+                        "or request the features separately."
+                    )
                 response[timestamp_ref] = [
                     ts.seconds for ts in feature_vector.event_timestamps
                 ]
@@ -118,6 +129,9 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dataframe
+
+        Raises:
+            ValueError: If a requested event timestamp column conflicts with a feature name.
         """
 
         return pd.DataFrame(self.to_dict(include_event_timestamps))
@@ -128,6 +142,9 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the table
+
+        Raises:
+            ValueError: If a requested event timestamp column conflicts with a feature name.
         """
         return self._to_arrow(include_event_timestamps, type_missing=True)
 

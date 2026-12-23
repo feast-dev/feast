@@ -41,6 +41,33 @@ def _response(feature_name, values, feature_types=None):
     return OnlineResponse(resp, feature_types=feature_types)
 
 
+@pytest.mark.parametrize("names", [("score", "score__ts"), ("score__ts", "score")])
+@pytest.mark.parametrize("method", ["to_dict", "to_df", "to_arrow"])
+def test_event_timestamp_column_collision(names: tuple[str, str], method: str) -> None:
+    proto = GetOnlineFeaturesResponse()
+    values = {"score": 12, "score__ts": 98}
+    for name in names:
+        proto.metadata.feature_names.val.append(name)
+        vector = proto.results.add()
+        vector.values.add(int64_val=values[name])
+        vector.event_timestamps.add(seconds=123)
+
+    response = OnlineResponse(proto)
+    assert response.to_dict() == {"score": [12], "score__ts": [98]}
+    with pytest.raises(ValueError, match="score__ts"):
+        getattr(response, method)(include_event_timestamps=True)
+
+
+def test_event_timestamp_for_feature_with_timestamp_suffix() -> None:
+    response = _response("score__ts", [Value(int64_val=98)])
+    response.proto.results[0].event_timestamps.add(seconds=123)
+
+    assert response.to_dict(include_event_timestamps=True) == {
+        "score__ts": [98],
+        "score__ts__ts": [123],
+    }
+
+
 def test_to_tensor_string_feature_with_missing_first_row():
     # driver 0 is not in the online store -> null; driver 1 has a name.
     response = _response("name", [Value(), Value(string_val="John")])
