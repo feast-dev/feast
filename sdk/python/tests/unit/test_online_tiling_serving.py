@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from feast import Entity, FeatureStore, Field, FileSource
+from feast import BatchFeatureView, Entity, FeatureStore, Field, FileSource
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling import FeastOnlineTileStore, write_online_tiles
 from feast.data_format import AvroFormat
@@ -307,6 +307,82 @@ def test_materialized_tiling_view_is_readable(tmp_path):
 
     response = fs.get_online_features(
         features=["driver_tiled:sum_amount_3600s", "driver_tiled:avg_amount_3600s"],
+        entity_rows=[{"driver_id": 1}],
+    ).to_dict()
+
+    assert response["sum_amount_3600s"][0] == pytest.approx(42.0)
+    assert response["avg_amount_3600s"][0] == pytest.approx(21.0)
+
+
+def _build_batch_store(tmp_path):
+    config = RepoConfig(
+        project="tiling_batch_serving",
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        entity_key_serialization_version=3,
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+    )
+    fs = FeatureStore(config=config)
+
+    batch_path = str(tmp_path / "events.parquet")
+    pd.DataFrame(
+        {"driver_id": [1], "amount": [0.0], TS: [datetime.now(timezone.utc)]}
+    ).to_parquet(batch_path)
+
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    bfv = BatchFeatureView(
+        name="driver_tiled_batch",
+        entities=[driver],
+        ttl=timedelta(days=3650),
+        online=True,
+        mode="spark",
+        schema=[
+            Field(name="sum_amount_3600s", dtype=Float64),
+            Field(name="avg_amount_3600s", dtype=Float64),
+        ],
+        aggregations=[
+            Aggregation(column="amount", function="sum", time_window=WINDOW),
+            Aggregation(column="amount", function="avg", time_window=WINDOW),
+        ],
+        enable_tiling=True,
+        tiling_hop_size=HOP,
+        source=FileSource(path=batch_path, timestamp_field=TS),
+    )
+    fs.apply([driver, bfv])
+    return fs, bfv
+
+
+def test_write_and_read_tiling_enabled_batch_view(tmp_path):
+    # Regression: a tiling-enabled BatchFeatureView must not enter the online
+    # tile producer on write -- it has no timestamp_field and batch tile
+    # production is unsupported, so this used to raise AttributeError.
+    # write_to_online_store must take the ordinary ingest path and the read must
+    # return the finalized window values.
+    from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+    fs, bfv = _build_batch_store(tmp_path)
+    assert is_tiled_feature_view(bfv) is False
+
+    now = datetime.now(timezone.utc)
+    fs.write_to_online_store(
+        bfv.name,
+        pd.DataFrame(
+            [
+                {
+                    "driver_id": 1,
+                    "sum_amount_3600s": 42.0,
+                    "avg_amount_3600s": 21.0,
+                    TS: now,
+                }
+            ]
+        ),
+    )
+
+    response = fs.get_online_features(
+        features=[
+            "driver_tiled_batch:sum_amount_3600s",
+            "driver_tiled_batch:avg_amount_3600s",
+        ],
         entity_rows=[{"driver_id": 1}],
     ).to_dict()
 

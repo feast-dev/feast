@@ -86,6 +86,53 @@ def test_apply_batch_feature_view_stores_changed_udf(file_registry, mode):
     assert stored.feature_transformation.udf_string == "udf_b source"
 
 
+def test_apply_batch_feature_view_stores_changed_aggregation(file_registry):
+    """Re-applying a BatchFeatureView with a changed aggregation function (same
+    output name, so the schema is unchanged) must persist the new aggregation.
+
+    Regression: the change used to take the metadata-only path, which never
+    copied aggregations, so the registry kept the stale definition and later
+    materialization used the old calculation.
+    """
+    from feast.aggregation import Aggregation
+    from feast.types import Int64
+
+    entity = Entity(name="driver", join_keys=["driver_id"])
+    file_registry.apply_entity(entity, "test_project")
+    file_source, _ = _make_sources()
+
+    def make_view(function):
+        return BatchFeatureView(
+            name="driver_agg_bfv",
+            entities=[entity],
+            mode="spark",
+            source=file_source,
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="amount", dtype=Float32),
+            ],
+            ttl=timedelta(days=1),
+            aggregations=[
+                Aggregation(
+                    column="amount",
+                    function=function,
+                    time_window=timedelta(hours=1),
+                    name="amount_agg",
+                )
+            ],
+        )
+
+    file_registry.apply_feature_view(make_view("sum"), "test_project")
+    stored = file_registry.get_feature_view("driver_agg_bfv", "test_project")
+    assert [a.function for a in stored.aggregations] == ["sum"]
+
+    # Change only the aggregation function; schema and output name are unchanged.
+    file_registry.apply_feature_view(make_view("avg"), "test_project")
+
+    stored = file_registry.get_feature_view("driver_agg_bfv", "test_project")
+    assert [a.function for a in stored.aggregations] == ["avg"]
+
+
 @pytest.mark.parametrize(
     "mode,value,expected_count",
     [

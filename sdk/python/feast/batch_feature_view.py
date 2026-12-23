@@ -105,6 +105,8 @@ class BatchFeatureView(FeatureView):
         feature_transformation: Optional[Transformation] = None,
         batch_engine: Optional[Dict[str, Any]] = None,
         aggregations: Optional[List[Aggregation]] = None,
+        enable_tiling: bool = False,
+        tiling_hop_size: Optional[timedelta] = None,
         enable_validation: bool = False,
         version: str = "latest",
     ):
@@ -165,6 +167,8 @@ class BatchFeatureView(FeatureView):
             mode=mode,
             enable_validation=enable_validation,
             version=version,
+            enable_tiling=enable_tiling,
+            tiling_hop_size=tiling_hop_size,
         )
 
     def __copy__(self) -> "BatchFeatureView":
@@ -188,6 +192,8 @@ class BatchFeatureView(FeatureView):
             feature_transformation=self.feature_transformation,
             batch_engine=self.batch_engine,
             aggregations=self.aggregations,
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=self.tiling_hop_size,
             enable_validation=self.enable_validation,
             version=self.version,
             online_config=self.online_config,
@@ -208,6 +214,11 @@ class BatchFeatureView(FeatureView):
             return True
 
         if not isinstance(other, BatchFeatureView):
+            return True
+
+        # A changed aggregation (e.g. sum -> avg under the same output name) is
+        # value-significant and must not be a metadata-only update.
+        if self.aggregations != other.aggregations:
             return True
 
         # A changed UDF must be stored, not treated as a metadata-only update.

@@ -13,6 +13,8 @@ from datetime import timedelta
 
 import pytest
 
+from feast.aggregation import Aggregation
+from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import PushSource
 from feast.entity import Entity
 from feast.feature_view import FeatureView
@@ -20,7 +22,7 @@ from feast.field import Field
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.registry.registry import Registry
 from feast.labeling.label_view import LabelView
-from feast.types import Float32, String
+from feast.types import Float32, Int64, String
 
 
 def _feature_view(ttl):
@@ -95,3 +97,90 @@ def test_update_metadata_fields_clears_label_view_source():
     Registry._update_metadata_fields(None, existing_proto, _label_view(None))
 
     assert not existing_proto.spec.HasField("source")
+
+
+def _batch_feature_view(aggregations, *, enable_tiling=False, tiling_hop_size=None):
+    return BatchFeatureView(
+        name="bfv",
+        entities=[Entity(name="e", join_keys=["e_id"])],
+        schema=[
+            Field(name="e_id", dtype=Int64),
+            Field(name="amount", dtype=Float32),
+        ],
+        source=FileSource(path="file://feast/*", timestamp_field="ts_col"),
+        mode="spark",
+        aggregations=aggregations,
+        enable_tiling=enable_tiling,
+        tiling_hop_size=tiling_hop_size,
+    )
+
+
+def test_update_metadata_fields_persists_aggregation_change():
+    """Re-applying with a changed aggregation function (same output name, so the
+    schema is unchanged) must overwrite the stored aggregation, not keep the
+    stale one (regression for the file registry metadata-only path)."""
+    existing_proto = _batch_feature_view(
+        [
+            Aggregation(
+                column="amount",
+                function="sum",
+                time_window=timedelta(hours=1),
+                name="x",
+            )
+        ]
+    ).to_proto()
+    assert [a.function for a in existing_proto.spec.aggregations] == ["sum"]
+
+    updated = _batch_feature_view(
+        [
+            Aggregation(
+                column="amount",
+                function="avg",
+                time_window=timedelta(hours=1),
+                name="x",
+            )
+        ]
+    )
+    Registry._update_metadata_fields(None, existing_proto, updated)
+
+    assert [a.function for a in existing_proto.spec.aggregations] == ["avg"]
+
+
+def test_update_metadata_fields_persists_tiling_change():
+    """A tiling-only change (aggregations unchanged) takes the metadata-only path
+    and must still be persisted."""
+    agg = [
+        Aggregation(
+            column="amount", function="sum", time_window=timedelta(hours=1), name="x"
+        )
+    ]
+    existing_proto = _batch_feature_view(agg).to_proto()
+    assert existing_proto.spec.enable_tiling is False
+    assert not existing_proto.spec.HasField("tiling_hop_size")
+
+    updated = _batch_feature_view(
+        agg, enable_tiling=True, tiling_hop_size=timedelta(minutes=5)
+    )
+    Registry._update_metadata_fields(None, existing_proto, updated)
+
+    assert existing_proto.spec.enable_tiling is True
+    assert existing_proto.spec.tiling_hop_size.ToTimedelta() == timedelta(minutes=5)
+
+
+def test_update_metadata_fields_clears_tiling_hop_size():
+    """Clearing tiling_hop_size back to None must be reflected in the proto."""
+    agg = [
+        Aggregation(
+            column="amount", function="sum", time_window=timedelta(hours=1), name="x"
+        )
+    ]
+    existing_proto = _batch_feature_view(
+        agg, enable_tiling=True, tiling_hop_size=timedelta(minutes=5)
+    ).to_proto()
+    assert existing_proto.spec.HasField("tiling_hop_size")
+
+    updated = _batch_feature_view(agg, enable_tiling=False, tiling_hop_size=None)
+    Registry._update_metadata_fields(None, existing_proto, updated)
+
+    assert existing_proto.spec.enable_tiling is False
+    assert not existing_proto.spec.HasField("tiling_hop_size")

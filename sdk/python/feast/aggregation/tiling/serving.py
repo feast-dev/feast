@@ -34,13 +34,20 @@ _DEFAULT_HOP = timedelta(minutes=5)
 
 
 def is_tiled_feature_view(table: Any) -> bool:
-    """True for a stream feature view with tiling enabled and windowed aggs.
+    """True for a stream feature view with tiling enabled and windowed aggregations.
 
-    Duck-typed so the online store package needs no import of
-    :class:`StreamFeatureView`.
+    Only stream feature views produce and serve online hop tiles. A batch feature
+    view may also set ``enable_tiling`` (tiling then runs at materialization and
+    is served from the materialized windows), but it must not enter the online
+    tile read/write path -- it lacks ``timestamp_field`` and batch tile
+    production is not supported yet -- so it is excluded here.
     """
-    return bool(getattr(table, "enable_tiling", False)) and bool(
-        getattr(table, "aggregations", None)
+    from feast.stream_feature_view import StreamFeatureView
+
+    return (
+        isinstance(table, StreamFeatureView)
+        and bool(getattr(table, "enable_tiling", False))
+        and bool(getattr(table, "aggregations", None))
     )
 
 

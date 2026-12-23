@@ -162,24 +162,6 @@ class StreamFeatureView(FeatureView):
             feature_transformation or self.get_feature_transformation()
         )
         self.stream_engine = stream_engine
-        self.enable_tiling = enable_tiling
-        self.tiling_hop_size = tiling_hop_size
-
-        if enable_tiling and self.aggregations:
-            effective_hop_size = tiling_hop_size or timedelta(minutes=5)
-            time_windows = [
-                agg.time_window
-                for agg in self.aggregations
-                if agg.time_window is not None
-            ]
-            if time_windows:
-                min_window_size = min(time_windows)
-                if effective_hop_size >= min_window_size:
-                    raise ValueError(
-                        f"tiling_hop_size ({effective_hop_size}) must be smaller than "
-                        f"the minimum aggregation time_window ({min_window_size}). "
-                        f"If hop_size >= window_size, the tiling algorithm will produce incorrect results."
-                    )
 
         super().__init__(
             name=name,
@@ -197,6 +179,8 @@ class StreamFeatureView(FeatureView):
             sink_source=sink_source,
             enable_validation=enable_validation,
             version=version,
+            enable_tiling=enable_tiling,
+            tiling_hop_size=tiling_hop_size,
         )
 
     def get_feature_transformation(self) -> Optional[Transformation]:
@@ -263,9 +247,6 @@ class StreamFeatureView(FeatureView):
             mode_to_string(self.mode) != mode_to_string(other.mode)
             or self.timestamp_field != other.timestamp_field
             or (self.udf_string or "") != (other.udf_string or "")
-            or self.aggregations != other.aggregations
-            or self.enable_tiling != other.enable_tiling
-            or self.tiling_hop_size != other.tiling_hop_size
         ):
             return False
 
