@@ -34,6 +34,7 @@ from feast.data_source import DataSource
 from feast.errors import FeastObjectNotFoundException, FeastPermissionError
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
+from feast.monitoring.monitoring_service import MonitoringService
 from feast.permissions.auth.auth_manager import AuthManager, set_auth_manager
 from feast.permissions.auth.token_extractor import TokenExtractor
 from feast.permissions.auth.token_parser import TokenParser
@@ -390,6 +391,44 @@ def test_admin_read_all_features_filtered_to_permitted(client):
     assert resp.status_code == 200
     rows = resp.json()
     assert [r["feature_view_name"] for r in rows] == [VICTIM_FV]
+
+
+def test_date_buckets_only_include_permitted_views(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = MonitoringService(MagicMock())
+    monkeypatch.setattr(
+        service,
+        "get_feature_metrics",
+        MagicMock(
+            return_value=[
+                {
+                    "feature_view_name": view,
+                    "metric_date": day,
+                    "granularity": "daily",
+                    "data_source_type": "batch",
+                    "max_event_timestamp": timestamp,
+                }
+                for view, day, timestamp in [
+                    (OTHER_FV, "2026-01-01", "2026-01-01T01:00:00Z"),
+                    (VICTIM_FV, "2026-01-01", "2026-01-01T02:00:00Z"),
+                    (OTHER_FV, "2026-01-02", "2026-01-02T01:00:00Z"),
+                ]
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        "feast.monitoring.monitoring_service.MonitoringService", lambda store: service
+    )
+    resp = client.get(
+        "/monitoring/date_buckets",
+        params={"project": VICTIM_PROJECT},
+        headers=_auth("admin"),
+    )
+    assert resp.status_code == 200
+    assert [
+        (bucket["metric_date"], bucket["max_event_timestamp"]) for bucket in resp.json()
+    ] == [("2026-01-01", "2026-01-01T02:00:00Z")]
 
 
 def test_admin_read_all_feature_services_filtered_to_permitted(client):

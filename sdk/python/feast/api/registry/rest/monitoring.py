@@ -626,19 +626,22 @@ def get_monitoring_router(grpc_handler, store=None):
     ):
         store = _get_store()
         with scoped_project(project):
-            _authz_read_feature_views(
-                store, project, feature_view_name, feature_service_name
+            # The service selector takes precedence when both are supplied.
+            selected_view = None if feature_service_name else feature_view_name
+            allowed_fvs = _authz_read_feature_views(
+                store, project, selected_view, feature_service_name
             )
 
             svc = _get_monitoring_service()
             return svc.get_date_buckets(
                 project=project,
-                feature_view_name=feature_view_name,
+                feature_view_name=selected_view,
                 feature_service_name=feature_service_name,
                 granularity=granularity,
                 data_source_type=data_source_type,
                 start_date=date.fromisoformat(start_date) if start_date else None,
                 end_date=date.fromisoformat(end_date) if end_date else None,
+                allowed_feature_view_names=allowed_fvs,
             )
 
     @router.get("/monitoring/profiles", tags=["Monitoring"])

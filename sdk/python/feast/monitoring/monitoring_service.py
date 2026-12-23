@@ -786,8 +786,9 @@ class MonitoringService:
         data_source_type: Optional[str] = None,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        allowed_feature_view_names: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Return distinct date buckets for the given filters."""
+        """Return distinct date buckets from the selected or permitted metrics."""
         if feature_service_name:
             metrics = self.get_feature_service_metrics(
                 project=project,
@@ -814,6 +815,12 @@ class MonitoringService:
                 start_date=start_date,
                 end_date=end_date,
             )
+
+        if allowed_feature_view_names is not None:
+            allowed_views = set(allowed_feature_view_names)
+            metrics = [
+                m for m in metrics if m.get("feature_view_name") in allowed_views
+            ]
 
         buckets_map = {}
         for m in metrics:
