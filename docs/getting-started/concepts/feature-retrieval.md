@@ -450,4 +450,4 @@ print(values["conv_rate__ts"])  # Event times in Unix seconds
 
 If the response contains both `conv_rate` and a feature named `conv_rate__ts`, the timestamp and the feature would share a column name. A feature named `driver_id__ts` can also collide with the timestamp for the `driver_id` join key. In either case, requesting timestamps raises a `ValueError` that names the conflicting column. To keep the original values without timestamps, call `response.to_dict()` or set `include_event_timestamps=False`.
 
-Feast 0.69.0 can silently overwrite a feature value or a timestamp. If you use a [remote online store](../../reference/online-stores/remote.md), upgrade the client application's `feast` package to a version that includes the collision check. Upgrading the feature server alone leaves the client's behavior unchanged.
+If you use a [remote online store](../../reference/online-stores/remote.md), timestamp collision checks run in the client application's `feast` package. Upgrading the feature server alone leaves the client's behavior unchanged.
