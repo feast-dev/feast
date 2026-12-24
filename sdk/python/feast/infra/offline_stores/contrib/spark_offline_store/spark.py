@@ -1951,8 +1951,8 @@ CREATE OR REPLACE TEMPORARY VIEW {{ featureview.name }}__cleaned AS (
      This JOIN has the following logic:
         - For each row of the entity dataframe, only keep the rows where the `timestamp_field`
         is less than the one provided in the entity dataframe
-        - If there a TTL for the current feature_view, also keep the rows where the `timestamp_field`
-        is higher the the one provided minus the TTL
+        - If there is a TTL for the current feature_view, also keep the rows where the `timestamp_field`
+        is higher than the one provided minus the TTL
         - For each row, Join on the entity key and retrieve the `entity_row_unique_id` that has been
         computed previously
 
