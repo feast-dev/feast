@@ -1,8 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
+from feast import Entity, FeatureStore, FeatureView, Field, FileSource, RepoConfig
 from feast.infra.common.materialization_job import (
     MaterializationJobStatus,
     MaterializationTask,
@@ -19,6 +22,10 @@ from feast.infra.compute_engines.kubernetes.k8s_engine import (  # noqa: E402
 from feast.infra.compute_engines.kubernetes.k8s_materialization_job import (  # noqa: E402
     KubernetesMaterializationJob,
 )
+from feast.infra.compute_engines.kubernetes.main import (  # noqa: E402
+    KubernetesMaterializer,
+)
+from feast.types import Float32, Int64  # noqa: E402
 
 _MODULE = "feast.infra.compute_engines.kubernetes.k8s_engine"
 _JOB_MODULE = "feast.infra.compute_engines.kubernetes.k8s_materialization_job"
@@ -105,3 +112,47 @@ def test_async_mode_waits_for_job_to_finish(
     assert mock_sleep.call_count == 2
     assert jobs == [job]
     assert job.status() == expected
+
+
+def test_workers_write_their_parquet_file_to_the_online_store(tmp_path, monkeypatch):
+    """Runs the code of the materialization pods, one worker per exported file."""
+    monkeypatch.setenv("MINI_BATCH_SIZE", "2")
+    now = datetime.now(timezone.utc)
+    paths = []
+    for ids in ([0, 1, 2], [3]):
+        paths.append(str(tmp_path / f"part-{len(paths)}.parquet"))
+        table = pa.table(
+            {"id": ids, "rate": [i / 2 for i in ids], "ts": [now] * len(ids)}
+        )
+        pq.write_table(table, paths[-1])
+
+    config = RepoConfig(
+        project="test",
+        provider="local",
+        registry=str(tmp_path / "registry.db"),
+        online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+        entity_key_serialization_version=3,
+    )
+    driver = Entity(name="driver", join_keys=["id"])
+    feature_view = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="id", dtype=Int64), Field(name="rate", dtype=Float32)],
+        source=FileSource(path=paths[0], timestamp_field="ts"),
+    )
+    store = FeatureStore(config=config)
+    store.apply([driver, feature_view])
+
+    for worker_index in range(len(paths)):
+        KubernetesMaterializer(
+            config=config,
+            feature_view=store.get_feature_view("driver_stats"),
+            paths=paths,
+            worker_index=worker_index,
+        ).run()
+
+    features = store.get_online_features(
+        ["driver_stats:rate"], [{"id": i} for i in range(5)]
+    ).to_dict()
+    assert features["rate"] == [0.0, 0.5, 1.0, 1.5, None]
