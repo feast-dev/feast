@@ -173,6 +173,52 @@ def test_to_arrow_all_missing_cases_cover_every_mapped_type():
     )
 
 
+@pytest.mark.parametrize(
+    "value_type,present",
+    [
+        pytest.param(kind, value, id=kind.name)
+        for kind, value in _PRESENT_VALUES
+        if pa.types.is_list(_ALL_MISSING_ARROW_TYPES[kind])
+    ],
+)
+def test_to_arrow_empty_lists_keep_element_type(
+    value_type: ValueType, present: Value
+) -> None:
+    types = {"f": value_type}
+    empty = Value()
+    field = present.WhichOneof("val")
+    assert field is not None
+    getattr(empty, field).SetInParent()
+
+    populated = _response("f", [present], types).to_arrow()
+    empty_only = _response("f", [empty], types).to_arrow()
+    mixed = _response("f", [Value(), empty], types).to_arrow()
+
+    combined = pa.concat_tables([populated, empty_only, mixed])
+    assert combined.column("f").slice(1).to_pylist() == [[], None, []]
+
+
+def test_to_arrow_list_of_nulls_keeps_element_type() -> None:
+    response = _response(
+        "f",
+        [Value(uuid_list_val=StringList(val=[""])), Value()],
+        {"f": ValueType.UUID_LIST},
+    )
+
+    column = response.to_arrow().column("f")
+    assert column.type == pa.list_(pa.string())
+    assert column.to_pylist() == [[None], None]
+
+
+def test_to_arrow_empty_list_without_type_inference_hint() -> None:
+    empty = Value(int64_list_val=Int64List(val=[]))
+    unknown = _response("f", [empty, Value()])
+    known = _response("f", [empty, Value()], {"f": ValueType.INT64_LIST})
+
+    assert unknown.to_arrow().column("f").type == pa.list_(pa.null())
+    assert known._to_arrow().column("f").type == pa.list_(pa.null())
+
+
 def test_to_arrow_all_missing_feature_with_full_feature_name():
     response = _response(
         "driver_fv__trips",
