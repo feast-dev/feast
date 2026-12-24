@@ -10,6 +10,7 @@ from typing import Any, List, Optional, Set, Union
 
 from jinja2 import BaseLoader, Environment
 
+from feast.constants import DEFAULT_DBT_TTL_DAYS
 from feast.dbt.mapper import (
     _resolve_file_path,
     _validate_file_path_template,
@@ -210,7 +211,7 @@ class DbtCodeGenerator:
         self,
         data_source_type: str = "bigquery",
         timestamp_field: str = "event_timestamp",
-        ttl_days: int = 1,
+        ttl_days: int = DEFAULT_DBT_TTL_DAYS,
         file_path_template: Optional[str] = None,
     ):
         self.data_source_type = data_source_type.lower()
@@ -396,7 +397,7 @@ def generate_feast_code(
     entity_columns: Union[str, List[str]],
     data_source_type: str = "bigquery",
     timestamp_field: str = "event_timestamp",
-    ttl_days: int = 1,
+    ttl_days: int = DEFAULT_DBT_TTL_DAYS,
     manifest_path: str = "",
     project_name: str = "",
     exclude_columns: Optional[List[str]] = None,

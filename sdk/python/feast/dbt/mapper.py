@@ -9,6 +9,7 @@ import re
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Union
 
+from feast.constants import DEFAULT_DBT_TTL_DAYS
 from feast.dbt.parser import DbtModel
 from feast.entity import Entity
 from feast.feature_view import FeatureView
@@ -224,7 +225,7 @@ class DbtToFeastMapper:
         self,
         data_source_type: str = "bigquery",
         timestamp_field: str = "event_timestamp",
-        ttl_days: int = 1,
+        ttl_days: int = DEFAULT_DBT_TTL_DAYS,
         file_path_template: Optional[str] = None,
     ):
         self.data_source_type = data_source_type.lower()

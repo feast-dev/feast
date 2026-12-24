@@ -34,6 +34,15 @@ Commands:
   version                  Display Feast SDK version
 ```
 
+## dbt imports
+
+`feast dbt import --ttl-days N` overrides `dbt.default_ttl_days` from the selected
+`feature_store.yaml`. If neither is provided, imported feature views use a
+seven-day TTL. This also applies to `--output` and `--dry-run`.
+
+See the [dbt import reference](../how-to-guides/dbt-integration.md#feast-dbt-import)
+for all options and migration from the previous one-day default.
+
 ## Global Options
 
 Global options precede the command name.
