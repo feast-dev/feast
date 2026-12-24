@@ -1774,7 +1774,7 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
         is less than the one provided in the entity dataframe
         - If there is a TTL for the current feature_view, also keep the rows where the `timestamp_field`
         is higher than the one provided minus the TTL
-        - For each row, Join on the entity key and retrieve the `entity_row_unique_id` that has been
+        - For each row, join on the entity key and retrieve the `entity_row_unique_id` that has been
         computed previously
 
     The output of this CTE will contain all the necessary information and already filtered out most
