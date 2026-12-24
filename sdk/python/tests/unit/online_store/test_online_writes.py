@@ -15,6 +15,7 @@
 import asyncio
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -739,3 +740,58 @@ class TestOnlineWritesWithTransform(unittest.TestCase):
                 feature_view_name="transform_pdf_on_write_view",
                 df=input_df,
             )
+
+
+def test_push_does_not_load_unrelated_on_demand_feature_view(tmp_path, monkeypatch):
+    config = RepoConfig(
+        project="push_unrelated_odfv",
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        entity_key_serialization_version=3,
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    push_source = PushSource(
+        name="stats_push",
+        batch_source=FileSource(
+            path=str(tmp_path / "stats.parquet"), timestamp_field="event_timestamp"
+        ),
+    )
+    stats = FeatureView(
+        name="stats",
+        entities=[driver],
+        schema=[Field(name="rate", dtype=Float64)],
+        source=push_source,
+    )
+
+    (tmp_path / "training_helpers.py").write_text("def scale(x):\n    return x * 100\n")
+    with monkeypatch.context() as training_env:
+        training_env.syspath_prepend(str(tmp_path))
+        from training_helpers import scale
+
+        @on_demand_feature_view(
+            sources=[
+                RequestSource(name="req", schema=[Field(name="x", dtype=Float64)])
+            ],
+            schema=[Field(name="scaled", dtype=Float64)],
+        )
+        def unrelated(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"scaled": scale(inputs["x"])})
+
+        FeatureStore(config=config).apply([driver, push_source, stats, unrelated])
+    monkeypatch.delitem(sys.modules, "training_helpers")
+
+    store = FeatureStore(config=config)
+    store.push(
+        "stats_push",
+        pd.DataFrame(
+            {
+                "driver_id": [1],
+                "rate": [0.5],
+                "event_timestamp": [pd.Timestamp.now(tz="UTC")],
+            }
+        ),
+    )
+
+    online = store.get_online_features(["stats:rate"], [{"driver_id": 1}]).to_dict()
+    assert online["rate"] == [0.5]
