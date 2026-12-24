@@ -6,10 +6,23 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import assertpy
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from feast import (
+    Entity,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+    PushSource,
+    RepoConfig,
+)
+from feast.labeling.label_view import LabelView
+from feast.types import Float64, String
 from feast.ui_server import get_app
+from feast.value_type import ValueType
 
 # Test constants
 EXPECTED_SUCCESS_STATUS = 200
@@ -324,6 +337,104 @@ def test_registry_refresh_endpoint_error(mock_feature_store):
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.post("/api/v1/registry/refresh")
         assertpy.assert_that(resp.status_code).is_equal_to(500)
+
+
+# ---------- Active learning tests ----------
+
+
+def _unlabeled_candidates(tmp_path, reference_df, labels_df, label_entities):
+    """Request the active learning candidates of a label view on local files."""
+    timestamps = {"event_timestamp": pd.Timestamp("2026-01-01", tz="UTC")}
+    reference_df.assign(score=0.5, **timestamps).to_parquet(tmp_path / "ref.parquet")
+    labels_df.assign(label="good", labeler="alice", **timestamps).to_parquet(
+        tmp_path / "labels.parquet"
+    )
+
+    entities = {
+        "user_id": Entity(
+            name="user", join_keys=["user_id"], value_type=ValueType.INT64
+        ),
+        "item_id": Entity(
+            name="item", join_keys=["item_id"], value_type=ValueType.STRING
+        ),
+    }
+    reference = FeatureView(
+        name="pairs",
+        entities=[entities[key] for key in reference_df.columns],
+        schema=[Field(name="score", dtype=Float64)],
+        source=FileSource(
+            path=str(tmp_path / "ref.parquet"), timestamp_field="event_timestamp"
+        ),
+    )
+    labels = LabelView(
+        name="pair_labels",
+        entities=[entities[key] for key in label_entities],
+        schema=[
+            Field(name="label", dtype=String),
+            Field(name="labeler", dtype=String),
+        ],
+        source=PushSource(
+            name="pair_labels_push",
+            batch_source=FileSource(
+                path=str(tmp_path / "labels.parquet"),
+                timestamp_field="event_timestamp",
+            ),
+        ),
+        reference_feature_view="pairs",
+    )
+    store = FeatureStore(
+        config=RepoConfig(
+            project=TEST_PROJECT_NAME,
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            entity_key_serialization_version=3,
+        )
+    )
+    store.apply([*entities.values(), reference, labels])
+
+    _create_mock_ui_files(tmp_path)
+    with _setup_importlib_mocks(tmp_path):
+        app = get_app(store, TEST_PROJECT_NAME)
+
+    response = TestClient(app).post(
+        "/api/v1/active-learning/candidates", json={"feature_view": "pair_labels"}
+    )
+    assertpy.assert_that(response.status_code).is_equal_to(EXPECTED_SUCCESS_STATUS)
+    return response.json()
+
+
+def test_active_learning_matches_every_join_key(tmp_path):
+    """Labeling one pair must not hide the other pairs of the same user."""
+    result = _unlabeled_candidates(
+        tmp_path,
+        reference_df=pd.DataFrame(
+            {"user_id": [1, 1, 2, 2, 2], "item_id": ["a", "b", "a", "b", "b"]}
+        ),
+        labels_df=pd.DataFrame({"user_id": [1], "item_id": ["a"]}),
+        label_entities=["user_id", "item_id"],
+    )
+
+    assert sorted(result["unlabeled_entities"], key=lambda e: tuple(e.values())) == [
+        {"user_id": 1, "item_id": "b"},
+        {"user_id": 2, "item_id": "a"},
+        {"user_id": 2, "item_id": "b"},
+    ]
+    assert result["total_labeled"] == 1
+    assert result["total_unlabeled"] == 3
+
+
+def test_active_learning_matches_the_join_keys_of_the_reference_view(tmp_path):
+    """A reference view with fewer join keys is matched on the shared ones."""
+    result = _unlabeled_candidates(
+        tmp_path,
+        reference_df=pd.DataFrame({"user_id": [1, 2, 3]}),
+        labels_df=pd.DataFrame({"user_id": [1, 1], "item_id": ["a", "b"]}),
+        label_entities=["user_id", "item_id"],
+    )
+
+    assert sorted(e["user_id"] for e in result["unlabeled_entities"]) == [2, 3]
+    assert result["total_labeled"] == 1
 
 
 # ---------- CORS tests (CVE-2024-11602) ----------
