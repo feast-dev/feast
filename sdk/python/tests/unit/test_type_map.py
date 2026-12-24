@@ -1998,6 +1998,16 @@ class TestUuidTypes:
         assert all(isinstance(r, uuid.UUID) for r in result)
         assert result == test_uuids
 
+    @pytest.mark.parametrize(
+        "value_type", [ValueType.UUID_SET, ValueType.TIME_UUID_SET]
+    )
+    def test_uuid_set_with_none_roundtrip(self, value_type):
+        """A None element in a UUID set is read back as None."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([{test_uuid, None}], value_type)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {test_uuid, None}
+
     def test_time_uuid_set_roundtrip(self):
         """TIME_UUID set -> proto -> set of uuid.UUID objects roundtrip."""
         test_uuids = {uuid.uuid1(), uuid.uuid1()}
@@ -2128,6 +2138,15 @@ class TestDecimalTypes:
         )
         result = feast_value_type_to_python_type(protos[0])
         assert result == [None, val, None]
+
+    def test_decimal_set_with_none_roundtrip(self):
+        """A None element in a DECIMAL_SET is read back as None."""
+        import decimal
+
+        val = decimal.Decimal("1.5")
+        protos = python_values_to_proto_values([{val, None}], ValueType.DECIMAL_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {val, None}
 
     def test_decimal_set_roundtrip(self):
         """DECIMAL_SET -> proto -> set of decimal.Decimal roundtrip."""
@@ -3023,3 +3042,35 @@ def test_pandas_and_arrow_int_inference_agree(dtype):
     )
     from_arrow = pa_to_feast_value_type(str(pyarrow.array(values).type))
     assert from_pandas == from_arrow
+
+
+@pytest.mark.parametrize(
+    "value_type,expected_field",
+    [
+        (ValueType.FLOAT_LIST, "float_list_val"),
+        (ValueType.DOUBLE_LIST, "double_list_val"),
+        (ValueType.FLOAT_SET, "float_set_val"),
+        (ValueType.DOUBLE_SET, "double_set_val"),
+    ],
+)
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1, 2],
+        [np.int64(1), np.int64(2)],
+        [np.int32(1), np.int32(2)],
+    ],
+    ids=["python-ints", "numpy-int64", "numpy-int32"],
+)
+def test_float_collections_accept_integers(value_type, expected_field, values):
+    """Whole numbers are valid for float and double collections.
+
+    The scalar FLOAT and DOUBLE paths already accept ints, and the online store
+    write path converts Python values with this function, so a float list whose
+    data arrives as whole numbers must not fail.
+    """
+    protos = python_values_to_proto_values([values], value_type)
+
+    assert len(protos) == 1
+    assert protos[0].WhichOneof("val") == expected_field
+    assert sorted(getattr(protos[0], expected_field).val) == [1.0, 2.0]

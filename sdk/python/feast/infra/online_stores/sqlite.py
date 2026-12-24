@@ -102,8 +102,22 @@ def convert_datetime(val: bytes):
 
 
 def convert_timestamp(val: bytes):
-    """Convert Unix epoch timestamp to datetime.datetime object."""
-    return datetime.fromtimestamp(int(val))
+    """Convert Unix epoch timestamp to datetime.datetime object.
+
+    Old releases stored ISO 8601 text in these columns, so accept that too.
+    """
+    try:
+        return datetime.fromtimestamp(int(val))
+    except ValueError:
+        return datetime.fromisoformat(val.decode())
+
+
+def _iso_text_to_epoch(val: str) -> Optional[int]:
+    """Convert ISO 8601 text to the epoch adapt_datetime_epoch stores, None if invalid."""
+    try:
+        return adapt_datetime_epoch(datetime.fromisoformat(val))
+    except (ValueError, OverflowError):
+        return None
 
 
 sqlite3.register_converter("date", convert_date)
@@ -325,10 +339,23 @@ class SqliteOnlineStore(OnlineStore):
         update_set = ", ".join(
             f"{c} = excluded.{c}" for c in columns if c not in pk_cols
         )
+        # Only replace a stored value with one whose event time is not older, so a
+        # late write (a backfill, a delayed push) cannot clobber a newer value. Equal
+        # event times still overwrite, which keeps re-materializing a window working. Rows
+        # written by old releases hold an ISO text event_ts, so convert it to an epoch
+        # first. Text that isn't a timestamp becomes NULL and is replaced.
+        quoted_table = _quote_id(table_name)
+        stored_event_ts = (
+            f"CASE typeof({quoted_table}.event_ts) WHEN 'text' "
+            f"THEN iso_text_to_epoch({quoted_table}.event_ts) "
+            f"ELSE {quoted_table}.event_ts END"
+        )
         upsert_sql = (
-            f"INSERT INTO {_quote_id(table_name)} ({col_csv}) "
+            f"INSERT INTO {quoted_table} ({col_csv}) "
             f"VALUES ({placeholders}) "
-            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
+            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set} "
+            f"WHERE ({stored_event_ts}) IS NULL "
+            f"OR excluded.event_ts >= ({stored_event_ts});"
         )
 
         with conn:
@@ -928,6 +955,7 @@ def _initialize_conn(
         detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
         check_same_thread=False,
     )
+    db.create_function("iso_text_to_epoch", 1, _iso_text_to_epoch)
     if enable_sqlite_vec:
         try:
             import sqlite_vec  # noqa: F401

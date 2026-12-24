@@ -28,6 +28,7 @@ from feast.protos.feast.types.Value_pb2 import (
     Int32List,
     Int64List,
     StringList,
+    StringSet,
     Value,
 )
 from feast.value_type import ValueType
@@ -88,6 +89,59 @@ def test_to_df_leaves_mixed_or_out_of_range_json_to_pandas(other: str) -> None:
     )
 
     pd.testing.assert_frame_equal(response.to_df(), pd.DataFrame(response.to_dict()))
+
+
+def _export_columns(
+    response: OnlineResponse, method: str, **kwargs: bool
+) -> dict[str, list[object]]:
+    if method == "to_df":
+        return response.to_df(**kwargs).to_dict(orient="list")
+    if method == "to_arrow":
+        return response.to_arrow(**kwargs).to_pydict()
+    return response.to_dict(**kwargs)
+
+
+@pytest.mark.parametrize("names", [("score", "score__ts"), ("score__ts", "score")])
+@pytest.mark.parametrize("method", ["to_dict", "to_df", "to_arrow"])
+def test_event_timestamp_column_collision(names: tuple[str, str], method: str) -> None:
+    proto = GetOnlineFeaturesResponse()
+    values = {"score": 12, "score__ts": 98}
+    for name in names:
+        proto.metadata.feature_names.val.append(name)
+        vector = proto.results.add()
+        vector.values.add(int64_val=values[name])
+        vector.event_timestamps.add(seconds=123)
+
+    response = OnlineResponse(proto)
+    columns = _export_columns(response, method)
+    assert list(columns.items()) == [(name, [values[name]]) for name in names]
+    with pytest.raises(ValueError, match="score__ts"):
+        _export_columns(response, method, include_event_timestamps=True)
+
+
+def test_join_key_timestamp_collision_precedes_value_decoding() -> None:
+    # The join key is returned even when user_id__ts is the only requested feature.
+    proto = GetOnlineFeaturesResponse()
+    proto.metadata.feature_names.val.extend(["user_id__ts", "user_id"])
+    feature = proto.results.add()
+    feature.event_timestamps.add(seconds=123)
+    # The first instant of year 10000 UTC is outside Python's datetime range.
+    feature.values.add().zoned_timestamp_val.unix_timestamp = 253402300800
+    key = proto.results.add()
+    key.values.add(int64_val=1)
+    key.event_timestamps.add(seconds=0)
+
+    with pytest.raises(ValueError, match="user_id__ts.*include_event_timestamps=False"):
+        OnlineResponse(proto).to_dict(include_event_timestamps=True)
+
+
+@pytest.mark.parametrize("method", ["to_dict", "to_df", "to_arrow"])
+def test_event_timestamp_for_feature_with_timestamp_suffix(method: str) -> None:
+    response = _response("score__ts", [Value(int64_val=98)])
+    response.proto.results[0].event_timestamps.add(seconds=123)
+
+    columns = _export_columns(response, method, include_event_timestamps=True)
+    assert list(columns.items()) == [("score__ts", [98]), ("score__ts__ts", [123])]
 
 
 def test_to_tensor_string_feature_with_missing_first_row():
@@ -200,3 +254,30 @@ def test_to_arrow_zero_rows_keeps_feature_type():
 
     assert table.num_rows == 0
     assert table.schema.field("f").type == pa.int64()
+
+
+_UUID_COLLECTIONS = [
+    ("uuid_list_val", StringList),
+    ("time_uuid_list_val", StringList),
+    ("uuid_set_val", StringSet),
+    ("time_uuid_set_val", StringSet),
+]
+
+
+@pytest.mark.parametrize(
+    "field,collection",
+    _UUID_COLLECTIONS,
+    ids=[field for field, _ in _UUID_COLLECTIONS],
+)
+def test_to_arrow_uuid_collection_after_an_empty_one(field, collection):
+    # An entity whose UUID list or set is empty must not decide how the
+    # UUIDs of the next entities are converted.
+    response = _response(
+        "f",
+        [
+            Value(**{field: collection(val=[])}),
+            Value(**{field: collection(val=[_UUID])}),
+        ],
+    )
+
+    assert response.to_arrow().column("f").to_pylist() == [[], [_UUID]]

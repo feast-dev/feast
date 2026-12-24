@@ -483,6 +483,7 @@ class StreamFeatureView(FeatureView):
         )
         fv.enabled = self.enabled
         fv.state = self.state
+        fv.current_version_number = self.current_version_number
         fv.entities = self.entities
         fv.features = copy.copy(self.features)
         fv.entity_columns = copy.copy(self.entity_columns)
