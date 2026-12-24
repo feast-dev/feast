@@ -1085,6 +1085,12 @@ def upload_arrow_table_to_athena(
         #     s3_resource.Object(bucket, file_path).delete()
 
 
+# BatchWriteItem can store only part of a request and list the rest in
+# UnprocessedItems, for example when the table is throttled. The rest is sent again,
+# up to this many attempts in total.
+MAX_BATCH_WRITE_ATTEMPTS = 10
+
+
 class DynamoUnprocessedWriteItems(Exception):
     pass
 
@@ -1131,6 +1137,7 @@ async def dynamo_write_items_async(
     retries = AsyncRetrying(
         retry=retry_if_exception_type(DynamoUnprocessedWriteItems),
         wait=wait_exponential(multiplier=1, max=4),
+        stop=stop_after_attempt(MAX_BATCH_WRITE_ATTEMPTS),
         reraise=True,
     )
 
@@ -1140,7 +1147,12 @@ async def dynamo_write_items_async(
 
             put_items = []
             for response in response_batches:
-                put_items.extend(response["UnprocessedItems"])
+                # Same shape as RequestItems: a list of requests per table.
+                for requests in response["UnprocessedItems"].values():
+                    put_items.extend(requests)
 
             if put_items:
-                raise DynamoUnprocessedWriteItems()
+                raise DynamoUnprocessedWriteItems(
+                    f"DynamoDB BatchWriteItem left {len(put_items)} item(s) unprocessed "
+                    f"in table {table_name}. The table may be throttled."
+                )
