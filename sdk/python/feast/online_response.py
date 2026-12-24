@@ -92,12 +92,25 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dictionary
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
         response: Dict[str, List[Any]] = {}
+        feature_names = self.proto.metadata.feature_names.val
+        if include_event_timestamps:
+            # Report name collisions before decoding any values, in either column order.
+            feature_name_set = set(feature_names)
+            for feature_ref in feature_names:
+                timestamp_ref = feature_ref + TIMESTAMP_POSTFIX
+                if timestamp_ref in feature_name_set:
+                    raise ValueError(
+                        f"Event timestamp column '{timestamp_ref}' for '{feature_ref}' "
+                        "conflicts with an existing response column. "
+                        "Set include_event_timestamps=False to omit event timestamps."
+                    )
 
-        for feature_ref, feature_vector in zip(
-            self.proto.metadata.feature_names.val, self.proto.results
-        ):
+        for feature_ref, feature_vector in zip(feature_names, self.proto.results):
             feature_type = self._feature_types.get(feature_ref)
             response[feature_ref] = [
                 feast_value_type_to_python_type(v, feature_type)
@@ -118,6 +131,9 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dataframe
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
 
         return pd.DataFrame(self.to_dict(include_event_timestamps))
@@ -128,6 +144,9 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the table
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
         return self._to_arrow(include_event_timestamps, type_missing=True)
 
