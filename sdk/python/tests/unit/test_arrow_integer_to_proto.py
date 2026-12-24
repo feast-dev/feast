@@ -1,6 +1,7 @@
 import pyarrow as pa
 import pytest
 
+from feast.type_map import python_values_to_proto_values
 from feast.utils import _columns_to_proto_values
 from feast.value_type import ValueType
 
@@ -80,3 +81,33 @@ def test_int64_list_column_with_a_null_element_keeps_values_above_2_53_exact():
     protos = _columns_to_proto_values(data, [("value", ValueType.INT64_LIST)])["value"]
 
     assert list(protos[0].int64_list_val.val) == [LARGE, 0]
+
+
+@pytest.mark.parametrize(
+    ("arrow_type", "value_type", "field"),
+    [
+        (pa.int64(), ValueType.INT64_LIST, "int64_list_val"),
+        (pa.int32(), ValueType.INT32_LIST, "int32_list_val"),
+    ],
+)
+def test_integer_list_column_with_a_null_element_read_through_pandas(
+    arrow_type, value_type, field
+):
+    # The file offline store reads Parquet through pandas, which turns the
+    # integers of a list with a null into floats.
+    lists = [[1, None, 2], [3], None, [None], []]
+    column = pa.array(lists, pa.list_(arrow_type)).to_pandas()
+    data = pa.RecordBatch.from_pandas(column.to_frame("value"))
+    assert pa.types.is_floating(data.schema.field("value").type.value_type)
+
+    protos = _columns_to_proto_values(data, [("value", value_type)])["value"]
+
+    assert [
+        list(getattr(p, field).val) if p.HasField(field) else None for p in protos
+    ] == [[1, 0, 2], [3], None, [0], []]
+
+
+@pytest.mark.parametrize("value", [1.5, float("inf")])
+def test_integer_list_rejects_floats_that_are_not_integers(value):
+    with pytest.raises(TypeError):
+        python_values_to_proto_values([[value, 1.0]], ValueType.INT64_LIST)
