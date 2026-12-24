@@ -162,10 +162,12 @@ class OnlineResponse:
                 arrow_type = _ALL_MISSING_ARROW_TYPES.get(self._feature_types.get(name))
                 if arrow_type is None:
                     continue
-                if all(v is None for v in values):
+                first_valid = next((v for v in values if v is not None), None)
+                if first_valid is None:
                     result[name] = pa.nulls(len(values), type=arrow_type)
                 elif (
-                    pa.types.is_list(arrow_type)
+                    isinstance(first_valid, list)
+                    and pa.types.is_list(arrow_type)
                     and _first_collection_item(values) is None
                 ):
                     # Arrow cannot infer the element type from empty or all-null
