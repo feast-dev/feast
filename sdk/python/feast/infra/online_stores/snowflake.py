@@ -165,8 +165,6 @@ class SnowflakeOnlineStore(OnlineStore):
 
         result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
 
-        requested_features = requested_features if requested_features else []
-
         # Pre-compute serialized entity keys to avoid redundant serialization
         serialized_entity_keys = [
             serialize_entity_key(
@@ -176,18 +174,22 @@ class SnowflakeOnlineStore(OnlineStore):
             for entity_key in entity_keys
         ]
 
-        entity_fetch_str = ",".join(
-            [
-                (
-                    "TO_BINARY("
-                    + hexlify(
-                        serialized_entity_key + bytes(feature, encoding="utf-8")
-                    ).__str__()[1:]
-                    + ")"
-                )
+        # Without requested features, match on the entity alone to return everything
+        # stored for it. Online tiles hold columns that are not declared on the view,
+        # so the view's feature names can't be used here.
+        if requested_features:
+            key_column = "entity_feature_key"
+            lookup_keys = [
+                serialized_entity_key + bytes(feature, encoding="utf-8")
                 for serialized_entity_key in serialized_entity_keys
                 for feature in requested_features
             ]
+        else:
+            key_column = "entity_key"
+            lookup_keys = serialized_entity_keys
+
+        entity_fetch_str = ",".join(
+            f"TO_BINARY('{hexlify(lookup_key).decode()}')" for lookup_key in lookup_keys
         )
 
         online_path = get_snowflake_online_store_path(config, table)
@@ -198,7 +200,7 @@ class SnowflakeOnlineStore(OnlineStore):
                 FROM
                     {online_path}."[online-transient] {config.project}_{table.name}"
                 WHERE
-                    "entity_feature_key" IN ({entity_fetch_str})
+                    "{key_column}" IN ({entity_fetch_str})
             """
             df = execute_snowflake_statement(conn, query).fetch_pandas_all()
 
