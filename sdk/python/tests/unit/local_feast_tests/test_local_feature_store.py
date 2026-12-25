@@ -12,6 +12,7 @@ from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
 from feast.data_source import KafkaSource, PushMode, PushSource
+from feast.diff.property_diff import TransitionType
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -1564,3 +1565,56 @@ async def test_update_online_store_success():
         )
 
         mock_online_store.update_online_store_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_plan_after_apply_with_entityless_views(test_feature_store, simple_dataset_1):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        feature_view = FeatureView(
+            name="entityless_view",
+            entities=[],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+
+        def double(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": inputs["int64_col"] * 2})
+
+        odfv = OnDemandFeatureView(
+            name="doubled_view",
+            sources=[feature_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+            feature_transformation=PandasTransformation(
+                udf=double, udf_string="double"
+            ),
+            mode="pandas",
+        )
+        test_feature_store.apply([file_source, feature_view, odfv])
+
+        registry_diff, _, _ = test_feature_store.plan(
+            RepoContents(
+                projects=[],
+                data_sources=[file_source],
+                feature_views=[feature_view],
+                on_demand_feature_views=[odfv],
+                stream_feature_views=[],
+                label_views=[],
+                entities=[],
+                feature_services=[],
+                permissions=[],
+            )
+        )
+
+        assert [f.name for f in feature_view.features] == ["int64_col"]
+        assert [f.name for f in odfv.features] == ["doubled"]
+        changed = {
+            diff.name
+            for diff in registry_diff.feast_object_diffs
+            if diff.transition_type != TransitionType.UNCHANGED
+        }
+        assert not changed & {"entityless_view", "doubled_view"}
+
+    test_feature_store.teardown()
