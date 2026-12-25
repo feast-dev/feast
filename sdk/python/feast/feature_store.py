@@ -2571,19 +2571,36 @@ class FeatureStore:
             if not source_fv.batch_source:
                 continue
 
+            # The offline store reads the columns by their names in the source, so
+            # undo the field mapping for the query and apply it to the result.
+            (
+                join_key_columns,
+                feature_name_columns,
+                timestamp_field,
+                created_timestamp_column,
+            ) = utils._get_column_names(
+                source_fv,
+                [
+                    self.registry.get_entity(entity_name, self.project)
+                    for entity_name in source_fv.entities
+                ],
+            )
             job = provider.offline_store.pull_latest_from_table_or_query(
                 config=self.config,
                 data_source=source_fv.batch_source,
-                join_key_columns=source_fv.join_keys,
-                feature_name_columns=[f.name for f in source_fv.features],
-                timestamp_field=source_fv.batch_source.timestamp_field,
-                created_timestamp_column=getattr(
-                    source_fv.batch_source, "created_timestamp_column", None
-                ),
+                join_key_columns=join_key_columns,
+                feature_name_columns=feature_name_columns,
+                timestamp_field=timestamp_field,
+                created_timestamp_column=created_timestamp_column,
                 start_date=start_date,
                 end_date=end_date,
             )
-            df = job.to_df()
+            df = job.to_df().rename(
+                columns={
+                    **(source_fv.batch_source.field_mapping or {}),
+                    timestamp_field: event_timestamp_col,
+                }
+            )
             if not df.empty:
                 all_source_dfs.append(df)
 
