@@ -19,7 +19,7 @@ import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -671,6 +671,7 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -721,6 +722,7 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -804,6 +806,11 @@ def _python_datetime_to_int_timestamp(
             int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
         elif isinstance(value, datetime):
             int_timestamps.append(_datetime_to_unix_seconds(value))
+        elif isinstance(value, date):
+            # Arrow date32 columns arrive as datetime.date, which carries no time
+            # of day.  Feast maps date to UNIX_TIMESTAMP, so read midnight UTC.
+            midnight = datetime(value.year, value.month, value.day)
+            int_timestamps.append(_datetime_to_unix_seconds(midnight))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
