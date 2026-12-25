@@ -41,6 +41,8 @@ When the server processes a `get_online_features()` call, it groups the requeste
 **Bigtable exception:** Bigtable keeps every feature view keyed on the same entities in one shared table, with rows keyed `{entity_id}#{feature_view_name}`, and overrides `_read_features_per_fv()` to fetch the rows of all those views with **one `ReadRows` call per table**. A request touching any number of feature views on the same entities costs **1** call; views on different entity sets cost one call per entity set. This applies to the sync path, which is the only read path Bigtable has. As with PostgreSQL and DynamoDB, requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one view at a time, single-view requests are never batched, and `max_batched_result_rows: 0` turns batching off. The call's row filter selects, for the rows of each view, only the features requested from that view. A request whose filter would come close to Bigtable's 20 KB row filter limit also reads one view at a time.
 
 **MongoDB exception:** MongoDB stores every feature view of an entity in the same document and overrides `_read_features_per_fv()` to read all requested feature views with a **single `find`** over the entity ids of every view, projecting only the features requested from each view. A request touching any number of feature views costs **1** query on both the sync and async paths. As with PostgreSQL, DynamoDB and Bigtable, requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one view at a time, single-view requests are never batched, and `max_batched_result_rows: 0` turns batching off.
+
+**MySQL exception:** MySQL stores each feature view in its own table and overrides `_read_features_per_fv()` to combine the reads into a **single `UNION ALL` statement**. A request touching any number of feature views costs **1** query, where the per-view path runs one query per entity key for every feature view. This applies to the sync path, which is the only read path MySQL has. As with the stores above, requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one view at a time, single-view requests are never batched, and `max_batched_result_rows: 0` turns batching off.
 {% endhint %}
 
 ### Feature services are free (and can be faster)
@@ -95,7 +97,7 @@ Requesting just `combined_score` triggers reads from **both** `driver_stats_fv` 
 
 ## Pre-computed feature vectors
 
-When a `get_online_features()` request touches multiple feature views, the server issues a separate store read per feature view. For services spanning 5–15+ feature views, this fan-out dominates latency — even where the store batches its reads (Redis, PostgreSQL, DynamoDB, Bigtable, MongoDB), the protobuf deserialization and response-building overhead grows linearly with the number of views.
+When a `get_online_features()` request touches multiple feature views, the server issues a separate store read per feature view. For services spanning 5–15+ feature views, this fan-out dominates latency — even where the store batches its reads (Redis, PostgreSQL, DynamoDB, Bigtable, MongoDB, MySQL), the protobuf deserialization and response-building overhead grows linearly with the number of views.
 
 **Pre-computed feature vectors** solve this by storing all of a feature service's features for each entity as a single serialized blob. At read time, the server fetches one blob per entity instead of N reads per feature view, reducing the operation to O(1).
 
@@ -321,6 +323,7 @@ The feature server can read from the online store using either an **async** or *
 | **PostgreSQL** | Implemented | No | Has `online_read_async` but does not yet advertise via `async_supported`; uses sync/threadpool path. `_read_features_per_fv` is overridden to batch all feature view reads into a single `UNION ALL` query |
 | **Redis** | Implemented | **Yes** | `online_read_async` and `online_write_batch_async` both implemented; uses sync/threadpool path for `get_online_features` (`_read_features_per_fv` overridden with batched single pipeline) |
 | **Aerospike** | Implemented | No | Async methods wrap the blocking C client via `run_in_executor`; does not yet advertise via `async_supported`, so the server still uses the threadpool path |
+| **MySQL** | No | No | Falls back to sync with `run_in_threadpool()`. `_read_features_per_fv` is overridden to batch all feature view reads into a single `UNION ALL` query |
 | All others | No | No | Fall back to sync with `run_in_threadpool()` |
 
 **When async matters most:**
