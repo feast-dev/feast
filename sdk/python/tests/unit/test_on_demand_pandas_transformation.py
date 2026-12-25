@@ -556,9 +556,8 @@ def test_odfv_does_not_see_other_requested_odfv_source_columns():
 
 def test_odfv_udf_receives_aliased_declared_source_columns():
     """A declared source referenced under an alias (``with_name``) must still reach
-    the UDF. The isolation filter keys columns by ``projection.name``, which is what
-    the retrieval path emits regardless of the alias, so the aliased source's feature
-    is retained (not dropped) while an unrelated feature view stays hidden (#6158)."""
+    the UDF. The original feature view has the same values, so the isolation filter
+    keeps its feature too, while an unrelated feature view stays hidden (#6158)."""
     with tempfile.TemporaryDirectory() as data_dir:
         store, driver, src, fv1, fv2, driver_df = _two_fv_store(data_dir)
 
@@ -758,3 +757,131 @@ def test_odfv_output_reusing_a_source_feature_name_does_not_take_its_type():
         assert found.to_arrow().schema.field("avg_daily_trips").type == pa.string()
         assert missing.to_dict()["avg_daily_trips"] == [None]
         assert missing.to_arrow().schema.field("avg_daily_trips").type == pa.null()
+
+
+@pytest.fixture(params=["pandas", "python"])
+def aliased_source_store(request, tmp_path):
+    """A store with ODFVs that read driver_stats under an alias."""
+    mode = request.param
+    store = FeatureStore(
+        config=RepoConfig(
+            project="test_odfv_aliased_source",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            entity_key_serialization_version=3,
+            online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+        )
+    )
+    now = datetime.now().replace(microsecond=0)
+    df = pd.DataFrame(
+        {
+            "driver_id": [1, 2],
+            "trips": [10, 20],
+            "rides": [1, 2],
+            "event_timestamp": [now, now],
+        }
+    )
+    path = str(tmp_path / "driver_stats.parquet")
+    df.to_parquet(path, allow_truncated_timestamps=True)
+
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    driver_stats = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=0),
+        schema=[Field(name="trips", dtype=Int64), Field(name="rides", dtype=Int64)],
+        source=FileSource(path=path, timestamp_field="event_timestamp"),
+    )
+
+    def add_odfv(name, source):
+        def double_trips(inputs):
+            if mode == "python":
+                return {"double_trips": [trips * 2 for trips in inputs["trips"]]}
+            return pd.DataFrame({"double_trips": inputs["trips"] * 2})
+
+        double_trips.__name__ = name
+        return on_demand_feature_view(
+            sources=[source],
+            schema=[Field(name="double_trips", dtype=Int64)],
+            mode=mode,
+        )(double_trips)
+
+    backup_stats = driver_stats.with_name("backup_stats")
+    views = [
+        add_odfv("backup_view", backup_stats[["trips"]]),
+        add_odfv(
+            "other_driver_view",
+            driver_stats.with_name("other_stats").with_join_key_map(
+                {"driver_id": "other_driver_id"}
+            )[["trips"]],
+        ),
+    ]
+    store.apply([driver, driver_stats, *views])
+    store.write_to_online_store(feature_view_name="driver_stats", df=df)
+    return store
+
+
+@pytest.mark.parametrize("full_feature_names", [False, True])
+def test_odfv_with_aliased_source(aliased_source_store, full_feature_names):
+    store = aliased_source_store
+    name = "backup_view__double_trips" if full_feature_names else "double_trips"
+
+    online = store.get_online_features(
+        features=["backup_view:double_trips"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+        full_feature_names=full_feature_names,
+    ).to_dict()
+    assert online == {"driver_id": [1, 2], name: [20, 40]}
+
+    historical = store.get_historical_features(
+        entity_df=pd.DataFrame(
+            {"driver_id": [1, 2], "event_timestamp": [datetime.now()] * 2}
+        ),
+        features=["backup_view:double_trips"],
+        full_feature_names=full_feature_names,
+    ).to_df()
+    assert historical.sort_values("driver_id")[name].tolist() == [20, 40]
+
+
+@pytest.mark.parametrize("full_feature_names", [False, True])
+def test_odfv_with_aliased_source_uses_its_own_join_key(
+    aliased_source_store, full_feature_names
+):
+    """The original feature view is requested too, for another entity."""
+    store = aliased_source_store
+    features = ["other_driver_view:double_trips", "driver_stats:rides"]
+    odfv_name = (
+        "other_driver_view__double_trips" if full_feature_names else "double_trips"
+    )
+    fv_name = "driver_stats__rides" if full_feature_names else "rides"
+
+    online = store.get_online_features(
+        features=features,
+        entity_rows=[{"driver_id": 1, "other_driver_id": 2}],
+        full_feature_names=full_feature_names,
+    ).to_dict()
+    assert online[odfv_name] == [40]
+    assert online[fv_name] == [1]
+
+    historical = store.get_historical_features(
+        entity_df=pd.DataFrame(
+            {
+                "driver_id": [1],
+                "other_driver_id": [2],
+                "event_timestamp": [datetime.now()],
+            }
+        ),
+        features=features,
+        full_feature_names=full_feature_names,
+    ).to_df()
+    assert historical[odfv_name].tolist() == [40]
+    assert historical[fv_name].tolist() == [1]
+
+
+def test_odfv_with_aliased_source_and_same_feature_requested(aliased_source_store):
+    """Without other join keys, the original feature view has the same values."""
+    online = aliased_source_store.get_online_features(
+        features=["backup_view:double_trips", "driver_stats:trips"],
+        entity_rows=[{"driver_id": 1}],
+    ).to_dict()
+    assert online == {"driver_id": [1], "trips": [10], "double_trips": [20]}
