@@ -494,13 +494,14 @@ class DaskOfflineStore(OfflineStore):
             columns_to_extract = set(
                 join_key_columns + feature_name_columns + ts_columns
             )
-            if join_key_columns:
-                df = df.drop_duplicates(
-                    join_key_columns, keep="last", ignore_index=True
-                )
-            else:
+            if not join_key_columns:
                 df[DUMMY_ENTITY_ID] = DUMMY_ENTITY_VAL
                 columns_to_extract.add(DUMMY_ENTITY_ID)
+                dedup_columns = [DUMMY_ENTITY_ID]
+            else:
+                dedup_columns = join_key_columns
+
+            df = df.drop_duplicates(dedup_columns, keep="last", ignore_index=True)
 
             if feature_name_columns:
                 df = df[list(columns_to_extract)]
