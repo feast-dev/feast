@@ -14,6 +14,7 @@ from feast.feature_view_utils import get_feature_view_from_registry
 from feast.protos.feast.core.FeatureService_pb2 import (
     LoggingConfig as LoggingConfigProto,
 )
+from feast.types import FeastType, from_feast_to_pyarrow_type
 
 if TYPE_CHECKING:
     from feast.feature_service import FeatureService
@@ -23,6 +24,13 @@ if TYPE_CHECKING:
 REQUEST_ID_FIELD = "__request_id"
 LOG_TIMESTAMP_FIELD = "__log_timestamp"
 LOG_DATE_FIELD = "__log_date"
+
+
+def _to_arrow_type(feast_type: FeastType) -> pa.DataType:
+    # The Go logger writes the types in FEAST_TYPE_TO_ARROW_TYPE, so they have to match.
+    if feast_type in FEAST_TYPE_TO_ARROW_TYPE:
+        return FEAST_TYPE_TO_ARROW_TYPE[feast_type]
+    return from_feast_to_pyarrow_type(feast_type)
 
 
 class LoggingSource:
@@ -70,7 +78,7 @@ class FeatureServiceLoggingSource(LoggingSource):
             if hasattr(feast_object, "source_request_sources"):
                 for request_source in feast_object.source_request_sources.values():
                     for field in request_source.schema:
-                        fields[field.name] = FEAST_TYPE_TO_ARROW_TYPE[field.dtype]
+                        fields[field.name] = _to_arrow_type(field.dtype)
             else:
                 for entity_column in feast_object.entity_columns:
                     if entity_column.name == DUMMY_ENTITY_ID:
@@ -79,11 +87,11 @@ class FeatureServiceLoggingSource(LoggingSource):
                     join_key = projection.join_key_map.get(
                         entity_column.name, entity_column.name
                     )
-                    fields[join_key] = FEAST_TYPE_TO_ARROW_TYPE[entity_column.dtype]
+                    fields[join_key] = _to_arrow_type(entity_column.dtype)
 
             for feature in projection.features:
-                fields[f"{projection.name_to_use()}__{feature.name}"] = (
-                    FEAST_TYPE_TO_ARROW_TYPE[feature.dtype]
+                fields[f"{projection.name_to_use()}__{feature.name}"] = _to_arrow_type(
+                    feature.dtype
                 )
                 fields[f"{projection.name_to_use()}__{feature.name}__timestamp"] = (
                     PA_TIMESTAMP_TYPE
