@@ -3,7 +3,7 @@ Aggregation module for Feast.
 """
 
 from datetime import timedelta
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from google.protobuf.duration_pb2 import Duration
 from typeguard import typechecked
@@ -138,4 +138,52 @@ def aggregation_specs_to_agg_ops(
     return agg_ops
 
 
-__all__ = ["Aggregation", "aggregation_specs_to_agg_ops"]
+def resolve_shared_time_window(
+    aggregations: Sequence[Aggregation],
+    *,
+    engine: str,
+    supports_tiling: bool = False,
+) -> Optional[timedelta]:
+    """Return the single ``time_window`` used to bucket windowed aggregations.
+
+    Engines that group all aggregations into one set of time buckets can only
+    honour one window size. Aggregations without a ``time_window`` are allowed
+    alongside windowed ones and use the same buckets. Raises ``ValueError``
+    when windowed aggregations use different windows, instead of silently
+    computing them over the first aggregation's window.
+    """
+    aggs_by_window: Dict[timedelta, List[Aggregation]] = {}
+    for agg in aggregations:
+        if agg.time_window is not None:
+            aggs_by_window.setdefault(agg.time_window, []).append(agg)
+
+    if len(aggs_by_window) > 1:
+        conflicts = "; ".join(
+            f"{int(window.total_seconds())}s: "
+            + ", ".join(f"{agg.function}({agg.column})" for agg in window_aggs)
+            for window, window_aggs in aggs_by_window.items()
+        )
+        message = (
+            f"{engine} aggregation requires all windowed aggregations to use the "
+            f"same time_window, but got different time_windows ({conflicts})."
+        )
+        missing_window = [agg for agg in aggregations if agg.time_window is None]
+        if supports_tiling and not missing_window:
+            message += " Enable tiling to compute multiple time_windows."
+        else:
+            if missing_window:
+                missing = ", ".join(
+                    f"{agg.function}({agg.column})" for agg in missing_window
+                )
+                message += f" Aggregations without a time_window: {missing}."
+            message += " Use a separate feature view per time_window."
+        raise ValueError(message)
+
+    return next(iter(aggs_by_window), None)
+
+
+__all__ = [
+    "Aggregation",
+    "aggregation_specs_to_agg_ops",
+    "resolve_shared_time_window",
+]

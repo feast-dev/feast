@@ -34,7 +34,7 @@ def sample_documents_df():
 class TestTextChunker:
     def test_basic_chunking(self):
         """Given ~200 words, returns chunks with correct keys and count."""
-        chunker = TextChunker()
+        chunker = TextChunker(config=ChunkingConfig(max_chunk_chars=None))
         text = " ".join([f"word{i}" for i in range(200)])
 
         chunks = chunker.load_parse_and_chunk(
@@ -103,21 +103,71 @@ class TestTextChunker:
 
         assert len(chunks) == 1
 
-    def test_max_chunk_chars_truncation(self):
-        """Chunks exceeding max_chunk_chars are truncated."""
+    def test_max_chunk_chars_keeps_all_words(self):
+        """A chunk that reaches max_chunk_chars continues in the next chunk."""
         config = ChunkingConfig(
-            chunk_size=100, chunk_overlap=0, min_chunk_size=1, max_chunk_chars=50
+            chunk_size=100, chunk_overlap=0, min_chunk_size=20, max_chunk_chars=50
         )
         chunker = TextChunker(config=config)
-        text = " ".join([f"longword{i}" for i in range(200)])
+        words = [f"longword{i}" for i in range(200)]
+
+        chunks = chunker.load_parse_and_chunk(
+            source=" ".join(words), source_id="doc1", source_column="text"
+        )
+
+        assert all(len(c["text"]) <= 50 for c in chunks)
+        assert " ".join(c["text"] for c in chunks).split() == words
+
+    def test_max_chunk_chars_default_config_overlaps_without_gaps(self):
+        """With the defaults, long words leave no gap between chunks."""
+        chunker = TextChunker()
+        words = [f"longerword{i}" for i in range(400)]
+
+        chunks = chunker.load_parse_and_chunk(
+            source=" ".join(words), source_id="doc1", source_column="text"
+        )
+
+        assert all(len(c["text"]) <= 500 for c in chunks)
+        ranges = [
+            (words.index(c["text"].split()[0]), words.index(c["text"].split()[-1]))
+            for c in chunks
+        ]
+        assert ranges[0][0] == 0
+        assert ranges[-1][1] == len(words) - 1
+        for (_, prev_last), (first, last) in zip(ranges, ranges[1:]):
+            assert first <= prev_last < last
+
+    def test_max_chunk_chars_every_chunk_adds_new_words(self):
+        """The overlap shrinks when the next word would not fit after it."""
+        config = ChunkingConfig(
+            chunk_size=5, chunk_overlap=4, min_chunk_size=1, max_chunk_chars=20
+        )
+        chunker = TextChunker(config=config)
+
+        chunks = chunker.load_parse_and_chunk(
+            source="aaa bbb ccc ddd eee longlonglongword",
+            source_id="doc1",
+            source_column="text",
+        )
+
+        assert [c["text"] for c in chunks] == [
+            "aaa bbb ccc ddd eee",
+            "eee longlonglongword",
+        ]
+
+    def test_word_longer_than_max_chunk_chars_is_split(self):
+        """A single word over the limit is split instead of cut off."""
+        config = ChunkingConfig(
+            chunk_size=10, chunk_overlap=2, min_chunk_size=1, max_chunk_chars=50
+        )
+        chunker = TextChunker(config=config)
+        text = "".join(str(i % 10) for i in range(120))
 
         chunks = chunker.load_parse_and_chunk(
             source=text, source_id="doc1", source_column="text"
         )
 
-        assert len(chunks) > 0
-        for chunk in chunks:
-            assert len(chunk["text"]) <= 50
+        assert [c["text"] for c in chunks] == [text[:50], text[50:100], text[100:]]
 
     def test_unspaced_chinese_text_is_chunked(self):
         """A Chinese paragraph has no spaces, so it used to count as one word."""

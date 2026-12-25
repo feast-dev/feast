@@ -146,6 +146,9 @@ class HbaseOnlineStore(OnlineStore):
         hbase = HBaseConnector(self._get_conn(config))
         project = config.project
         table_name = self._table_id(project, table)
+        # None means every feature of the view, which is how online tiling
+        # reads its tiles.
+        selected = set(requested_features) if requested_features is not None else None
 
         result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
 
@@ -167,13 +170,15 @@ class HbaseOnlineStore(OnlineStore):
             res_ts = None
             for feature_name, feature_value in row.items():
                 f_name = HbaseConstants.get_feature_from_col(feature_name)
-                if requested_features is not None and f_name in requested_features:
-                    v = ValueProto()
-                    v.ParseFromString(feature_value)
-                    res[f_name] = v
                 if f_name == HbaseConstants.EVENT_TS:
                     ts = struct.unpack(">L", feature_value)[0]
                     res_ts = datetime.fromtimestamp(ts, tz=timezone.utc)
+                elif f_name == HbaseConstants.CREATED_TS:
+                    continue
+                elif selected is None or f_name in selected:
+                    v = ValueProto()
+                    v.ParseFromString(feature_value)
+                    res[f_name] = v
             if not res:
                 result.append((None, None))
             else:
