@@ -304,7 +304,13 @@ class DaskOfflineStore(OfflineStore):
                 entity_df_event_timestamp_col
             )
 
-            all_join_keys = []
+            all_join_keys: List[str] = []
+
+            # Without an entity_df there are no entity rows to add features to. Each
+            # feature view starts from this request row and gets a row for each of its
+            # own entities, and these results are then joined on the entity keys.
+            request_df = entity_df_with_features
+            non_entity_df: Optional[dd.DataFrame] = None
 
             # Load feature view data from sources and join them incrementally
             for feature_view, features in feature_views_to_features.items():
@@ -328,7 +334,10 @@ class DaskOfflineStore(OfflineStore):
                 ] + join_keys
                 right_entity_key_columns = [c for c in right_entity_key_columns if c]
 
+                shared_join_keys = [key for key in join_keys if key in all_join_keys]
                 all_join_keys = list(set(all_join_keys + join_keys))
+                if non_entity_mode:
+                    entity_df_with_features = request_df.copy()
 
                 df_to_join = _read_datasource(source, config.repo_path)
 
@@ -430,7 +439,7 @@ class DaskOfflineStore(OfflineStore):
 
                 df_to_join = _drop_duplicates(
                     df_to_join,
-                    all_join_keys,
+                    join_keys if non_entity_mode else all_join_keys,
                     timestamp_field,
                     created_timestamp_column,
                     entity_df_event_timestamp_col,
@@ -440,6 +449,16 @@ class DaskOfflineStore(OfflineStore):
                 entity_df_with_features = _drop_columns(
                     df_to_join, features, timestamp_field, created_timestamp_column
                 )
+
+                if non_entity_mode:
+                    if non_entity_df is not None:
+                        entity_df_with_features = dd.merge(
+                            non_entity_df,
+                            entity_df_with_features,
+                            on=[entity_df_event_timestamp_col, *shared_join_keys],
+                            how="outer",
+                        ).persist()
+                    non_entity_df = entity_df_with_features
 
                 # Ensure that we delete dataframes to free up memory
                 del df_to_join
@@ -1470,9 +1489,9 @@ def _filter_ttl(
             >= df_to_join[entity_df_event_timestamp_col] - feature_view.ttl
         )
     valid = within_time_range
-    if not delta_source or preserved_columns is not None:
+    if preserved_columns is not None:
         # A missing source row is already a valid left-join result, unless
-        # it came from the synthetic request for a Delta snapshot.
+        # it came from the synthetic request for a non-entity snapshot.
         valid = df_to_join[timestamp_field].isna() | valid
 
     if preserved_columns is None:
