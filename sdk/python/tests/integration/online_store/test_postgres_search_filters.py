@@ -60,12 +60,16 @@ DRINKS = ComparisonFilter(type="eq", key="category", value="drink")
 @pytest.fixture(scope="module")
 def config():
     with PostgresContainer(
-        "pgvector/pgvector:pg16", username="root", password="test", dbname="test"
+        "pgvector/pgvector:pg16",
+        username="root",
+        password="test",  # pragma: allowlist secret
+        dbname="test",
     ) as postgres:
         host = postgres.get_container_host_ip()
         port = int(postgres.get_exposed_port(5432))
         with psycopg.connect(
-            f"postgresql://root:test@{host}:{port}/test", autocommit=True
+            f"postgresql://root:test@{host}:{port}/test",  # pragma: allowlist secret
+            autocommit=True,
         ) as conn:
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
         config = RepoConfig(
