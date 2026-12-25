@@ -25,8 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-        os: [ ubuntu-latest, macos-15 ]
-  
+        os: [ ubuntu-latest ]
+
     env:
       OS: ${{ matrix.os }}
       PYTHON: ${{ matrix.python-version }}
@@ -37,29 +37,17 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-          architecture: ${{ runner.os == 'macOS' && 'arm64' || 'x64' }}
+          architecture: x64
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Install system dependencies
         run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y make
-          elif [ "$RUNNER_OS" = "macOS" ]; then
-            # make is already installed on macOS runners
-            which make || brew install make
-          fi
+          sudo apt-get update
+          sudo apt-get install -y make
       - name: Install dependencies
-        run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            export UV_COMPILE_BYTECODE=1
-          fi
-          make install-python-dependencies-ci
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            uv run --no-sync python -m compileall -q -j 0 sdk/python/feast
-          fi
+        run: make install-python-dependencies-ci
       - name: Test Python
         env:
           # The exact dependency set is installed by `uv pip sync` from the
@@ -85,15 +73,6 @@ jobs:
           echo "Using PYTHONPATH: $PYTHONPATH"
           echo "Using PATH: $PATH"
 
-          # Ray macOS workarounds
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            echo "=== Applying macOS Ray compatibility workarounds ==="
-            export RAY_DISABLE_RUNTIME_ENV_HOOK=1
-            export PYTHONDONTWRITEBYTECODE=1
-            echo "Applied macOS workarounds for Python ${{ matrix.python-version }}"
-            export PYTEST_UNIT_WORKERS=4
-          fi
-
           make test-python-unit
       - name: Upload Python coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
@@ -106,6 +85,40 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       - name: Minimize uv cache
         run: uv cache prune --ci
+
+  # Request one Mac for all versions. Each step gets a clean checkout and venv.
+  unit-test-python-macos:
+    runs-on: macos-15
+    env:
+      OS: macos-15
+      UV_NO_SYNC: "1"
+      RAY_DISABLE_RUNTIME_ENV_HOOK: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_UNIT_WORKERS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          architecture: arm64
+          python-version: |
+            3.11
+            3.12
+            3.13
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install system dependencies
+        id: setup
+        run: command -v make || brew install make
+      - name: Test Python 3.11
+        run: bash infra/scripts/test-python-macos.sh 3.11
+      # Preserve fail-fast: false without running after cancellation or setup failure.
+      - name: Test Python 3.12
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash infra/scripts/test-python-macos.sh 3.12
+      - name: Test Python 3.13
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash infra/scripts/test-python-macos.sh 3.13
 
   unit-test-go:
     runs-on: ubuntu-latest
