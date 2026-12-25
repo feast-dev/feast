@@ -5,6 +5,10 @@ from typing import Optional
 
 import pytest
 
+from feast.infra.online_stores.redis import (
+    RedisOnlineStore,
+    RedisOnlineStoreConfig,
+)
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
@@ -375,6 +379,30 @@ def test_repr_hides_secrets():
     assert "feast:s3cret@" in config.registry.path
     assert config.offline_store.password == "s3cret"
     assert "s3cret" in config.model_dump_json()
+
+
+@pytest.mark.parametrize("password", ["top secret", "top;secret", "top&secret"])
+@pytest.mark.parametrize("option", ["password", "ssl_password"])
+def test_repr_hides_whole_redis_password(option, password):
+    connection_string = f"localhost:6379,{option}={password},ssl=true"
+    _, params = RedisOnlineStore._parse_connection_string(connection_string)
+    assert params[option] == password
+
+    config = RedisOnlineStoreConfig(connection_string=connection_string)
+    assert f"'localhost:6379,{option}=***,ssl=true'" in repr(config)
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "host=db password='top, secret' dbname=feast",
+        "SERVER=db;PWD={top,secret};UID=feast",
+    ],
+)
+def test_repr_hides_whole_dsn_password(dsn):
+    text = repr(RegistryConfig(path=dsn))
+    assert "top" not in text
+    assert "secret" not in text
 
 
 @pytest.mark.parametrize(

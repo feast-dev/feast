@@ -157,7 +157,11 @@ _SECRET_FIELD = re.compile(
     re.IGNORECASE,
 )
 _URL_PASSWORD = re.compile(r"(://[^:/@]*:).*@")
-_DSN_PASSWORD = re.compile(r"\b(password|passwd|pwd)(\s*=\s*)[^\s,;&]+", re.IGNORECASE)
+# Redis connection strings split options only on commas, so a password can hold any
+# other separator. Stop only where the next option starts.
+_DSN_PASSWORD = re.compile(
+    r"(password|passwd|pwd)(\s*=\s*).+?(?=,\w+=|$)", re.IGNORECASE | re.DOTALL
+)
 
 
 def _mask_secrets(name: Any, value: Any) -> Any:
