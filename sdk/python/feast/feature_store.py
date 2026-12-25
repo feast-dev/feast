@@ -1494,9 +1494,10 @@ class FeatureStore:
             desired_repo_contents.data_sources,
             all_feature_views=all_fvs_for_validation,
         )
+        # As in apply(), entityless feature views use DUMMY_ENTITY as a placeholder.
         self._make_inferences(
             desired_repo_contents.data_sources,
-            desired_repo_contents.entities,
+            [*desired_repo_contents.entities, DUMMY_ENTITY],
             desired_repo_contents.feature_views,
             desired_repo_contents.on_demand_feature_views,
             desired_repo_contents.stream_feature_views,
