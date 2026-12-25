@@ -47,6 +47,8 @@ jobs:
   safety:
     name: Dependency Security Scan
     runs-on: ubuntu-latest
+    env:
+      SAFETY_API_KEY: ${{ secrets.SAFETY_API_KEY }}
     permissions:
       contents: read
 
@@ -54,42 +56,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: pyproject.toml
-
-      - name: Cache project environment
-        id: dependency-cache
-        uses: actions/cache@v4
-        with:
-          path: .venv
-          key: feast-security-${{ runner.os }}-py3.12-${{ hashFiles('pyproject.toml') }}
-
-      - name: Install project dependencies
-        if: steps.dependency-cache.outputs.cache-hit != 'true'
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --disable-pip-version-check -e ".[ci]"
-
-      - name: Install Safety
-        run: .venv/bin/python -m pip install --disable-pip-version-check safety
-
-      - name: Run safety scan
-        env:
-          SAFETY_API_KEY: ${{ secrets.SAFETY_API_KEY }}
+      - name: Require Safety API key
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
         run: |
           if [ -z "$SAFETY_API_KEY" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
-              echo "::notice::Skipping Safety on a fork pull request because GitHub does not expose repository secrets to fork workflows."
-              exit 0
-            fi
             echo "::error::SAFETY_API_KEY is required for non-interactive Safety scans. Add it as a repository or organization Actions secret."
             exit 1
           fi
-          .venv/bin/safety --key "$SAFETY_API_KEY" scan --output json
+
+      - name: Run safety scan
+        if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && env.SAFETY_API_KEY != ''
+        uses: pyupio/safety-action@v1
+        with:
+          api-key: ${{ env.SAFETY_API_KEY }}
+          output-format: screen
+          args: --detailed-output
 
   govulncheck:
     name: Go Vulnerability Check (${{ matrix.module }})
