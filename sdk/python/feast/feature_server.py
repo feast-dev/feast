@@ -64,6 +64,7 @@ from typeguard import TypeCheckError
 import feast
 from feast import metrics as feast_metrics
 from feast import proto_json, utils
+from feast.base_feature_view import BaseFeatureView
 from feast.constants import DEFAULT_FEATURE_SERVER_REGISTRY_TTL, PROTECTED_PROJECT_TAG
 from feast.data_source import PushMode
 from feast.errors import (
@@ -102,6 +103,14 @@ class WriteToFeatureStoreRequest(BaseModel):
     df: dict
     allow_registry_cache: bool = True
     transform_on_write: bool = True
+    version: Optional[str] = Field(
+        None,
+        description=(
+            "Optional version to write to (e.g. 'v2'). Defaults to the active "
+            "version. Requires "
+            "registry.enable_online_feature_view_versioning."
+        ),
+    )
 
 
 class UpdateInfraRequest(BaseModel):
@@ -1059,12 +1068,24 @@ def get_app(
         allow_registry_cache = request.allow_registry_cache
         resource = await _get_feast_object(feature_view_name, allow_registry_cache)
         assert_permissions(resource=resource, actions=[AuthzedAction.WRITE_ONLINE])
+        if request.version is not None:
+            # A snapshot can carry different tags or owner than the active version.
+            versioned_resource = await run_in_threadpool(
+                store._get_feature_view_version_for_online_write,
+                cast(BaseFeatureView, resource),
+                request.version,
+            )
+            assert_permissions(
+                resource=cast(FeastObject, versioned_resource),
+                actions=[AuthzedAction.WRITE_ONLINE],
+            )
         await run_in_threadpool(
             store.write_to_online_store,
             feature_view_name=feature_view_name,
             df=df,
             allow_registry_cache=allow_registry_cache,
             transform_on_write=request.transform_on_write,
+            version=request.version,
         )
 
     @app.post("/update-infra", dependencies=[Depends(inject_user_details)])

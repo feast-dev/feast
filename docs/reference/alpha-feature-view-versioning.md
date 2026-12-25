@@ -241,7 +241,7 @@ Versioning is supported on all three feature view types:
 ## Online Store Support
 
 {% hint style="info" %}
-**Currently, version-qualified online reads (`@v<N>`) are only supported with the SQLite online store.** Support for additional online stores (Redis, DynamoDB, Bigtable, Postgres, etc.) will be added based on community priority.
+**Currently, version-qualified online reads (`@v<N>`) are supported with the SQLite, MySQL, Postgres, FAISS, Redis, DynamoDB, Milvus, Hazelcast and [remote](online-stores/remote.md#feature-view-versioning) online stores.** Support for additional online stores will be added based on community priority.
 
 If you need versioned online reads for a specific online store, please [open a GitHub issue](https://github.com/feast-dev/feast/issues/new) describing your use case and which store you need. This helps us prioritize development.
 {% endhint %}
@@ -266,7 +266,7 @@ ambiguity, the following characters are reserved and must not appear in feature 
 
 ## Known Limitations
 
-- **Online store coverage** — Version-qualified reads (`@v<N>`) are SQLite-only today. Other online stores are follow-up work.
+- **Online store coverage** — Version-qualified reads (`@v<N>`) work only with the stores listed under [Online Store Support](#online-store-support). Other online stores are follow-up work.
 - **Offline store versioning** — Version-qualified historical retrieval (`get_historical_features`) is supported, including through a version-pinned feature service (see [Pinning a Version in a Feature Service](#pinning-a-version-in-a-feature-service)). It requires `enable_online_feature_view_versioning: true`.
 - **Version deletion** — There is no mechanism to prune old versions from the registry.
 - **Cross-version joins** — Joining features from different versions of the same feature view in `get_historical_features` is not supported.

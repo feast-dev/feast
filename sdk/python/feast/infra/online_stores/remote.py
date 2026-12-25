@@ -74,6 +74,7 @@ from feast.utils import (
     _get_feature_view_vector_field_metadata,
 )
 from feast.value_type import ValueType
+from feast.version_utils import version_tag
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,18 @@ def decode_infra_object(
         if replacement is not None:
             return replacement
     return feast_class.from_proto(proto, **kwargs)
+
+
+def _build_feature_refs(
+    table: FeatureView, requested_features: Optional[List[str]]
+) -> List[str]:
+    """Build feature references, keeping the version the caller pinned, if any.
+
+    Only an explicit pin is sent, so unpinned reads follow the server's active version.
+    """
+    pinned = table.projection.version_tag
+    name = table.name if pinned is None else f"{table.name}@{version_tag(pinned)}"
+    return [f"{name}:{feature}" for feature in requested_features or []]
 
 
 def _json_safe(val: Any) -> Any:
@@ -407,6 +420,9 @@ class RemoteOnlineStore(OnlineStore):
             "df": columnar_data,
             "allow_registry_cache": False,
         }
+        # Without an explicit pin, the server writes to its own active version.
+        if table.projection.version_tag is not None:
+            req_body["version"] = version_tag(table.projection.version_tag)
 
         response = post_remote_online_write(config=config, req_body=req_body)
 
@@ -735,11 +751,6 @@ class RemoteOnlineStore(OnlineStore):
         table: FeatureView,
         requested_features: Optional[List[str]] = None,
     ) -> dict:
-        api_requested_features = []
-        if requested_features is not None:
-            for requested_feature in requested_features:
-                api_requested_features.append(f"{table.name}:{requested_feature}")
-
         entity_values = []
         entity_key = ""
         for row in entity_keys:
@@ -749,7 +760,7 @@ class RemoteOnlineStore(OnlineStore):
             )
 
         return {
-            "features": api_requested_features,
+            "features": _build_feature_refs(table, requested_features),
             "entities": {entity_key: entity_values},
         }
 
@@ -761,13 +772,8 @@ class RemoteOnlineStore(OnlineStore):
         top_k: Optional[int] = None,
         distance_metric: Optional[str] = "L2",
     ) -> dict:
-        api_requested_features = []
-        if requested_features is not None:
-            for requested_feature in requested_features:
-                api_requested_features.append(f"{table.name}:{requested_feature}")
-
         return {
-            "features": api_requested_features,
+            "features": _build_feature_refs(table, requested_features),
             "query": embedding,
             "top_k": top_k,
             "distance_metric": distance_metric,
@@ -784,13 +790,8 @@ class RemoteOnlineStore(OnlineStore):
         filters: Optional[Union[ComparisonFilter, CompoundFilter]] = None,
         api_version: Optional[int] = 2,
     ) -> dict:
-        api_requested_features = []
-        if requested_features is not None:
-            for requested_feature in requested_features:
-                api_requested_features.append(f"{table.name}:{requested_feature}")
-
         body: Dict[str, Any] = {
-            "features": api_requested_features,
+            "features": _build_feature_refs(table, requested_features),
             "query": embedding,
             "top_k": top_k,
             "distance_metric": distance_metric,

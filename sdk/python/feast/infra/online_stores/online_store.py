@@ -467,6 +467,7 @@ class OnlineStore(ABC):
                 "feast.infra.online_stores.hazelcast_online_store.hazelcast_online_store",
                 "HazelcastOnlineStore",
             ),
+            ("feast.infra.online_stores.remote", "RemoteOnlineStore"),
         ):
             try:
                 import importlib

@@ -3846,6 +3846,40 @@ class FeatureStore:
             f"{source} for feature '{name}' in feature view '{feature_view.name}'."
         )
 
+    def _get_feature_view_version_for_online_write(
+        self, feature_view: BaseFeatureView, version: str
+    ) -> BaseFeatureView:
+        """Resolve ``version`` to a pinned definition; "latest" keeps the active one."""
+        is_latest, version_number = parse_version(version)
+        if is_latest:
+            return feature_view
+
+        if not self.config.registry.enable_online_feature_view_versioning:
+            raise ValueError(
+                f"Cannot write to '{feature_view.name}@{version}': versioned online "
+                "writes require "
+                "'enable_online_feature_view_versioning: true' under 'registry' "
+                "in feature_store.yaml."
+            )
+        if isinstance(feature_view, LabelView):
+            raise ValueError(
+                f"Cannot write to '{feature_view.name}@{version}': label views do "
+                "not support versioned online writes."
+            )
+        # Other stores ignore the version and would overwrite the active rows.
+        online_store = self._get_provider().online_store
+        if online_store and not online_store._is_versioned_read_supported():
+            raise ValueError(
+                f"Cannot write to '{feature_view.name}@{version}': "
+                f"{type(online_store).__name__} does not support versioned feature views."
+            )
+        versioned_view = self.registry.get_feature_view_by_version(
+            feature_view.name, self.project, version_number
+        )
+        # Pin it, so that a remote store can tell this from an ordinary write.
+        versioned_view.projection.version_tag = version_number
+        return versioned_view
+
     def _get_feature_view_and_df_for_online_write(
         self,
         feature_view_name: str,
@@ -3853,6 +3887,7 @@ class FeatureStore:
         inputs: Optional[Union[Dict[str, List[Any]], pd.DataFrame]] = None,
         allow_registry_cache: bool = True,
         transform_on_write: bool = True,
+        version: Optional[str] = None,
     ):
         feature_view_dict = {
             fv_proto.name: fv_proto
@@ -3862,6 +3897,11 @@ class FeatureStore:
             feature_view = feature_view_dict[feature_view_name]
         except FeatureViewNotFoundException:
             raise FeatureViewNotFoundException(feature_view_name, self.project)
+
+        if version is not None:
+            feature_view = self._get_feature_view_version_for_online_write(
+                feature_view, version
+            )
 
         # Convert inputs/df to a consistent DataFrame format
         df = self._validate_and_convert_input_data(df, inputs)
@@ -3886,6 +3926,7 @@ class FeatureStore:
         inputs: Optional[Union[Dict[str, List[Any]], pd.DataFrame]] = None,
         allow_registry_cache: bool = True,
         transform_on_write: bool = True,
+        version: Optional[str] = None,
     ):
         """
         Persists a dataframe to the online store.
@@ -3896,6 +3937,9 @@ class FeatureStore:
             inputs: Optional the dictionary object to be written
             allow_registry_cache (optional): Whether to allow retrieving feature views from a cached registry.
             transform_on_write (optional): Whether to transform the data before pushing.
+            version (optional): Version to write to (e.g. "v2"). Defaults to the active version.
+                Requires 'enable_online_feature_view_versioning' and an online store that
+                supports versioned reads. Not available for label views.
         """
 
         feature_view, df = self._get_feature_view_and_df_for_online_write(
@@ -3904,6 +3948,7 @@ class FeatureStore:
             inputs=inputs,
             allow_registry_cache=allow_registry_cache,
             transform_on_write=transform_on_write,
+            version=version,
         )
 
         from feast.aggregation.tiling.serving import is_tiled_feature_view
