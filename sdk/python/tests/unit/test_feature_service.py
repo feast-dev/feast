@@ -1,3 +1,4 @@
+from feast.entity import Entity
 from feast.errors import FeastObjectNotFoundException
 from feast.feature_logging import LoggingConfig
 from feast.feature_service import FeatureService
@@ -10,6 +11,7 @@ from feast.protos.feast.core.FeatureViewProjection_pb2 import (
     FeatureViewProjection as FeatureViewProjectionProto,
 )
 from feast.types import Float32, String
+from feast.value_type import ValueType
 from tests.utils.test_wrappers import no_warnings
 
 
@@ -34,6 +36,33 @@ def _build_feature_view():
         ],
         source=file_source,
     )
+
+
+def test_feature_service_preserves_source_timestamp_columns() -> None:
+    source = FileSource(
+        path="events.parquet",
+        timestamp_field="occurred_at",
+        created_timestamp_column="ingested_at",
+    )
+    view = FeatureView(
+        name="events",
+        entities=[
+            Entity(
+                name="customer", join_keys=["customer_id"], value_type=ValueType.STRING
+            )
+        ],
+        schema=[
+            Field(name="customer_id", dtype=String),
+            Field(name="value", dtype=Float32),
+        ],
+        source=source,
+    )
+
+    for current in (view, FeatureView.from_proto(view.to_proto())):
+        service = FeatureService(name="event_service", features=[current])
+        projection = service.to_proto().spec.features[0]
+        assert projection.timestamp_field == "occurred_at"
+        assert projection.created_timestamp_column == "ingested_at"
 
 
 def test_prepare_for_apply_whole_view():
