@@ -3,6 +3,8 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Optional
 
+import pytest
+
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
@@ -11,7 +13,7 @@ from feast.permissions.auth_model import (
     OidcAuthConfig,
     OidcClientAuthConfig,
 )
-from feast.repo_config import FeastConfigError, load_repo_config
+from feast.repo_config import FeastConfigError, RegistryConfig, load_repo_config
 
 
 def _test_config(config_text, expect_error: Optional[str]):
@@ -335,3 +337,49 @@ def test_auth_config():
     )
     assert k8_repo_config.auth.get("type") == AuthType.KUBERNETES.value
     assert isinstance(k8_repo_config.auth_config, KubernetesAuthConfig)
+
+
+def test_repr_hides_secrets():
+    config = _test_config(
+        dedent(
+            """
+        project: foo
+        provider: local
+        registry:
+            registry_type: sql
+            path: postgresql+psycopg://feast:s3cret@db.example.com:5432/feast
+        online_store:
+            type: redis
+            connection_string: "localhost:6379,password=s3cret"
+        offline_store:
+            type: postgres
+            host: db.example.com
+            port: 5432
+            database: feast
+            user: feast
+            password: s3cret
+        """
+        ),
+        expect_error=None,
+    )
+    for text in (repr(config), str(config)):
+        assert "s3cret" not in text
+        assert "postgresql+psycopg://feast:***@db.example.com:5432/feast" in text
+        assert "localhost:6379,password=***" in text
+
+    # The store configs are typed models once loaded, not dicts.
+    assert "s3cret" not in repr(config.registry)
+    assert "s3cret" not in repr(config.offline_store)
+
+    # Only the printed form changes.
+    assert "feast:s3cret@" in config.registry.path
+    assert config.offline_store.password == "s3cret"
+    assert "s3cret" in config.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["data/registry.db", "s3://bucket/registry.db", "postgresql://db:5432/feast"],
+)
+def test_repr_keeps_paths_without_secrets(path):
+    assert f"path={path!r}" in repr(RegistryConfig(path=path))

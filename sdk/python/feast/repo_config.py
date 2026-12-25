@@ -1,8 +1,9 @@
 import logging
 import os
+import re
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 import yaml
 from pydantic import (
@@ -150,13 +151,45 @@ def _is_oidc_client_config(auth_dict: dict) -> bool:
     return has_client_keys or not has_server_keys
 
 
-class FeastBaseModel(BaseModel):
+_SECRET_FIELD = re.compile(
+    r"(password|passwd|passphrase|secret|token|credentials?"
+    r"|(secret|api|access|private)[._-]?key(_content)?)$",
+    re.IGNORECASE,
+)
+_URL_PASSWORD = re.compile(r"(://[^:/@]*:).*@")
+_DSN_PASSWORD = re.compile(r"\b(password|passwd|pwd)(\s*=\s*)[^\s,;&]+", re.IGNORECASE)
+
+
+def _mask_secrets(name: Any, value: Any) -> Any:
+    """Hide secrets in a config value, by field name or embedded in a URL or DSN."""
+    if value and isinstance(name, str) and _SECRET_FIELD.search(name):
+        return "***"
+    if isinstance(value, str):
+        value = _URL_PASSWORD.sub(r"\1***@", value)
+        return _DSN_PASSWORD.sub(r"\1\2***", value)
+    # Store configs are plain dicts until they are first used.
+    if isinstance(value, dict):
+        return {k: _mask_secrets(k, v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_secrets(None, v) for v in value]
+    return value
+
+
+class _MaskedReprModel(BaseModel):
+    """Keeps secrets out of ``repr()`` and ``str()``, which end up in logs and notebooks."""
+
+    def __repr_args__(self) -> Iterable[Tuple[Optional[str], Any]]:
+        for name, value in super().__repr_args__():
+            yield name, _mask_secrets(name, value)
+
+
+class FeastBaseModel(_MaskedReprModel):
     """Feast Pydantic Configuration Class"""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
 
 
-class FeastConfigBaseModel(BaseModel):
+class FeastConfigBaseModel(_MaskedReprModel):
     """Feast Pydantic Configuration Class"""
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
