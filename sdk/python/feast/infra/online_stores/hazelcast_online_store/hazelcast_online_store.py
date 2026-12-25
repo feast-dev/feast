@@ -28,7 +28,7 @@ from hazelcast.core import HazelcastJsonValue
 from hazelcast.discovery import HazelcastCloudDiscovery
 from pydantic import StrictStr
 
-from feast import Entity, FeatureView, RepoConfig
+from feast import Entity, FeatureView, RepoConfig, utils
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.helpers import compute_table_id
 from feast.infra.online_stores.online_store import OnlineStore
@@ -166,6 +166,8 @@ class HazelcastOnlineStore(OnlineStore):
             )
         )
 
+        pending: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        total_entries = 0
         for entity_key, values, event_ts, created_ts in data:
             entity_key_str = base64.b64encode(
                 serialize_entity_key(
@@ -173,30 +175,50 @@ class HazelcastOnlineStore(OnlineStore):
                     entity_key_serialization_version=3,
                 )
             ).decode("utf-8")
-            event_ts_utc = event_ts.astimezone(tz=timezone.utc).timestamp()
+            event_ts_utc = utils.make_tzaware(event_ts).timestamp()
             created_ts_utc = 0.0
             if created_ts is not None:
-                created_ts_utc = created_ts.astimezone(tz=timezone.utc).timestamp()
+                created_ts_utc = utils.make_tzaware(created_ts).timestamp()
             for feature_name, value in values.items():
+                total_entries += 1
+                hz_combined_key = entity_key_str + feature_name
+                prev_pending = pending.get(hz_combined_key)
+                if prev_pending is not None and event_ts_utc < prev_pending[0]:
+                    continue
                 feature_value = base64.b64encode(value.SerializeToString()).decode(
                     "utf-8"
                 )
-                hz_combined_key = entity_key_str + feature_name
-                fv_map.put(
-                    hz_combined_key,
-                    HazelcastJsonValue(
-                        {
-                            D_ENTITY_KEY: entity_key_str,
-                            D_FEATURE_NAME: feature_name,
-                            D_FEATURE_VALUE: feature_value,
-                            D_EVENT_TS: event_ts_utc,
-                            D_CREATED_TS: created_ts_utc,
-                        }
-                    ),
-                    online_store_config.key_ttl_seconds,
+                pending[hz_combined_key] = (
+                    event_ts_utc,
+                    {
+                        D_ENTITY_KEY: entity_key_str,
+                        D_FEATURE_NAME: feature_name,
+                        D_FEATURE_VALUE: feature_value,
+                        D_EVENT_TS: event_ts_utc,
+                        D_CREATED_TS: created_ts_utc,
+                    },
                 )
-                if progress:
-                    progress(1)
+
+        if not pending:
+            return
+
+        existing = {
+            key: value.loads()
+            for key, value in fv_map.get_all(list(pending)).result().items()
+        }
+
+        for hz_combined_key, (event_ts_utc, payload) in pending.items():
+            existing_entry = existing.get(hz_combined_key)
+            if existing_entry is not None and event_ts_utc < existing_entry[D_EVENT_TS]:
+                continue
+            fv_map.put(
+                hz_combined_key,
+                HazelcastJsonValue(payload),
+                online_store_config.key_ttl_seconds,
+            )
+
+        if progress:
+            progress(total_entries)
 
     def online_read(
         self,
