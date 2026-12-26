@@ -17,6 +17,7 @@ from feast import (
     FileSource,
     RepoConfig,
 )
+from feast.data_format import DeltaFormat
 from feast.errors import SavedDatasetLocationAlreadyExists
 from feast.feature_logging import FeatureServiceLoggingSource, LoggingConfig
 from feast.infra.offline_stores.duckdb import _read_data_source
@@ -177,3 +178,58 @@ def test_saved_dataset_keeps_existing_file_uri(tmp_path, repo, with_repo_path):
             SavedDatasetFileStorage(path=f"file://{existing}"),
         )
     assert pd.read_parquet(existing)["keep"].tolist() == [1]
+
+
+@pytest.fixture
+def delta_repo(repo):
+    """Like ``repo``, with Delta tables that differ in their columns."""
+    deltalake = pytest.importorskip("deltalake")
+    for directory, column in ((repo, "trips"), (repo.parent / "other", "wrong")):
+        deltalake.write_deltalake(
+            str(directory / "data" / "delta"),
+            pd.DataFrame(
+                {"driver_id": [1], column: [10], "event_timestamp": [EVENT_TS]}
+            ),
+        )
+    return repo
+
+
+def _delta_view(path, schema=None):
+    return FeatureView(
+        name="delta_stats",
+        entities=[Entity(name="driver", join_keys=["driver_id"])],
+        ttl=timedelta(days=2),
+        schema=schema,
+        source=FileSource(
+            path=path, file_format=DeltaFormat(), timestamp_field="event_timestamp"
+        ),
+    )
+
+
+@pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
+@pytest.mark.parametrize("as_uri", [False, True])
+def test_delta_schema_is_inferred_from_table_in_repo(
+    tmp_path, delta_repo, offline_store, as_uri
+):
+    path = (delta_repo / "data" / "delta").as_uri() if as_uri else "data/delta"
+    store = _make_store(tmp_path, offline_store, delta_repo)
+    store.apply([_delta_view(path)])
+
+    features = store.get_feature_view("delta_stats").features
+    assert [feature.name for feature in features] == ["trips"]
+
+
+def test_offline_write_appends_to_delta_table_in_repo(tmp_path, delta_repo):
+    from deltalake import DeltaTable
+
+    store = _make_store(tmp_path, "duckdb", delta_repo)
+    schema = [Field(name="driver_id", dtype=Int64), Field(name="trips", dtype=Int64)]
+    store.apply([_delta_view("data/delta", schema)])
+    store.write_to_offline_store(
+        "delta_stats",
+        pd.DataFrame({"driver_id": [2], "trips": [5], "event_timestamp": [EVENT_TS]}),
+    )
+
+    written = DeltaTable(str(delta_repo / "data" / "delta")).to_pandas()
+    assert sorted(written["trips"]) == [5, 10]
+    assert DeltaTable("data/delta").version() == 0
