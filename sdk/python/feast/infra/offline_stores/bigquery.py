@@ -25,7 +25,13 @@ import pandas as pd
 import pyarrow
 import pyarrow.parquet
 from pydantic import StrictStr, field_validator
-from tenacity import Retrying, retry_if_exception_type, stop_after_delay, wait_fixed
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    stop_after_delay,
+    wait_fixed,
+)
 
 from feast import flags_helper
 from feast.credentials import get_connection_config_override
@@ -72,7 +78,7 @@ from .offline_utils import get_timestamp_filter_sql
 
 try:
     from google.api_core import client_info as http_client_info
-    from google.api_core.exceptions import NotFound
+    from google.api_core.exceptions import NotFound, PreconditionFailed
     from google.auth.exceptions import DefaultCredentialsError
     from google.cloud import bigquery
     from google.cloud.bigquery import Client, SchemaField, Table
@@ -167,11 +173,19 @@ class BigQueryOfflineStore(OfflineStore):
         if created_timestamp_column:
             timestamps.append(created_timestamp_column)
         timestamp_desc_string = " DESC, ".join(timestamps) + " DESC"
-        field_string = ", ".join(
-            BigQueryOfflineStore._escape_query_columns(join_key_columns)
-            + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
-            + timestamps
-        )
+        # An empty feature_name_columns signals "read all source columns"
+        # (BatchFeatureView with a pandas/python UDF); see
+        # FeatureBuilder.get_column_info.
+        if not feature_name_columns:
+            inner_field_string = "*"
+            # The outer query must not expose the ROW_NUMBER helper column.
+            field_string = "* EXCEPT(_feast_row)"
+        else:
+            inner_field_string = field_string = ", ".join(
+                BigQueryOfflineStore._escape_query_columns(join_key_columns)
+                + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
+                + timestamps
+            )
         project_id = (
             config.offline_store.billing_project_id or config.offline_store.project_id
         )
@@ -197,7 +211,7 @@ class BigQueryOfflineStore(OfflineStore):
                 {field_string}
                 {f", {repr(DUMMY_ENTITY_VAL)} AS {DUMMY_ENTITY_ID}" if not join_key_columns else ""}
             FROM (
-                SELECT {field_string},
+                SELECT {inner_field_string},
                 ROW_NUMBER() OVER({partition_by_join_key_string} ORDER BY {timestamp_desc_string}) AS _feast_row
                 FROM {from_expression}
                 WHERE {timestamp_filter}
@@ -238,11 +252,17 @@ class BigQueryOfflineStore(OfflineStore):
         timestamp_fields = [timestamp_field]
         if created_timestamp_column:
             timestamp_fields.append(created_timestamp_column)
-        field_string = ", ".join(
-            BigQueryOfflineStore._escape_query_columns(join_key_columns)
-            + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
-            + timestamp_fields
-        )
+        # An empty feature_name_columns signals "read all source columns"
+        # (BatchFeatureView with a pandas/python UDF); see
+        # FeatureBuilder.get_column_info.
+        if not feature_name_columns:
+            field_string = "*"
+        else:
+            field_string = ", ".join(
+                BigQueryOfflineStore._escape_query_columns(join_key_columns)
+                + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
+                + timestamp_fields
+            )
         cast_style: Literal["date_func", "timestamp_func"] = (
             "date_func"
             if data_source.timestamp_field_type == "DATE"
@@ -905,9 +925,9 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE}` (
   p90 FLOAT64,
   p95 FLOAT64,
   p99 FLOAT64,
-  histogram STRING
+  histogram STRING,
+  PRIMARY KEY (project_id, feature_view_name, feature_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_view_name, feature_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     view_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_VIEW}` (
@@ -923,9 +943,9 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_VIEW}` (
   total_features INT64,
   features_with_nulls INT64,
   avg_null_rate FLOAT64,
-  max_null_rate FLOAT64
+  max_null_rate FLOAT64,
+  PRIMARY KEY (project_id, feature_view_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_view_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     service_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_SERVICE}` (
@@ -940,9 +960,9 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_SERVICE}` (
   total_feature_views INT64,
   total_features INT64,
   avg_null_rate FLOAT64,
-  max_null_rate FLOAT64
+  max_null_rate FLOAT64,
+  PRIMARY KEY (project_id, feature_service_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_service_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     job_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_JOB}` (
@@ -956,9 +976,9 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_JOB}` (
   started_at TIMESTAMP,
   completed_at TIMESTAMP,
   error_message STRING,
-  result_summary STRING
+  result_summary STRING,
+  PRIMARY KEY (job_id) NOT ENFORCED
 )
-PRIMARY KEY (job_id) NOT ENFORCED
 """
     for ddl in (feature_ddl, view_ddl, service_ddl, job_ddl):
         client.query(ddl).result()
@@ -1531,11 +1551,37 @@ def _upload_entity_df(
     block_until_done(client, job)
 
     # Ensure that the table expires after some time
-    table = client.get_table(table=table_name)
-    table.expires = _utc_now() + timedelta(minutes=30)
-    client.update_table(table, ["expires"])
+    table = _set_table_expiration(client, table_name)
 
     return table
+
+
+def _set_table_expiration(client: Client, table_name: str) -> Table:
+    """
+    Sets a table to expire 30 minutes from now, retrying on a stale etag.
+
+    `update_table` sends a conditional PATCH keyed on the table's etag, as returned by
+    the preceding `get_table` call. Shortly after the job that creates `table_name`
+    completes, BigQuery can still be asynchronously finalizing the table's metadata
+    (e.g. row counts, last modified time), which changes its etag. If that happens
+    between `get_table` and `update_table`, the PATCH is rejected with a
+    `PreconditionFailed` (412, "did not meet condition IF_MATCH") even though the table
+    itself was created successfully. Refetching the table for a fresh etag before
+    retrying resolves this.
+    """
+
+    def _try_set_expiration(client: Client, table_name: str) -> Table:
+        table = client.get_table(table=table_name)
+        table.expires = _utc_now() + timedelta(minutes=30)
+        return client.update_table(table, ["expires"])
+
+    retryer = Retrying(
+        wait=wait_fixed(1),
+        stop=stop_after_attempt(5),
+        retry=retry_if_exception_type(PreconditionFailed),
+        reraise=True,
+    )
+    return retryer(_try_set_expiration, client, table_name)
 
 
 def _get_entity_schema(

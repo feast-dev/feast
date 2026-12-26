@@ -1,4 +1,4 @@
-FROM registry.access.redhat.com/ubi9/python-312-minimal:latest
+FROM registry.access.redhat.com/ubi10/python-312-minimal:latest
 
 USER 0
 RUN microdnf install -y git gcc libpq-devel python3.12-devel && microdnf clean all

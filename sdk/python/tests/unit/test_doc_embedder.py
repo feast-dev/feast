@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -33,7 +34,7 @@ def sample_documents_df():
 class TestTextChunker:
     def test_basic_chunking(self):
         """Given ~200 words, returns chunks with correct keys and count."""
-        chunker = TextChunker()
+        chunker = TextChunker(config=ChunkingConfig(max_chunk_chars=None))
         text = " ".join([f"word{i}" for i in range(200)])
 
         chunks = chunker.load_parse_and_chunk(
@@ -102,21 +103,101 @@ class TestTextChunker:
 
         assert len(chunks) == 1
 
-    def test_max_chunk_chars_truncation(self):
-        """Chunks exceeding max_chunk_chars are truncated."""
+    def test_max_chunk_chars_keeps_all_words(self):
+        """A chunk that reaches max_chunk_chars continues in the next chunk."""
         config = ChunkingConfig(
-            chunk_size=100, chunk_overlap=0, min_chunk_size=1, max_chunk_chars=50
+            chunk_size=100, chunk_overlap=0, min_chunk_size=20, max_chunk_chars=50
         )
         chunker = TextChunker(config=config)
-        text = " ".join([f"longword{i}" for i in range(200)])
+        words = [f"longword{i}" for i in range(200)]
+
+        chunks = chunker.load_parse_and_chunk(
+            source=" ".join(words), source_id="doc1", source_column="text"
+        )
+
+        assert all(len(c["text"]) <= 50 for c in chunks)
+        assert " ".join(c["text"] for c in chunks).split() == words
+
+    def test_max_chunk_chars_default_config_overlaps_without_gaps(self):
+        """With the defaults, long words leave no gap between chunks."""
+        chunker = TextChunker()
+        words = [f"longerword{i}" for i in range(400)]
+
+        chunks = chunker.load_parse_and_chunk(
+            source=" ".join(words), source_id="doc1", source_column="text"
+        )
+
+        assert all(len(c["text"]) <= 500 for c in chunks)
+        ranges = [
+            (words.index(c["text"].split()[0]), words.index(c["text"].split()[-1]))
+            for c in chunks
+        ]
+        assert ranges[0][0] == 0
+        assert ranges[-1][1] == len(words) - 1
+        for (_, prev_last), (first, last) in zip(ranges, ranges[1:]):
+            assert first <= prev_last < last
+
+    def test_max_chunk_chars_every_chunk_adds_new_words(self):
+        """The overlap shrinks when the next word would not fit after it."""
+        config = ChunkingConfig(
+            chunk_size=5, chunk_overlap=4, min_chunk_size=1, max_chunk_chars=20
+        )
+        chunker = TextChunker(config=config)
+
+        chunks = chunker.load_parse_and_chunk(
+            source="aaa bbb ccc ddd eee longlonglongword",
+            source_id="doc1",
+            source_column="text",
+        )
+
+        assert [c["text"] for c in chunks] == [
+            "aaa bbb ccc ddd eee",
+            "eee longlonglongword",
+        ]
+
+    def test_word_longer_than_max_chunk_chars_is_split(self):
+        """A single word over the limit is split instead of cut off."""
+        config = ChunkingConfig(
+            chunk_size=10, chunk_overlap=2, min_chunk_size=1, max_chunk_chars=50
+        )
+        chunker = TextChunker(config=config)
+        text = "".join(str(i % 10) for i in range(120))
 
         chunks = chunker.load_parse_and_chunk(
             source=text, source_id="doc1", source_column="text"
         )
 
-        assert len(chunks) > 0
-        for chunk in chunks:
-            assert len(chunk["text"]) <= 50
+        assert [c["text"] for c in chunks] == [text[:50], text[50:100], text[100:]]
+
+    def test_unspaced_chinese_text_is_chunked(self):
+        """A Chinese paragraph has no spaces, so it used to count as one word."""
+        chunker = TextChunker()
+        text = "".join(f"第{i}条：本协议自双方签字之日起生效。" for i in range(40))
+
+        chunks = chunker.load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert len(text) > 500
+        assert len(chunks) > 1
+        assert chunks[0]["text"] == text[:100]
+        assert all(" " not in c["text"] for c in chunks)
+        assert text.endswith(chunks[-1]["text"])
+
+    def test_mixed_chinese_and_latin_keeps_latin_words_whole(self):
+        """Latin words inside Chinese text stay one unit and keep their spacing."""
+        config = ChunkingConfig(
+            chunk_size=6, chunk_overlap=0, min_chunk_size=1, max_chunk_chars=None
+        )
+        chunker = TextChunker(config=config)
+
+        chunks = chunker.load_parse_and_chunk(
+            source="使用 Feast 特征库管理在线特征",
+            source_id="doc1",
+            source_column="text",
+        )
+
+        assert [c["text"] for c in chunks] == ["使用 Feast 特征库", "管理在线特征"]
 
     def test_empty_text_returns_no_chunks(self):
         """Empty string produces zero chunks."""
@@ -233,6 +314,69 @@ class TestMultiModalEmbedder:
         embedder = MultiModalEmbedder()
 
         assert embedder.get_embedding_dim("audio") is None
+
+    def test_get_embedding_dim_image_uses_projection_dim(self):
+        """get_embedding_dim for image returns CLIP's projection_dim rather than vision hidden_size."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 512
+
+    def test_get_embedding_dim_image_falls_back_to_vision_hidden_size(self):
+        """get_embedding_dim for image falls back to vision_config.hidden_size when projection_dim is absent."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        assert embedder.get_embedding_dim("image") == 768
+
+    def test_image_embed_empty_inputs_without_loaded_model(self):
+        """Empty image input list returns an empty 2D float32 array without loading the CLIP model."""
+        embedder = MultiModalEmbedder()
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 0)
+        assert result.dtype == np.float32
+        assert embedder._image_model is None
+        assert embedder._image_processor is None
+
+    def test_image_embed_empty_inputs_with_loaded_model(self):
+        """Empty image input list preserves embedding dimension when the image model is loaded."""
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            config=SimpleNamespace(
+                projection_dim=512,
+                vision_config=SimpleNamespace(hidden_size=768),
+            )
+        )
+
+        result = embedder.embed([], "image")
+
+        assert isinstance(result, np.ndarray)
+        assert result.shape == (0, 512)
+        assert result.dtype == np.float32
+
+    def test_embed_dataframe_empty_image_dataframe(self):
+        """embed_dataframe handles an empty image DataFrame without raising ValueError."""
+        embedder = MultiModalEmbedder()
+        df = pd.DataFrame({"image": pd.Series([], dtype=object)})
+
+        result = embedder.embed_dataframe(
+            df, column_mapping={"image": ("image", "image_embedding")}
+        )
+
+        assert "image_embedding" in result.columns
+        assert len(result) == 0
 
     def test_embed_dataframe(self):
         """embed_dataframe adds embedding columns via column_mapping."""

@@ -1,11 +1,17 @@
 import pytest
 
-from feast.context.errors import TokenizerNotFoundError, TokenizerUnavailableError
+from feast.context.errors import (
+    TokenizerLoadError,
+    TokenizerNotFoundError,
+    TokenizerUnavailableError,
+)
 from feast.context.tokenizer import (
     ApproximateTokenizer,
     Cl100kBaseTokenizer,
+    HuggingFaceTokenizer,
     O200kBaseTokenizer,
     TiktokenTokenizer,
+    Tokenizer,
     TokenizerName,
     get_tokenizer,
 )
@@ -14,6 +20,17 @@ from feast.errors import FeastInvalidBaseClass
 
 class FakeTokenizer:
     """Named like a tokenizer, but not a Tokenizer subclass."""
+
+
+class WordTokenizer(Tokenizer):
+    """Counts words and nothing more, so cutting falls back to search."""
+
+    @property
+    def name(self) -> str:
+        return "words"
+
+    def count_tokens(self, text: str) -> int:
+        return len(text.split())
 
 
 class TestApproximateTokenizer:
@@ -62,6 +79,161 @@ class TestTiktokenTokenizer:
         pytest.importorskip("tiktoken")
         with pytest.raises(TokenizerNotFoundError):
             TiktokenTokenizer("no_such_encoding")
+
+
+class TestPrefixAndSuffix:
+    def test_the_estimate_keeps_whole_tokens_of_characters(self):
+        tokenizer = ApproximateTokenizer()
+        assert tokenizer.prefix("abcdefghij", 2) == "abcdefgh"
+        assert tokenizer.suffix("abcdefghij", 2) == "cdefghij"
+
+    def test_text_that_fits_comes_back_whole(self):
+        assert ApproximateTokenizer().prefix("abcde", 2) == "abcde"
+        assert WordTokenizer().suffix("one two", 2) == "one two"
+
+    @pytest.mark.parametrize("tokenizer", [ApproximateTokenizer(), WordTokenizer()])
+    def test_zero_tokens_keep_nothing(self, tokenizer):
+        assert tokenizer.prefix("one two", 0) == ""
+        assert tokenizer.suffix("one two", 0) == ""
+
+    def test_a_tokenizer_that_only_counts_is_cut_by_search(self):
+        tokenizer = WordTokenizer()
+        assert tokenizer.prefix("one two three", 2) == "one two "
+        assert tokenizer.suffix("one two three", 2) == " two three"
+
+    def test_empty_text_stays_empty(self):
+        assert WordTokenizer().prefix("", 3) == ""
+        assert WordTokenizer().suffix("", 3) == ""
+
+    @pytest.mark.parametrize("cut", ["prefix", "suffix"])
+    def test_rejects_negative_max_tokens(self, cut):
+        with pytest.raises(ValueError, match="max_tokens"):
+            getattr(ApproximateTokenizer(), cut)("abcd", -1)
+
+    @pytest.mark.parametrize(
+        "encoding", [TokenizerName.CL100K_BASE.value, TokenizerName.O200K_BASE.value]
+    )
+    def test_tiktoken_cuts_on_token_boundaries(self, encoding):
+        pytest.importorskip("tiktoken")
+        tokenizer = TiktokenTokenizer(encoding)
+        assert tokenizer.prefix("Hello world", 1) == "Hello"
+        assert tokenizer.suffix("Hello world", 1) == " world"
+
+    @pytest.mark.parametrize(
+        "encoding", [TokenizerName.CL100K_BASE.value, TokenizerName.O200K_BASE.value]
+    )
+    def test_tiktoken_cuts_never_split_a_character(self, encoding):
+        pytest.importorskip("tiktoken")
+        tokenizer = TiktokenTokenizer(encoding)
+        # Both encodings spell some of these characters over several tokens.
+        text = "Watched 北京の天気 and 龘 twice 👩‍👩‍👧‍👦, then <|endoftext|> in Ελληνικά 🦜"
+        total = tokenizer.count_tokens(text)
+        for max_tokens in range(total + 1):
+            start = tokenizer.prefix(text, max_tokens)
+            end = tokenizer.suffix(text, max_tokens)
+            # A split character would decode to U+FFFD and match neither.
+            assert text.startswith(start) and text.endswith(end)
+            assert tokenizer.count_tokens(start) <= max_tokens
+            assert tokenizer.count_tokens(end) <= max_tokens
+        assert tokenizer.prefix(text, total) == text
+
+
+class TestTiktokenEncodings:
+    @pytest.fixture
+    def encodes(self, monkeypatch):
+        """The texts tiktoken actually encodes, on a tokenizer of its own."""
+        pytest.importorskip("tiktoken")
+        tokenizer = TiktokenTokenizer(TokenizerName.CL100K_BASE.value)
+        encoded = []
+        real = TiktokenTokenizer._encode_uncached
+
+        def record(self, text):
+            encoded.append(len(text))
+            return real(self, text)
+
+        monkeypatch.setattr(TiktokenTokenizer, "_encode_uncached", record)
+        return tokenizer, encoded
+
+    def test_cutting_a_long_text_just_counted_does_not_encode_it_again(self, encodes):
+        tokenizer, encoded = encodes
+        text = "Watched an episode of Breaking Bad. " * 100
+        tokens = tokenizer.count_tokens(text)
+        start = tokenizer.prefix(text, tokens // 2)
+        assert encoded[:2] == [len(text), len(start)]  # the text, then the piece
+
+    def test_short_texts_are_not_remembered(self, encodes):
+        tokenizer, encoded = encodes
+        tokenizer.count_tokens("Hello world")
+        tokenizer.count_tokens("Hello world")
+        assert encoded == [11, 11]
+
+    def test_very_long_texts_are_not_remembered(self, encodes):
+        # Holding their tokens between renders would cost megabytes.
+        tokenizer, encoded = encodes
+        text = "word " * 20_000
+        tokenizer.count_tokens(text)
+        tokenizer.count_tokens(text)
+        assert encoded == [len(text), len(text)]
+
+
+#: Mixes multi-byte characters in, so cuts can fall inside one.
+HF_TEXT = "Watched an episode of Breaking Bad, héllo 你好 🙂, then slept."
+
+
+@pytest.fixture(scope="module")
+def hf_model(tmp_path_factory):
+    """A small byte-level BPE tokenizer saved locally, so nothing downloads."""
+    pytest.importorskip("transformers")
+    from tokenizers import Tokenizer as Backend
+    from tokenizers import decoders, models, pre_tokenizers, processors, trainers
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Backend(models.BPE())
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.train_from_iterator(
+        [HF_TEXT] * 10,
+        trainers.BpeTrainer(
+            vocab_size=300,
+            special_tokens=["<s>"],
+            initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+        ),
+    )
+    # Starts every input with <s>, as many models do.
+    backend.post_processor = processors.TemplateProcessing(
+        single="<s> $A", special_tokens=[("<s>", backend.token_to_id("<s>"))]
+    )
+    path = tmp_path_factory.mktemp("hf-tokenizer")
+    PreTrainedTokenizerFast(tokenizer_object=backend, bos_token="<s>").save_pretrained(
+        path
+    )
+    return str(path)
+
+
+class TestHuggingFaceTokenizer:
+    def test_counts_the_text_without_the_tokens_a_model_adds(self, hf_model):
+        from transformers import AutoTokenizer
+
+        tokenizer = get_tokenizer(f"hf:{hf_model}", fallback=False)
+        reference = AutoTokenizer.from_pretrained(hf_model)
+        assert isinstance(tokenizer, HuggingFaceTokenizer)
+        assert tokenizer.count_tokens(HF_TEXT) == len(reference.encode(HF_TEXT)) - 1
+
+    def test_cuts_fit_and_keep_the_start_or_end(self, hf_model):
+        tokenizer = HuggingFaceTokenizer(hf_model)
+        for max_tokens in range(tokenizer.count_tokens(HF_TEXT) + 1):
+            start = tokenizer.prefix(HF_TEXT, max_tokens)
+            end = tokenizer.suffix(HF_TEXT, max_tokens)
+            assert HF_TEXT.startswith(start) and HF_TEXT.endswith(end)
+            assert tokenizer.count_tokens(start) <= max_tokens
+            assert tokenizer.count_tokens(end) <= max_tokens
+            # The text starts and ends in ASCII, so one token keeps something.
+            assert bool(start) == bool(end) == (max_tokens > 0)
+
+    def test_a_model_that_fails_to_load_raises_rather_than_estimates(self, tmp_path):
+        pytest.importorskip("transformers")
+        with pytest.raises(TokenizerLoadError):
+            get_tokenizer(f"hf:{tmp_path / 'missing'}")
 
 
 class TestEquality:
@@ -137,5 +309,5 @@ class TestFallback:
         assert any("tiktoken" in record.message for record in caplog.records)
 
     def test_fallback_disabled_raises(self, no_tiktoken):
-        with pytest.raises(TokenizerUnavailableError, match="pip install tiktoken"):
+        with pytest.raises(TokenizerUnavailableError, match=r"feast\[llm-openai\]"):
             get_tokenizer(TokenizerName.CL100K_BASE, fallback=False)

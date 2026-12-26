@@ -1,4 +1,6 @@
 import logging
+import signal
+import threading
 from concurrent import futures
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, List, Optional, Tuple, Union, cast
@@ -46,6 +48,8 @@ from feast.stream_feature_view import StreamFeatureView
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+_SIGTERM_STOP_GRACE_SECONDS = 10
 
 
 def apply_pagination_and_sorting(
@@ -2598,9 +2602,21 @@ def start_server(
     server.start()
     if wait_for_termination:
         logger.info(f"Grpc server started at localhost:{port}")
+        _stop_server_on_sigterm(server)
         server.wait_for_termination()
     else:
         return server
+
+
+def _stop_server_on_sigterm(server: grpc.Server) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handle_sigterm(signum, frame):
+        logger.info("SIGTERM received, stopping the grpc registry server.")
+        server.stop(grace=_SIGTERM_STOP_GRACE_SECONDS)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
 
 def _grpc_interceptors(

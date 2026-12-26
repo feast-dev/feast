@@ -11,7 +11,8 @@ from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
-from feast.data_source import KafkaSource, PushSource
+from feast.data_source import KafkaSource, PushMode, PushSource
+from feast.diff.property_diff import TransitionType
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -32,7 +33,16 @@ from feast.repo_contents import RepoContents
 from feast.saved_dataset import SavedDataset
 from feast.stream_feature_view import stream_feature_view
 from feast.transformation.pandas_transformation import PandasTransformation
-from feast.types import Array, Bytes, Float32, Int64, String, ValueType, from_value_type
+from feast.types import (
+    Array,
+    Bytes,
+    Float32,
+    Float64,
+    Int64,
+    String,
+    ValueType,
+    from_value_type,
+)
 from tests.universal.feature_repos.universal.feature_views import TAGS
 from tests.utils.cli_repo_creator import CliRunner, get_example_repo
 from tests.utils.data_source_test_creator import prep_file_source
@@ -725,6 +735,65 @@ def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
         test_feature_store.teardown()
 
 
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_materialize_odfv_with_source_field_mapping(test_feature_store, tmp_path):
+    """The source file names its columns differently from the feature view."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    path = tmp_path / "orders.parquet"
+    pd.DataFrame(
+        {
+            "cust": [1, 1, 2],
+            "amt": [10, 25, 40],
+            "ts": [now - timedelta(hours=h) for h in (3, 1, 2)],
+        }
+    ).to_parquet(path)
+
+    customer = Entity(
+        name="customer", join_keys=["customer_id"], value_type=ValueType.INT64
+    )
+    orders = FeatureView(
+        name="orders",
+        entities=[customer],
+        schema=[
+            Field(name="customer_id", dtype=Int64),
+            Field(name="amount", dtype=Int64),
+        ],
+        source=FileSource(
+            path=str(path),
+            timestamp_field="ordered_at",
+            field_mapping={"cust": "customer_id", "amt": "amount", "ts": "ordered_at"},
+        ),
+        ttl=timedelta(days=1),
+    )
+
+    def double(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"amount_doubled": inputs["amount"] * 2})
+
+    doubled_orders = OnDemandFeatureView(
+        name="doubled_orders",
+        entities=[customer],
+        sources=[orders],
+        schema=[Field(name="amount_doubled", dtype=Int64)],
+        feature_transformation=PandasTransformation(udf=double, udf_string="double"),
+        write_to_online_store=True,
+    )
+    test_feature_store.apply([customer, orders, doubled_orders])
+
+    test_feature_store.materialize(now - timedelta(days=1), now)
+
+    response = test_feature_store.get_online_features(
+        features=["orders:amount", "doubled_orders:amount_doubled"],
+        entity_rows=[{"customer_id": 1}, {"customer_id": 2}],
+    ).to_dict()
+    assert response["amount"] == [25, 40]
+    assert response["amount_doubled"] == [50, 80]
+
+    test_feature_store.teardown()
+
+
 def test_apply_conflicting_feature_view_names(feature_store_with_local_registry):
     """Test applying feature views with non-case-insensitively unique names"""
     driver = Entity(name="driver", join_keys=["driver_id"])
@@ -1022,13 +1091,17 @@ def _sqlite_tables(path) -> set:
 
 
 def _sqlite_store_config(
-    tmp_path, project: str, online_store: str = "online_store.db"
+    tmp_path,
+    project: str,
+    online_store: str = "online_store.db",
+    offline_store: str = "dask",
 ) -> RepoConfig:
     return RepoConfig(
         registry=str(tmp_path / "registry.db"),
         project=project,
         provider="local",
         online_store=SqliteOnlineStoreConfig(path=str(tmp_path / online_store)),
+        offline_store={"type": offline_store},
         entity_key_serialization_version=3,
     )
 
@@ -1174,41 +1247,92 @@ def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None
 
 def test_get_online_features_with_a_null_entity_value(tmp_path) -> None:
     """A null join key in one entity row must not fail the other rows."""
-    end = datetime(2026, 11, 30, tzinfo=timezone.utc)
-    pd.DataFrame(
-        {
-            "driver_id": [1, 2],
-            "trips": [10, 7],
-            "event_timestamp": [end - timedelta(hours=1)] * 2,
-        }
-    ).to_parquet(tmp_path / "driver_stats.parquet")
-    driver = Entity(name="driver", join_keys=["driver_id"])
-    driver_stats = FeatureView(
-        name="driver_stats",
-        entities=[driver],
-        schema=[Field(name="trips", dtype=Int64)],
-        source=FileSource(
-            path=str(tmp_path / "driver_stats.parquet"),
-            timestamp_field="event_timestamp",
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    feature_view = _driver_stats_view(tmp_path, entity, "driver_stats")
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "null_entity"))
+    store.apply([entity, feature_view])
+    store.write_to_online_store(
+        "driver_stats",
+        pd.DataFrame(
+            {
+                "driver_id": [1, 2],
+                "conv_rate": [0.5, 0.25],
+                "event_timestamp": [datetime(2026, 11, 30, tzinfo=timezone.utc)] * 2,
+            }
         ),
-        ttl=timedelta(days=1),
     )
 
-    store = FeatureStore(config=_sqlite_store_config(tmp_path, "null_entity"))
-    store.apply([driver, driver_stats])
-    store.materialize(end - timedelta(days=1), end)
-
     online = store.get_online_features(
-        features=["driver_stats:trips"],
+        features=["driver_stats:conv_rate"],
         entity_rows=[{"driver_id": 1}, {"driver_id": None}, {"driver_id": 2}],
     ).to_dict()
     assert online["driver_id"] == [1, None, 2]
-    assert online["trips"] == [10, None, 7]
+    assert online["conv_rate"] == [0.5, None, 0.25]
 
     only_null = store.get_online_features(
-        features=["driver_stats:trips"], entity_rows=[{"driver_id": None}]
+        features=["driver_stats:conv_rate"], entity_rows=[{"driver_id": None}]
     ).to_dict()
-    assert only_null["trips"] == [None]
+    assert only_null["conv_rate"] == [None]
+
+
+@pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
+def test_push_to_offline_store_with_batch_field_mapping(
+    tmp_path, offline_store: str
+) -> None:
+    """Offline writes go to the batch source, so the pushed rows must keep the
+    source column names and be mapped only when they are read back."""
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    path = tmp_path / "driver_scores.parquet"
+    pd.DataFrame(
+        {
+            "driver_id": [1],
+            "raw_score": [0.5],
+            "event_timestamp": [now - timedelta(hours=2)],
+        }
+    ).to_parquet(path)
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    scores = FileSource(
+        name="driver_scores",
+        path=str(path),
+        timestamp_field="event_timestamp",
+        field_mapping={"raw_score": "score"},
+    )
+    scores_push = PushSource(name="driver_scores_push", batch_source=scores)
+    driver_scores = FeatureView(
+        name="driver_scores",
+        entities=[driver],
+        schema=[Field(name="score", dtype=Float64)],
+        source=scores_push,
+        ttl=timedelta(days=1),
+    )
+
+    store = FeatureStore(
+        config=_sqlite_store_config(
+            tmp_path, "push_offline_field_mapping", offline_store=offline_store
+        )
+    )
+    store.apply([driver, scores, scores_push, driver_scores])
+    store.push(
+        "driver_scores_push",
+        pd.DataFrame(
+            {
+                "driver_id": [1],
+                "raw_score": [0.9],
+                "event_timestamp": [now - timedelta(hours=1)],
+            }
+        ),
+        to=PushMode.ONLINE_AND_OFFLINE,
+    )
+
+    written = pd.read_parquet(path)
+    assert list(written.columns) == ["driver_id", "raw_score", "event_timestamp"]
+    assert sorted(written["raw_score"]) == [0.5, 0.9]
+
+    historical = store.get_historical_features(
+        entity_df=pd.DataFrame({"driver_id": [1], "event_timestamp": [now]}),
+        features=["driver_scores:score"],
+    ).to_df()
+    assert historical["score"].tolist() == [0.9]
 
 
 def test_registry_only_project_delete_keeps_tracked_infra(tmp_path):
@@ -1471,3 +1595,56 @@ async def test_update_online_store_success():
         )
 
         mock_online_store.update_online_store_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_plan_after_apply_with_entityless_views(test_feature_store, simple_dataset_1):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        feature_view = FeatureView(
+            name="entityless_view",
+            entities=[],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+
+        def double(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": inputs["int64_col"] * 2})
+
+        odfv = OnDemandFeatureView(
+            name="doubled_view",
+            sources=[feature_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+            feature_transformation=PandasTransformation(
+                udf=double, udf_string="double"
+            ),
+            mode="pandas",
+        )
+        test_feature_store.apply([file_source, feature_view, odfv])
+
+        registry_diff, _, _ = test_feature_store.plan(
+            RepoContents(
+                projects=[],
+                data_sources=[file_source],
+                feature_views=[feature_view],
+                on_demand_feature_views=[odfv],
+                stream_feature_views=[],
+                label_views=[],
+                entities=[],
+                feature_services=[],
+                permissions=[],
+            )
+        )
+
+        assert [f.name for f in feature_view.features] == ["int64_col"]
+        assert [f.name for f in odfv.features] == ["doubled"]
+        changed = {
+            diff.name
+            for diff in registry_diff.feast_object_diffs
+            if diff.transition_type != TransitionType.UNCHANGED
+        }
+        assert not changed & {"entityless_view", "doubled_view"}
+
+    test_feature_store.teardown()

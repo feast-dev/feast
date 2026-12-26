@@ -1,8 +1,9 @@
+import decimal
 import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Callable
 
 import numpy as np
@@ -18,7 +19,9 @@ from feast.type_map import (
     _python_list_to_map_list_proto,
     _python_value_to_map_key_proto,
     arrow_to_pg_type,
+    convert_scalar_column,
     feast_value_type_to_pa,
+    feast_value_type_to_pandas_type,
     feast_value_type_to_python_type,
     mssql_to_feast_value_type,
     pa_to_athena_value_type,
@@ -232,6 +235,50 @@ def test_nat_and_none_unix_timestamps():
         [{ts, None}], ValueType.UNIX_TIMESTAMP_SET
     )
     assert feast_value_type_to_python_type(set_proto) == {ts, None}
+
+
+@pytest.mark.parametrize(
+    "value_type, values, expected",
+    [
+        (
+            ValueType.UNIX_TIMESTAMP_LIST,
+            [
+                pd.Timestamp("2024-01-01 12:00", tz="US/Eastern"),
+                pd.Timestamp("1969-12-31 23:59:59.5"),
+                pd.NaT,
+                None,
+            ],
+            [
+                datetime(2024, 1, 1, 17, 0, 0, tzinfo=timezone.utc),
+                datetime(1969, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+                None,
+                None,
+            ],
+        ),
+        (
+            ValueType.UNIX_TIMESTAMP_SET,
+            {pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2024-01-02")},
+            {
+                datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
+                datetime(2024, 1, 2, 0, 0, 0, tzinfo=timezone.utc),
+            },
+        ),
+        (
+            ValueType.UNKNOWN,
+            [pd.Timestamp("2024-01-01", tz="UTC")],
+            [datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)],
+        ),
+    ],
+)
+def test_pandas_timestamps_in_unix_timestamp_collections(value_type, values, expected):
+    """pd.Timestamp and pd.NaT items are accepted, as in a scalar UNIX_TIMESTAMP.
+
+    A python-mode on demand feature view can return them for an
+    Array(UnixTimestamp) field.
+    """
+    [proto] = python_values_to_proto_values([values], value_type)
+
+    assert feast_value_type_to_python_type(proto) == expected
 
 
 def test_python_datetime_to_int_timestamp_ndarray_fast_path():
@@ -1954,6 +2001,16 @@ class TestUuidTypes:
         assert all(isinstance(r, uuid.UUID) for r in result)
         assert result == test_uuids
 
+    @pytest.mark.parametrize(
+        "value_type", [ValueType.UUID_SET, ValueType.TIME_UUID_SET]
+    )
+    def test_uuid_set_with_none_roundtrip(self, value_type):
+        """A None element in a UUID set is read back as None."""
+        test_uuid = uuid.uuid4()
+        protos = python_values_to_proto_values([{test_uuid, None}], value_type)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {test_uuid, None}
+
     def test_time_uuid_set_roundtrip(self):
         """TIME_UUID set -> proto -> set of uuid.UUID objects roundtrip."""
         test_uuids = {uuid.uuid1(), uuid.uuid1()}
@@ -2084,6 +2141,15 @@ class TestDecimalTypes:
         )
         result = feast_value_type_to_python_type(protos[0])
         assert result == [None, val, None]
+
+    def test_decimal_set_with_none_roundtrip(self):
+        """A None element in a DECIMAL_SET is read back as None."""
+        import decimal
+
+        val = decimal.Decimal("1.5")
+        protos = python_values_to_proto_values([{val, None}], ValueType.DECIMAL_SET)
+        result = feast_value_type_to_python_type(protos[0])
+        assert result == {val, None}
 
     def test_decimal_set_roundtrip(self):
         """DECIMAL_SET -> proto -> set of decimal.Decimal roundtrip."""
@@ -2979,3 +3045,155 @@ def test_pandas_and_arrow_int_inference_agree(dtype):
     )
     from_arrow = pa_to_feast_value_type(str(pyarrow.array(values).type))
     assert from_pandas == from_arrow
+
+
+@pytest.mark.parametrize(
+    "value_type,expected_field",
+    [
+        (ValueType.FLOAT_LIST, "float_list_val"),
+        (ValueType.DOUBLE_LIST, "double_list_val"),
+        (ValueType.FLOAT_SET, "float_set_val"),
+        (ValueType.DOUBLE_SET, "double_set_val"),
+    ],
+)
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1, 2],
+        [np.int64(1), np.int64(2)],
+        [np.int32(1), np.int32(2)],
+    ],
+    ids=["python-ints", "numpy-int64", "numpy-int32"],
+)
+def test_float_collections_accept_integers(value_type, expected_field, values):
+    """Whole numbers are valid for float and double collections.
+
+    The scalar FLOAT and DOUBLE paths already accept ints, and the online store
+    write path converts Python values with this function, so a float list whose
+    data arrives as whole numbers must not fail.
+    """
+    protos = python_values_to_proto_values([values], value_type)
+
+    assert len(protos) == 1
+    assert protos[0].WhichOneof("val") == expected_field
+    assert sorted(getattr(protos[0], expected_field).val) == [1.0, 2.0]
+
+
+_UTC_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "value_type,value",
+    [
+        (ValueType.INT32, 1),
+        (ValueType.INT64, 1),
+        (ValueType.FLOAT, 1.5),
+        (ValueType.DOUBLE, 1.5),
+        (ValueType.STRING, "a"),
+        (ValueType.BYTES, b"a"),
+        (ValueType.BOOL, False),
+        (ValueType.UNIX_TIMESTAMP, _UTC_TIME),
+        (ValueType.ZONED_TIMESTAMP, _UTC_TIME),
+        (ValueType.UUID, uuid.UUID(int=1)),
+        (ValueType.DECIMAL, decimal.Decimal("1.5")),
+        (ValueType.MAP, {"a": 1}),
+        (ValueType.JSON, {"a": 1}),
+        (ValueType.STRUCT, {"a": 1}),
+        (ValueType.SCALAR_MAP, {1: "a"}),
+        (ValueType.INT64_LIST, [1, 2]),
+        (ValueType.FLOAT_LIST, [1.5, 2.5]),
+        (ValueType.STRING_LIST, ["a", "b"]),
+        (ValueType.BOOL_LIST, [True, False]),
+        (ValueType.UNIX_TIMESTAMP_LIST, [_UTC_TIME]),
+        (ValueType.MAP_LIST, [{"a": 1}]),
+        (ValueType.STRING_SET, {"a"}),
+        (ValueType.VALUE_LIST, [[1], [2]]),
+    ],
+    ids=lambda arg: arg.name if isinstance(arg, ValueType) else "",
+)
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "inferred"])
+def test_proto_values_pass_through(value_type, value, declared):
+    """Values that are already protos, as the gRPC server passes them, are kept."""
+    proto = python_values_to_proto_values([value], value_type)[0]
+    assert proto.WhichOneof("val") is not None
+
+    result = python_values_to_proto_values(
+        [ProtoValue(), proto, None],
+        value_type if declared else ValueType.UNKNOWN,
+    )
+
+    assert result == [ProtoValue(), proto, ProtoValue()]
+
+
+def test_native_values_after_a_proto_value_use_its_type():
+    result = python_values_to_proto_values([ProtoValue(int32_val=1), 2])
+
+    assert result == [ProtoValue(int32_val=1), ProtoValue(int32_val=2)]
+
+
+@pytest.mark.parametrize(
+    "pa_type, expected",
+    [
+        ("date32[day]", ValueType.UNIX_TIMESTAMP),
+        ("date64[ms]", ValueType.UNIX_TIMESTAMP),
+        ("decimal128(3, 2)", ValueType.DECIMAL),
+        ("decimal256(10, 4)", ValueType.DECIMAL),
+        (
+            "dictionary<values=string, indices=int8, ordered=0>",
+            ValueType.STRING,
+        ),
+        ("halffloat", ValueType.FLOAT),
+        ("large_binary", ValueType.BYTES),
+    ],
+)
+def test_pa_to_feast_value_type_pandas_written_parquet_types(pa_type, expected):
+    """Arrow types written by pandas to Parquet infer the same Feast type the
+    DataFrame inference path produces (issue #7040)."""
+    assert pa_to_feast_value_type(pa_type) == expected
+
+
+def test_pa_to_feast_value_type_unsupported_type_raises_descriptive_error():
+    """An unmapped Arrow type raises a descriptive error, not a bare KeyError."""
+    with pytest.raises(ValueError, match=r"time32\[s\]"):
+        pa_to_feast_value_type("time32[s]")
+
+
+def test_date_list_serializes_as_unix_timestamp_list():
+    """A date32 list infers UNIX_TIMESTAMP_LIST and must serialize, not raise.
+
+    Arrow date32 columns reach Feast as ``datetime.date`` objects, which carry no
+    time of day; the timestamp conversion reads them as midnight UTC.
+    """
+    assert pa_to_feast_value_type("list<item: date32[day]>") == (
+        ValueType.UNIX_TIMESTAMP_LIST
+    )
+
+    values = [[date(2026, 12, 24)], [date(2026, 12, 25)], None, []]
+    proto_values = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP_LIST)
+
+    day_one = int(datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp())
+    day_two = int(datetime(2026, 12, 25, tzinfo=timezone.utc).timestamp())
+    assert list(proto_values[0].unix_timestamp_list_val.val) == [day_one]
+    assert list(proto_values[1].unix_timestamp_list_val.val) == [day_two]
+    assert proto_values[2] == ProtoValue()
+    assert list(proto_values[3].unix_timestamp_list_val.val) == []
+
+
+def test_scalar_date_serializes_as_unix_timestamp():
+    """The same date handling covers a scalar date column, which shares the helper."""
+    day = date(2026, 12, 24)
+    proto_value = python_values_to_proto_values([day], ValueType.UNIX_TIMESTAMP)
+    assert proto_value[0].unix_timestamp_val == int(
+        datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp()
+    )
+
+
+def test_convert_scalar_column_keeps_bytes_unchanged():
+    values = [b"ab\x00\x00", b"\xff\x00\x01", None, b"", b"a longer value"]
+    series = pd.Series(values, dtype=object)
+
+    result = convert_scalar_column(
+        series, ValueType.BYTES, feast_value_type_to_pandas_type(ValueType.BYTES)
+    )
+
+    assert result.tolist() == values

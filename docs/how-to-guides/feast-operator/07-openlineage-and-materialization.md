@@ -13,7 +13,9 @@ materialization. Events go outbound from Feast pods to your OpenLineage-compatib
 ([Marquez](https://marquezproject.ai), any OpenLineage HTTP endpoint, Kafka, or a file).
 No inbound ports or additional Kubernetes Services are required.
 
-> **Dependency**: the Feast image must include `feast[openlineage]` (`openlineage-python`).
+> **Dependency**: install `openlineage-python` / `feast[openlineage]` via
+> [`services.runtime.pythonPackages`](02-persistence.md#installing-packages-at-pod-start-servicesruntimepythonpackages)
+> (preferred) or a custom feature-server image.
 
 ### HTTP transport (Marquez)
 

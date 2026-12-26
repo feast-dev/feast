@@ -52,6 +52,20 @@ class FlinkComputeEngineConfig(FeastConfigBaseModel):
     pandas_split_num: int = 1
     """Number of PyFlink Arrow source splits for pandas entity DataFrames."""
 
+    windowing_mode: Literal["tiling", "native"] = "tiling"
+    """Strategy for time-windowed aggregations.
+
+    - ``tiling`` (default): run the shared pandas tiling (cumulative tile ->
+      windowed -> dedup), identical to the Spark and Ray engines, so online and
+      offline values stay consistent by construction. Requires no Flink time
+      attribute. Collects per aggregation, so it is not distributed.
+    - ``native``: compute each window at the tiling cutoff with distributed
+      Flink SQL (a grouped aggregation over the trailing window, one row per
+      entity at the common cutoff). Needs no Flink time attribute and matches
+      the tiling cutoff, but computes values through Flink rather than the
+      shared tiling.
+    """
+
 
 class FlinkComputeEngine(ComputeEngine):
     def __init__(
@@ -116,6 +130,7 @@ class FlinkComputeEngine(ComputeEngine):
                 task=task,
                 split_num=self.config.pandas_split_num,
                 streaming=self.config.execution_mode == "streaming",
+                windowing_mode=self.config.windowing_mode,
             )
             plan = builder.build()
             plan.execute(context)
@@ -143,6 +158,7 @@ class FlinkComputeEngine(ComputeEngine):
                 table_env=self.table_env,
                 task=task,
                 split_num=self.config.pandas_split_num,
+                windowing_mode=self.config.windowing_mode,
             )
             plan = builder.build()
             return FlinkDAGRetrievalJob(

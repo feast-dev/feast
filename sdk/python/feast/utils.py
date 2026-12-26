@@ -25,6 +25,7 @@ from typing import (
 
 import pandas as pd
 import pyarrow
+import pyarrow.compute
 from dateutil.tz import tzlocal
 from google.protobuf.timestamp_pb2 import Timestamp
 
@@ -511,8 +512,9 @@ def _columns_to_proto_values(
             # column's time zone, which ZONED_TIMESTAMP stores; to_pylist() keeps
             # tz-aware datetime values. It also turns an integer column that has nulls
             # into float64, which rounds values above 2**53; to_pylist() keeps them exact.
-            keep_python_values = value_type == ValueType.ZONED_TIMESTAMP or (
-                array.null_count > 0 and pyarrow.types.is_integer(array.type)
+            # The same goes for the elements of an integer list column.
+            keep_python_values = (
+                value_type == ValueType.ZONED_TIMESTAMP or _has_null_integers(array)
             )
             values = (
                 array.to_pylist()
@@ -523,6 +525,21 @@ def _columns_to_proto_values(
         elif not allow_missing:
             raise ValueError(f"Column {column} not found in table")
     return result
+
+
+def _has_null_integers(
+    array: Union[pyarrow.Array, pyarrow.ChunkedArray],
+) -> bool:
+    """Whether `array` is an integer column, or a list of integers, with a null integer."""
+    if pyarrow.types.is_integer(array.type):
+        return array.null_count > 0
+    if (
+        pyarrow.types.is_list(array.type)
+        or pyarrow.types.is_large_list(array.type)
+        or pyarrow.types.is_fixed_size_list(array.type)
+    ) and pyarrow.types.is_integer(array.type.value_type):
+        return pyarrow.compute.list_flatten(array).null_count > 0
+    return False
 
 
 def _build_entity_keys(
