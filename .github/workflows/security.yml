@@ -49,6 +49,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SAFETY_API_KEY: ${{ secrets.SAFETY_API_KEY }}
+      # The action declares this for its Docker container, but act currently
+      # omits it when starting the image. Keep the version explicit so local
+      # workflow runs do not fail under `set -u` in the action entrypoint.
+      SAFETY_ACTION_VERSION: 1.0.0
+      SAFETY_ACTION_OUTPUT_FORMAT: screen
+      SAFETY_ACTION_ARGS: --detailed-output
     permissions:
       contents: read
 
