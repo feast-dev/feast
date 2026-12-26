@@ -143,6 +143,7 @@
   * [Trino (contrib)](reference/offline-stores/trino.md)
   * [Azure Synapse + Azure SQL (contrib)](reference/offline-stores/mssql.md)
   * [Clickhouse (contrib)](reference/offline-stores/clickhouse.md)
+  * [Apache Doris (contrib)](reference/offline-stores/doris.md)
   * [Ray (contrib)](reference/offline-stores/ray.md)
   * [Oracle (contrib)](reference/offline-stores/oracle.md)
   * [Athena (contrib)](reference/offline-stores/athena.md)
