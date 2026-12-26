@@ -6,6 +6,7 @@ import psycopg
 import pyarrow as pa
 from psycopg import AsyncConnection, Connection
 from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool, ConnectionPool
 
 from feast.infra.utils.postgres.postgres_config import PostgreSQLConfig
@@ -101,12 +102,18 @@ def df_to_postgres_table(
     nr_columns = df.shape[1]
     placeholders = ", ".join(["%s"] * nr_columns)
     query = f"INSERT INTO {table_name} VALUES ({placeholders})"
-    values = df.replace({np.nan: None}).to_numpy().tolist()
+    rows = df.replace({np.nan: None}).to_numpy().tolist()
+    values = [[_to_pg_value(value) for value in row] for row in rows]
 
     with _get_conn(config) as conn, conn.cursor() as cur:
         cur.execute(_df_to_create_table_sql(df, table_name))
         cur.executemany(query, values)
         return dict(zip(df.columns, df.dtypes))
+
+
+def _to_pg_value(value: Any) -> Any:
+    """Wrap dicts so psycopg can write them to the jsonb columns made for them."""
+    return Jsonb(value) if isinstance(value, dict) else value
 
 
 def get_query_schema(config: PostgreSQLConfig, sql_query: str) -> Dict[str, np.dtype]:
