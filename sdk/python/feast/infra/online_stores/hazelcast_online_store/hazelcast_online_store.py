@@ -202,20 +202,33 @@ class HazelcastOnlineStore(OnlineStore):
         if not pending:
             return
 
-        existing = {
-            key: value.loads()
-            for key, value in fv_map.get_all(list(pending)).result().items()
-        }
+        existing = fv_map.get_all(list(pending)).result()
+        ttl = online_store_config.key_ttl_seconds
 
         for hz_combined_key, (event_ts_utc, payload) in pending.items():
-            existing_entry = existing.get(hz_combined_key)
-            if existing_entry is not None and event_ts_utc < existing_entry[D_EVENT_TS]:
-                continue
-            fv_map.put(
-                hz_combined_key,
-                HazelcastJsonValue(payload),
-                online_store_config.key_ttl_seconds,
-            )
+            new_value = HazelcastJsonValue(payload)
+            existing_raw = existing.get(hz_combined_key)
+            while True:
+                if existing_raw is None:
+                    prev = fv_map.put_if_absent(
+                        hz_combined_key, new_value, ttl
+                    ).result()
+                    if prev is None:
+                        break
+                    existing_raw = prev
+                    continue
+
+                if event_ts_utc < existing_raw.loads()[D_EVENT_TS]:
+                    break
+
+                if fv_map.replace_if_same(
+                    hz_combined_key, existing_raw, new_value
+                ).result():
+                    if ttl:
+                        fv_map.set_ttl(hz_combined_key, ttl).result()
+                    break
+
+                existing_raw = fv_map.get(hz_combined_key).result()
 
         if progress:
             progress(total_entries)
