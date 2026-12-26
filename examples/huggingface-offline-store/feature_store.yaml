@@ -1,0 +1,8 @@
+project: hf_feature_store
+provider: local
+registry: data/registry.db
+online_store:
+  path: data/online.db
+offline_store:
+  type: feast.infra.offline_stores.contrib.huggingface_offline_store.huggingface.HuggingFaceOfflineStore
+  dataset_cache_dir: data/hf_cache

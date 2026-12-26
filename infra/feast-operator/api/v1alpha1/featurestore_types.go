@@ -332,7 +332,7 @@ type OfflineStorePersistence struct {
 
 // OfflineStoreFilePersistence configures the file-based persistence for the offline store service
 type OfflineStoreFilePersistence struct {
-	// +kubebuilder:validation:Enum=file;dask;duckdb
+	// +kubebuilder:validation:Enum=file;dask;duckdb;hf_datasets
 	Type      string     `json:"type,omitempty"`
 	PvcConfig *PvcConfig `json:"pvc,omitempty"`
 }
@@ -341,6 +341,7 @@ var ValidOfflineStoreFilePersistenceTypes = []string{
 	"dask",
 	"duckdb",
 	"file",
+	"hf_datasets",
 }
 
 // OfflineStoreDBStorePersistence configures the DB store persistence for the offline store service

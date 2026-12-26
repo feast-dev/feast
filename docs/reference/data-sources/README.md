@@ -10,6 +10,10 @@ Please see [Data Source](../../getting-started/concepts/data-ingestion.md) for a
 [file.md](file.md)
 {% endcontent-ref %}
 
+{% content-ref url="huggingface.md" %}
+[huggingface.md](huggingface.md)
+{% endcontent-ref %}
+
 {% content-ref url="snowflake.md" %}
 [snowflake.md](snowflake.md)
 {% endcontent-ref %}
