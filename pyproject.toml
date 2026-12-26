@@ -54,7 +54,7 @@ dependencies = [
 aerospike = [
     "aerospike>=19.0.0,<20.0.0",
 ]
-aws = ["boto3>=1.38.27", "fsspec>=2024.1.0", "aiobotocore>=2"]
+aws = ["boto3>=1.38.27", "fsspec>=2026.6.0", "aiobotocore>=2"]
 azure = [
     "azure-storage-blob>=0.37.0",
     "azure-identity>=1.6.1",
@@ -85,7 +85,7 @@ gcp = [
     "google-cloud-datastore>=2.16.0,<3",
     "google-cloud-storage>=1.34.0,<3",
     "google-cloud-bigtable>=2.11.0,<3",
-    "fsspec>=2024.1.0",
+    "fsspec>=2026.6.0",
 ]
 ge = ["great_expectations>=0.15.41,<1"]
 glide = ["valkey-glide-sync>=2.5,<3"]
@@ -137,13 +137,13 @@ pytorch = ["torch>=2.7.0", "torchvision>=0.22.1"]
 pinecone = ["pinecone>=5.0,<6.0"]
 qdrant = ["qdrant-client>=1.12.0"]
 rag = [
-    "transformers>=4.36.0",
-    "datasets>=3.6.0",
+    "transformers>=5.25.0",
+    "datasets>=5.2.0",
     "sentence-transformers>=3.0.0",
 ]
 ray = [
     "ray>=2.58.2",
-    "datasets>=3.6.0",
+    "datasets>=5.2.0",
 ]
 ray-kuberay = [
     "ray",
@@ -156,7 +156,8 @@ redis = [
 scylladb = ["scylla-driver>=3.28.0,<4"]
 singlestore = ["singlestoredb<1.8.0"]
 snowflake = [
-    "snowflake-connector-python[pandas]>=3.7,<5",
+    # 5.4.0 clears the remaining Safety findings for the connector.
+    "snowflake-connector-python[pandas]>=5.4.0",
 ]
 sqlite_vec = ["sqlite-vec==v0.1.6"]
 mcp = ["fastapi_mcp", "mcp>=1.30.0,<2.0"]
@@ -175,7 +176,7 @@ mlflow = ["mlflow>=2.10.0"]
 # feast.context exact token counts with OpenAI's encodings (o200k_base needs 0.7).
 llm-openai = ["tiktoken>=0.7.0,<1"]
 # feast.context exact token counts with Hugging Face tokenizers.
-llm-hf = ["transformers>=4.36.0"]
+llm-hf = ["transformers>=5.25.0"]
 
 dbt = ["dbt-artifacts-parser"]
 
@@ -216,9 +217,12 @@ ci = [
     "urllib3>=2.6.3,<3",
     "psutil==5.9.0",
     "pytest-cov",
-    "Sphinx>7.0.0,<9.1; python_version < '3.13'",
-    "Sphinx>=9.2.0; python_version >= '3.13'",
-    "docutils>=0.23.2; python_version >= '3.13'",
+    # Keep Sphinx/docutils out of the CI lockfiles scanned by Safety. Older
+    # Sphinx (needed on Python <3.13) caps docutils below the fixed 0.23.1 line.
+    # Install docs deps via the `docs` extra / Read the Docs requirements instead.
+    "filelock>=4.3.0",
+    # ply 3.11 introduces CVE-2025-56005 (picklefile); Safety reports no fix above 3.10.
+    "ply<3.11",
     "sqlglot[rs]>=23.4",
     "pre-commit<3.3.2",
     "assertpy==1.1",
@@ -236,7 +240,12 @@ ci = [
 ]
 nlp = ["feast[docling, image, milvus, pytorch, rag]"]
 dev = ["feast[ci]"]
-docs = ["feast[ci]"]
+docs = [
+    "feast[ci]",
+    "Sphinx>7.0.0,<9.1; python_version < '3.13'",
+    "Sphinx>=9.2.0; python_version >= '3.13'",
+    "docutils>=0.23.2; python_version >= '3.13'",
+]
 # used for the 'feature-server' container image build
 minimal = ["feast[aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry, grpcio, k8s, duckdb, mcp, milvus, mcp-server]"]
 setuptools = [
@@ -313,6 +322,16 @@ dev = [
 ]
 
 [tool.uv]
+# Limit CI lock resolution to Pythons we test (3.11–3.13). Do not encode that
+# as requires-python — users should still be able to install Feast on newer
+# Pythons when their chosen extras resolve. Without this, `uv pip compile
+# --universal` explores 3.14+ marker splits and hits impossible
+# datasets/snowflake pyarrow intersections in the CI extra.
+environments = [
+    "python_full_version >= '3.11' and python_full_version < '3.12'",
+    "python_full_version >= '3.12' and python_full_version < '3.13'",
+    "python_full_version >= '3.13' and python_full_version < '3.14'",
+]
 conflicts = [
     [
         { extra = "flink" },
