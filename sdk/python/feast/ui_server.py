@@ -606,6 +606,11 @@ def _setup_rest_mode(app: FastAPI, store: "feast.FeatureStore"):
             )
             label_feature_names = [f.name for f in fv.features]
 
+            # Entities are matched on every join key the two views share
+            key_columns = [
+                key for key in label_join_keys or ref_join_keys if key in ref_df.columns
+            ]
+
             labeled_keys: set = set()
             if label_batch_source:
                 try:
@@ -623,30 +628,27 @@ def _setup_rest_mode(app: FastAPI, store: "feast.FeatureStore"):
                     )
                     label_df = label_job.to_df()
                     if not label_df.empty and label_join_keys:
-                        labeled_keys = set(
-                            label_df[label_join_keys[0]].dropna().astype(str)
-                        )
+                        labeled_keys = {
+                            tuple(map(str, values))
+                            for values in label_df[key_columns]
+                            .dropna()
+                            .itertuples(index=False, name=None)
+                        }
                 except Exception:
                     labeled_keys = set()
 
             # Find unlabeled entities (in ref but not in labels)
-            common_key = label_join_keys[0] if label_join_keys else ref_join_keys[0]
             unlabeled_entities: List[Dict[str, Any]] = []
 
-            if common_key in ref_df.columns:
+            if key_columns:
                 seen_keys: set = set()
-                for _, row in ref_df.iterrows():
-                    key_val = (
-                        str(row[common_key]) if pd.notna(row[common_key]) else None
-                    )
-                    if (
-                        key_val
-                        and key_val not in labeled_keys
-                        and key_val not in seen_keys
-                    ):
-                        seen_keys.add(key_val)
-                        entity = {common_key: row[common_key]}
-                        unlabeled_entities.append(entity)
+                for values in (
+                    ref_df[key_columns].dropna().itertuples(index=False, name=None)
+                ):
+                    key = tuple(map(str, values))
+                    if all(key) and key not in labeled_keys and key not in seen_keys:
+                        seen_keys.add(key)
+                        unlabeled_entities.append(dict(zip(key_columns, values)))
                         if len(unlabeled_entities) >= (request.limit or 50):
                             break
 
