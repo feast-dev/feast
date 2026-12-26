@@ -207,6 +207,7 @@ class DaskOfflineStore(OfflineStore):
             assert isinstance(fv.batch_source, FileSource)
 
         non_entity_mode = entity_df is None
+        earliest_event_timestamp: Optional[datetime] = None
 
         if non_entity_mode:
             start_date, end_date = compute_non_entity_date_range(
@@ -214,6 +215,10 @@ class DaskOfflineStore(OfflineStore):
                 start_date=kwargs.get("start_date"),
                 end_date=kwargs.get("end_date"),
             )
+            # Only a start date that was given limits the source rows. The default one is
+            # derived from the longest TTL, and the TTL is applied to each feature view.
+            if kwargs.get("start_date") is not None:
+                earliest_event_timestamp = start_date
             entity_df = pd.DataFrame(
                 {DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL: [end_date]}
             )
@@ -414,6 +419,7 @@ class DaskOfflineStore(OfflineStore):
                         if not non_entity_mode
                         else None
                     ),
+                    earliest_event_timestamp=earliest_event_timestamp,
                     delta_source=delta_source,
                 )
 
@@ -1459,6 +1465,7 @@ def _filter_ttl(
     preserved_columns: Optional[Set[str]] = None,
     request_columns: Optional[List[str]] = None,
     *,
+    earliest_event_timestamp: Optional[datetime] = None,
     delta_source: bool = False,
 ) -> dd.DataFrame:
     within_time_range = (
@@ -1468,6 +1475,10 @@ def _filter_ttl(
         within_time_range = within_time_range & (
             df_to_join[timestamp_field]
             >= df_to_join[entity_df_event_timestamp_col] - feature_view.ttl
+        )
+    if earliest_event_timestamp is not None:
+        within_time_range = within_time_range & (
+            df_to_join[timestamp_field] >= earliest_event_timestamp
         )
     valid = within_time_range
     if not delta_source or preserved_columns is not None:
