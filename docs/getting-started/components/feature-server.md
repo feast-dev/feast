@@ -40,5 +40,22 @@ The Feature Server operates as a stateless service backed by two key components:
 | `/search` | Vector similarity search for RAG (Alpha endpoint) |
 | `/v1/vector_stores/{id}/search` | OpenAI-compatible vector search with server-side embedding |
 | `/retrieve-online-documents` | **Deprecated.** Use `/search` instead. |
-| `/docs`                      | API Contract for available endpoints                                    | 
+| `/docs`                      | API Contract for available endpoints                                    |
+
+## Observability
+
+The Feature Server exposes Prometheus-compatible metrics on port `8000` (opt-in via `feast serve --metrics` or `metrics.enabled: true` in `feature_store.yaml`).  Metrics cover request latency, online/offline retrieval counts, materialization, feature freshness, and more.
+
+To prevent unbounded label cardinality from raw feature counts, you can configure bin boundaries for the `feature_count` and `feature_view_count` Prometheus labels:
+
+```yaml
+feature_server:
+  type: local
+  metrics:
+    enabled: true
+    feature_count_bins: [10, 50, 200]      # '1-10','11-50','51-200','201+'
+    feature_view_count_bins: [5, 10, 20]   # '1-5','6-10','11-20','21+'
+```
+
+See the [Python feature server reference](../../reference/feature-servers/python-feature-server.md#prometheus-metrics) for the full list of metrics, per-category toggles, audit logging, and multi-worker support.
 

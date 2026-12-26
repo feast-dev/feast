@@ -77,7 +77,6 @@ from feast.feature_server_utils import convert_response_to_dict
 from feast.feature_view import FeatureViewState
 from feast.feature_view_utils import get_feature_view_from_feature_store
 from feast.filter_models import ComparisonFilter, CompoundFilter
-from feast.infra.feature_servers.base_config import MetricsConfig
 from feast.permissions.action import WRITE, AuthzedAction
 from feast.permissions.security_manager import (
     assert_permissions,
@@ -292,24 +291,30 @@ def _parse_feature_info(
 def _resolve_feature_counts(
     features: Union[List[str], "feast.FeatureService"],
 ) -> tuple:
-    """Return ``(feature_count_str, feature_view_count_str)`` for Prometheus labels."""
+    """Return ``(feature_count_str, feature_view_count_str)`` for Prometheus labels.
+
+    When ``feast_metrics._config.feature_count_bins`` (or ``feature_view_count_bins``)
+    is configured, raw counts are mapped to bin labels (e.g. ``'1-10'``) to keep
+    label cardinality bounded.  When unset (default ``None``), the raw integer
+    string is returned for backwards compatibility.
+    """
     fv_names, feat_count = _parse_feature_info(features)
-    return str(feat_count), str(len(fv_names))
 
+    fc_bins = feast_metrics._config.feature_count_bins
+    feat_label = (
+        feast_metrics.bin_feature_count(feat_count, fc_bins)
+        if fc_bins is not None
+        else str(feat_count)
+    )
 
-def bin_feature_count(count: int, bins: List[int]) -> str:
-    """Map a raw feature count to an inclusive range label."""
-    if count == 0:
-        return "0"
+    fvc_bins = feast_metrics._config.feature_view_count_bins
+    fv_label = (
+        feast_metrics.bin_feature_count(len(fv_names), fvc_bins)
+        if fvc_bins is not None
+        else str(len(fv_names))
+    )
 
-    lower = 1
-
-    for upper in bins:
-        if count <= upper:
-            return f"{lower}-{upper}"
-        lower = upper + 1
-
-    return f"{lower}+"
+    return feat_label, fv_label
 
 
 def _emit_online_audit(
@@ -722,13 +727,13 @@ def get_app(
 
     fs_cfg = getattr(store.config, "feature_server", None)
     metrics_cfg = getattr(fs_cfg, "metrics", None)
-
-    default_feature_count_bins = MetricsConfig().feature_count_bins
-    feature_count_bins = (
-        getattr(metrics_cfg, "feature_count_bins", default_feature_count_bins)
-        if metrics_cfg is not None
-        else default_feature_count_bins
-    )
+    if metrics_cfg is not None:
+        feast_metrics._config.feature_count_bins = getattr(
+            metrics_cfg, "feature_count_bins", None
+        )
+        feast_metrics._config.feature_view_count_bins = getattr(
+            metrics_cfg, "feature_view_count_bins", None
+        )
 
     @app.post(
         "/get-online-features",
@@ -742,10 +747,7 @@ def get_app(
             features = await _get_features(request, store)
             feat_count, fv_count = _resolve_feature_counts(features)
 
-            metrics_ctx.feature_count = bin_feature_count(
-                int(feat_count),
-                feature_count_bins,
-            )
+            metrics_ctx.feature_count = feat_count
             metrics_ctx.feature_view_count = fv_count
 
             entity_count = len(next(iter(request.entities.values()), []))
