@@ -11,6 +11,7 @@ from feast.feature_view import (
     FeatureView,
     FeatureViewState,
 )
+from feast.feature_view_utils import get_source_feature_views
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.repo_operations import create_feature_store
 
@@ -77,8 +78,8 @@ def feature_view_list(ctx: click.Context, tags: list[str]):
         if isinstance(feature_view, FeatureView):
             entities.update(feature_view.entities)
         elif isinstance(feature_view, OnDemandFeatureView):
-            for backing_fv in feature_view.source_feature_view_projections.values():
-                entities.update(store.get_feature_view(backing_fv.name).entities)
+            for source_fv in get_source_feature_views(store, feature_view):
+                entities.update(source_fv.entities)
         enabled = getattr(feature_view, "enabled", True)
         state = getattr(feature_view, "state", FeatureViewState.STATE_UNSPECIFIED)
         state_display = (
