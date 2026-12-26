@@ -126,6 +126,16 @@ The HTTP session is shared by all remote online stores in the process. Close it 
 
 In asynchronous applications, you can instead use `await store.close()` to release the store's long-lived resources, including the remote HTTP session. `FeatureStore.close()` is asynchronous, so calling it without awaiting it does not perform cleanup.
 
+## Feature View Versioning
+
+The remote online store supports [versioned feature views](../alpha-feature-view-versioning.md) when the feature server's own online store does. Set `enable_online_feature_view_versioning: true` under `registry` for both the client and the server.
+
+* `get_online_features()` and document retrieval accept version-qualified references such as `driver_stats@v2:trips_today`.
+* `write_to_online_store()` accepts an optional `version`, for example `store.write_to_online_store("driver_stats", df, version="v1")`. Without it, rows go to the server's active version. Label views do not accept `version`.
+* Document retrieval with `@v<N>`, and writes with `version`, look that version up on the client. They need a registry that supports version lookups (file or SQL); the remote registry does not.
+
+Upgrade the feature server before using `version` on writes. Older servers ignore the field and write to their active version.
+
 ## How to configure Authentication and Authorization
 Please refer the [page](./../../../docs/getting-started/concepts/permission.md) for more details on how to configure authentication and authorization.
 
