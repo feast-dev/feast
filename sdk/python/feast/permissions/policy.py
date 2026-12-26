@@ -53,7 +53,9 @@ class Policy(ABC):
         elif policy_type == "combined_group_namespace_policy":
             return CombinedGroupNamespacePolicy.from_proto(policy_proto)
         if policy_type is None:
-            return None
+            # AllowAll has no policy_type of its own and serializes to an
+            # empty PolicyProto (see empty_policy below).
+            return AllowAll
         raise NotImplementedError(f"policy_type is unsupported: {policy_type}")
 
     @abstractmethod
