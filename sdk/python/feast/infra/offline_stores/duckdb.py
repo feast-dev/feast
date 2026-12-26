@@ -30,6 +30,7 @@ from feast.data_source import DataSource
 from feast.errors import SavedDatasetLocationAlreadyExists
 from feast.feature_logging import LoggingConfig, LoggingSource
 from feast.feature_view import FeatureView
+from feast.infra.offline_stores.delta_utils import get_delta_storage_options
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.offline_stores.ibis import (
     get_historical_features_ibis,
@@ -351,29 +352,25 @@ def _write_data_source(
             new_table = pyarrow.concat_tables([table, prev_table])
             ibis.memtable(new_table).to_parquet(file_options.uri)
     elif isinstance(data_source.file_format, DeltaFormat):
-        storage_options = {
-            "AWS_ENDPOINT_URL": str(data_source.s3_endpoint_override),
-        }
+        delta_storage_options = get_delta_storage_options(data_source) or None
 
         if mode == "append":
             from deltalake import DeltaTable
 
             prev_schema = (
-                DeltaTable(file_options.uri, storage_options=storage_options)
+                DeltaTable(file_options.uri, storage_options=delta_storage_options)
                 .schema()
                 .to_pyarrow()
             )
             table = table.cast(ibis.Schema.from_pyarrow(prev_schema))
             write_mode = "append"
         elif mode == "overwrite":
-            write_mode = (
-                "overwrite"
-                if allow_overwrite and os.path.exists(file_options.uri)
-                else "error"
-            )
+            # "overwrite" also creates a missing table, so the table does not have to
+            # be looked up first (os.path.exists is always False for an s3:// uri).
+            write_mode = "overwrite" if allow_overwrite else "error"
 
         table.to_delta(
-            file_options.uri, mode=write_mode, storage_options=storage_options
+            file_options.uri, mode=write_mode, storage_options=delta_storage_options
         )
 
 
