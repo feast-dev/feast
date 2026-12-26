@@ -2193,6 +2193,24 @@ class FeatureStore:
                     _feature_refs_for_provider.append(ref)
                     existing_refs.add(ref)
 
+        # The dependency refs added above are only needed to compute the ODFVs, so
+        # their columns are dropped from the result unless a requested feature or
+        # an entity_df column has the same name.
+        def _column_name(ref: str) -> str:
+            view_name, feature_name = ref.split(":", 1)
+            return (
+                f"{view_name}__{feature_name}" if full_feature_names else feature_name
+            )
+
+        kept_columns = {_column_name(ref) for ref in _feature_refs}
+        if isinstance(entity_df, pd.DataFrame):
+            kept_columns.update(entity_df.columns)
+        unrequested_odfv_input_columns = frozenset(
+            _column_name(ref)
+            for ref in _feature_refs_for_provider[len(_feature_refs) :]
+            if _column_name(ref) not in kept_columns
+        )
+
         # Check that the right request data is present in the entity_df
         if type(entity_df) == pd.DataFrame:
             if self.config.coerce_tz_aware:
@@ -2230,6 +2248,8 @@ class FeatureStore:
             full_feature_names,
             **kwargs,
         )
+        if unrequested_odfv_input_columns:
+            job._unrequested_odfv_input_columns = unrequested_odfv_input_columns
 
         # Auto-log to MLflow if configured
         try:
@@ -2552,19 +2572,36 @@ class FeatureStore:
             if not source_fv.batch_source:
                 continue
 
+            # The offline store reads the columns by their names in the source, so
+            # undo the field mapping for the query and apply it to the result.
+            (
+                join_key_columns,
+                feature_name_columns,
+                timestamp_field,
+                created_timestamp_column,
+            ) = utils._get_column_names(
+                source_fv,
+                [
+                    self.registry.get_entity(entity_name, self.project)
+                    for entity_name in source_fv.entities
+                ],
+            )
             job = provider.offline_store.pull_latest_from_table_or_query(
                 config=self.config,
                 data_source=source_fv.batch_source,
-                join_key_columns=source_fv.join_keys,
-                feature_name_columns=[f.name for f in source_fv.features],
-                timestamp_field=source_fv.batch_source.timestamp_field,
-                created_timestamp_column=getattr(
-                    source_fv.batch_source, "created_timestamp_column", None
-                ),
+                join_key_columns=join_key_columns,
+                feature_name_columns=feature_name_columns,
+                timestamp_field=timestamp_field,
+                created_timestamp_column=created_timestamp_column,
                 start_date=start_date,
                 end_date=end_date,
             )
-            df = job.to_df()
+            df = job.to_df().rename(
+                columns={
+                    **(source_fv.batch_source.field_mapping or {}),
+                    timestamp_field: event_timestamp_col,
+                }
+            )
             if not df.empty:
                 all_source_dfs.append(df)
 

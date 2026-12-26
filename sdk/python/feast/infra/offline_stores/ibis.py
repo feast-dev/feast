@@ -18,6 +18,7 @@ from feast.feature_view import FeatureView
 from feast.infra.offline_stores import offline_utils
 from feast.infra.offline_stores.file_source import (
     FileLoggingDestination,
+    FileSource,
 )
 from feast.infra.offline_stores.offline_store import (
     RetrievalJob,
@@ -63,6 +64,20 @@ def _get_entity_schema(entity_df: pd.DataFrame) -> Dict[str, np.dtype]:
     return dict(zip(entity_df.columns, entity_df.dtypes))
 
 
+def resolve_local_path(uri: str, repo_path: Optional[str]) -> str:
+    """Resolve a relative path against the feature repo. Remote URIs are unchanged."""
+    if uri.startswith("file:///"):
+        return uri[len("file://") :]
+    if "://" in uri:
+        return uri
+    return FileSource.get_uri_for_file_path(repo_path=repo_path, uri=uri)
+
+
+def _repo_path(config: RepoConfig) -> Optional[str]:
+    """The feature repo path, or None (not "None") when the config has none."""
+    return str(config.repo_path) if config.repo_path else None
+
+
 def pull_latest_from_table_or_query_ibis(
     config: RepoConfig,
     data_source: DataSource,
@@ -72,8 +87,8 @@ def pull_latest_from_table_or_query_ibis(
     created_timestamp_column: Optional[str],
     start_date: datetime,
     end_date: datetime,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     staging_location: Optional[str] = None,
     staging_location_endpoint_override: Optional[str] = None,
 ) -> RetrievalJob:
@@ -83,7 +98,7 @@ def pull_latest_from_table_or_query_ibis(
     start_date = start_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
     end_date = end_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
 
-    table = data_source_reader(data_source, str(config.repo_path))
+    table = data_source_reader(data_source, _repo_path(config))
 
     table = table.select(*fields)
 
@@ -113,7 +128,7 @@ def pull_latest_from_table_or_query_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
 
 
@@ -214,8 +229,8 @@ def get_historical_features_ibis(
     entity_df: Union[pd.DataFrame, str],
     registry: BaseRegistry,
     project: str,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     full_feature_names: bool = False,
     staging_location: Optional[str] = None,
     staging_location_endpoint_override: Optional[str] = None,
@@ -247,7 +262,7 @@ def get_historical_features_ibis(
                 f"Feature view '{feature_view.name}' has no batch_source and cannot be queried."
             )
         fv_table: Table = data_source_reader(
-            feature_view.batch_source, str(config.repo_path)
+            feature_view.batch_source, _repo_path(config)
         )
 
         for old_name, new_name in feature_view.batch_source.field_mapping.items():
@@ -329,7 +344,7 @@ def get_historical_features_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
 
 
@@ -339,8 +354,8 @@ def pull_all_from_table_or_query_ibis(
     join_key_columns: List[str],
     feature_name_columns: List[str],
     timestamp_field: str,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     created_timestamp_column: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
@@ -356,7 +371,7 @@ def pull_all_from_table_or_query_ibis(
     if end_date:
         end_date = end_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
 
-    table = data_source_reader(data_source, str(config.repo_path))
+    table = data_source_reader(data_source, _repo_path(config))
 
     table = table.select(*fields)
 
@@ -383,7 +398,7 @@ def pull_all_from_table_or_query_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
 
 
@@ -405,7 +420,10 @@ def write_logged_features_ibis(
         kwargs = {}
 
     # TODO always write to directory
-    table.to_parquet(f"{destination.path}/{uuid.uuid4().hex}-{{i}}.parquet", **kwargs)
+    path = resolve_local_path(destination.path, _repo_path(config))
+    if "://" not in path:
+        Path(path).mkdir(parents=True, exist_ok=True)
+    table.to_parquet(f"{path}/{uuid.uuid4().hex}-{{i}}.parquet", **kwargs)
 
 
 def offline_write_batch_ibis(
@@ -413,7 +431,7 @@ def offline_write_batch_ibis(
     feature_view: FeatureView,
     table: pyarrow.Table,
     progress: Optional[Callable[[int], Any]],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
 ):
     if feature_view.batch_source is None:
         raise ValueError(f"Feature view '{feature_view.name}' has no batch_source.")
@@ -427,7 +445,7 @@ def offline_write_batch_ibis(
         )
 
     data_source_writer(
-        ibis.memtable(table), feature_view.batch_source, str(config.repo_path)
+        ibis.memtable(table), feature_view.batch_source, _repo_path(config)
     )
 
 
@@ -572,11 +590,12 @@ def list_s3_files(path: str, endpoint_url: str) -> List[str]:
     if path.startswith("s3://"):
         path = path[len("s3://") :]
     bucket, prefix = path.split("/", 1)
-    objects = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    contents = objects["Contents"]
+    # A single response holds at most 1,000 objects.
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
     files = [
         f"s3://{bucket}/{content['Key']}"
-        for content in contents
+        for page in pages
+        for content in page.get("Contents", [])
         if content["Key"].endswith("parquet")
     ]
     return files
@@ -644,7 +663,11 @@ class IbisRetrievalJob(RetrievalJob):
     def to_remote_storage(self) -> List[str]:
         path = self.staging_location + f"/{str(uuid.uuid4())}"
 
-        storage_options = {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+        storage_options = (
+            {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+            if self.staging_location_endpoint_override
+            else None
+        )
 
         self.table.to_delta(path, storage_options=storage_options)
 

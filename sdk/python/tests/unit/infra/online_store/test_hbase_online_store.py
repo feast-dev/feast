@@ -138,3 +138,59 @@ def test_online_read_returns_event_timestamp(
 
     assert values == {"trips": ValueProto(int64_val=10)}
     assert read_ts == ts
+
+
+def _write_features(
+    store: HbaseOnlineStore,
+    config: RepoConfig,
+    table: MagicMock,
+    driver_id: int,
+    features: Dict[str, ValueProto],
+    ts: datetime,
+    created_ts: Optional[datetime] = None,
+) -> None:
+    store.online_write_batch(
+        config, table, [(_entity_key(driver_id), features, ts, created_ts)], None
+    )
+
+
+def test_online_read_without_requested_features_returns_all_features(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    # Online tiling reads its tiles with requested_features=None.
+    ts = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    created_ts = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    features = {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(double_val=4.5),
+    }
+    _write_features(store, config, table, 1, features, ts, created_ts)
+
+    result = store.online_read(
+        config, table, [_entity_key(1), _entity_key(2)], requested_features=None
+    )
+
+    # The timestamp columns are not features.
+    assert result == [(ts, features), (None, None)]
+
+
+def test_online_read_returns_only_requested_features(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    ts = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    _write_features(
+        store,
+        config,
+        table,
+        1,
+        {"trips": ValueProto(int64_val=10), "rating": ValueProto(double_val=4.5)},
+        ts,
+        datetime(2024, 1, 2, tzinfo=timezone.utc),
+    )
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["rating", "missing"]
+    )
+
+    assert values == {"rating": ValueProto(double_val=4.5)}
+    assert read_ts == ts
