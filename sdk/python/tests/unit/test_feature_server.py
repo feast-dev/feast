@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import asyncio
 import json
 import sys
 import time
@@ -215,6 +216,29 @@ def test_push_online_async_supported(
     client.post("/push", json=push_body(push_mode))
     assert fs.push.call_count == 1 - async_count
     assert fs.push_async.await_count == async_count
+
+
+def test_push_lists_feature_views_off_the_event_loop(mock_fs_factory):
+    fs = mock_fs_factory(online_write=False)
+    called_on_event_loop = []
+
+    def listing(**kwargs):
+        try:
+            asyncio.get_running_loop()
+            called_on_event_loop.append(True)
+        except RuntimeError:
+            called_on_event_loop.append(False)
+        return []
+
+    fs.list_feature_views = MagicMock(side_effect=listing)
+    fs.list_stream_feature_views = MagicMock(side_effect=listing)
+    client = TestClient(get_app(fs))
+
+    response = client.post("/push", json=push_body())
+
+    assert response.status_code == 200
+    assert fs.list_feature_views.called and fs.list_stream_feature_views.called
+    assert not any(called_on_event_loop)
 
 
 async def test_push_and_get(test_client):

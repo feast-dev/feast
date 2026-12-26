@@ -965,11 +965,17 @@ def get_app(
 
             from feast.data_source import PushSource
 
-            all_fvs = store.list_feature_views(
-                allow_cache=request.allow_registry_cache
-            ) + store.list_stream_feature_views(
-                allow_cache=request.allow_registry_cache
-            )
+            # The registry can be remote or need a refresh, so keep the listing off the
+            # event loop: a slow registry would otherwise stall every other request,
+            # including /health.
+            def _list_feature_views():
+                return store.list_feature_views(
+                    allow_cache=request.allow_registry_cache
+                ) + store.list_stream_feature_views(
+                    allow_cache=request.allow_registry_cache
+                )
+
+            all_fvs = await run_in_threadpool(_list_feature_views)
             fvs_with_push_sources = {
                 fv
                 for fv in all_fvs
