@@ -164,7 +164,7 @@ _DSN_PASSWORD = re.compile(
 )
 
 
-def _mask_secrets(name: Any, value: Any) -> Any:
+def mask_secrets(name: Any, value: Any) -> Any:
     """Hide secrets in a config value, by field name or embedded in a URL or DSN."""
     if value and isinstance(name, str) and _SECRET_FIELD.search(name):
         return "***"
@@ -173,9 +173,9 @@ def _mask_secrets(name: Any, value: Any) -> Any:
         return _DSN_PASSWORD.sub(r"\1\2***", value)
     # Store configs are plain dicts until they are first used.
     if isinstance(value, dict):
-        return {k: _mask_secrets(k, v) for k, v in value.items()}
+        return {k: mask_secrets(k, v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_mask_secrets(None, v) for v in value]
+        return [mask_secrets(None, v) for v in value]
     return value
 
 
@@ -184,7 +184,7 @@ class _MaskedReprModel(BaseModel):
 
     def __repr_args__(self) -> Iterable[Tuple[Optional[str], Any]]:
         for name, value in super().__repr_args__():
-            yield name, _mask_secrets(name, value)
+            yield name, mask_secrets(name, value)
 
 
 class FeastBaseModel(_MaskedReprModel):

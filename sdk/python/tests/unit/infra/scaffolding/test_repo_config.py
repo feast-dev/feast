@@ -351,7 +351,7 @@ def test_repr_hides_secrets():
         provider: local
         registry:
             registry_type: sql
-            path: postgresql+psycopg://feast:s3cret@db.example.com:5432/feast
+            path: postgresql+psycopg://feast:s3cret@db.example.com:5432/feast  # pragma: allowlist secret
         online_store:
             type: redis
             connection_string: "localhost:6379,password=s3cret"
@@ -377,7 +377,7 @@ def test_repr_hides_secrets():
 
     # Only the printed form changes.
     assert "feast:s3cret@" in config.registry.path
-    assert config.offline_store.password == "s3cret"
+    assert config.offline_store.password == "s3cret"  # pragma: allowlist secret
     assert "s3cret" in config.model_dump_json()
 
 
@@ -395,7 +395,7 @@ def test_repr_hides_whole_redis_password(option, password):
 @pytest.mark.parametrize(
     "dsn",
     [
-        "host=db password='top, secret' dbname=feast",
+        "host=db password='top, secret' dbname=feast",  # pragma: allowlist secret
         "SERVER=db;PWD={top,secret};UID=feast",
     ],
 )
