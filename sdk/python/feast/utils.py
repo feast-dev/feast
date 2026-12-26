@@ -770,6 +770,24 @@ def _validate_feature_refs(feature_refs: List[str], full_feature_names: bool = F
         raise FeatureNameCollisionError(collided_feature_refs, full_feature_names)
 
 
+def _interchangeable_source_names(projection: "FeatureViewProjection") -> Set[str]:
+    """
+    Get the names of feature views that have the same feature values as an ODFV source.
+
+    An aliased source has the same values as the same version of the original
+    feature view, unless it uses other join keys.
+    """
+    names = {projection.name_to_use()}
+    if not projection.join_key_map:
+        names.add(_versioned_view_name(projection.name, projection.version_tag))
+    return names
+
+
+def _versioned_view_name(name: str, version: Optional[int]) -> str:
+    """Get the name in the same format as ``FeatureViewProjection.name_to_use()``."""
+    return name if version is None else f"{name}@v{version}"
+
+
 def _group_feature_refs(
     features: List[str],
     all_feature_views: List["FeatureView"],
@@ -829,7 +847,9 @@ def _group_feature_refs(
                 view_name
             ].source_feature_view_projections.values():
                 for input_feat in input_fv_projection.features:
-                    views_features[input_fv_projection.name].add(input_feat.name)
+                    views_features[input_fv_projection.name_to_use()].add(
+                        input_feat.name
+                    )
         else:
             raise FeatureViewNotFoundException(view_name)
 
@@ -1000,15 +1020,19 @@ def _augment_response_with_on_demand_transforms(
             # accident (#6158). Join keys, request data and the declared features
             # stay. substrait filters on its own, so leave it alone.
             declared_source_names = {
-                projection.name
+                name
                 for projection in odfv.source_feature_view_projections.values()
+                for name in _interchangeable_source_names(projection)
             }
             undeclared_columns: set[str] = set()
             # features the caller asked for that aren't one of our sources
             for feature_ref in feature_refs:
-                ref_view_name, _, ref_feature_name = _parse_feature_ref(feature_ref)
+                ref_view_name, ref_version, ref_feature_name = _parse_feature_ref(
+                    feature_ref
+                )
                 if ref_view_name in requested_odfv_feature_names:
                     continue
+                ref_view_name = _versioned_view_name(ref_view_name, ref_version)
                 if ref_view_name not in declared_source_names:
                     undeclared_columns.add(ref_feature_name)
                     undeclared_columns.add(f"{ref_view_name}__{ref_feature_name}")
@@ -1016,11 +1040,15 @@ def _augment_response_with_on_demand_transforms(
             # ODFV needs them as input
             for other_odfv in requested_on_demand_feature_views:
                 for projection in other_odfv.source_feature_view_projections.values():
-                    if projection.name in declared_source_names:
+                    if declared_source_names & _interchangeable_source_names(
+                        projection
+                    ):
                         continue
                     for feature in projection.features:
                         undeclared_columns.add(feature.name)
-                        undeclared_columns.add(f"{projection.name}__{feature.name}")
+                        undeclared_columns.add(
+                            f"{projection.name_to_use()}__{feature.name}"
+                        )
 
             if odfv.mode == "python":
                 if initial_response_dict is None:
