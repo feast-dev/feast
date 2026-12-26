@@ -37,6 +37,7 @@ from feast.infra.offline_stores.ibis import (
     offline_write_batch_ibis,
     pull_all_from_table_or_query_ibis,
     pull_latest_from_table_or_query_ibis,
+    resolve_local_path,
     write_logged_features_ibis,
 )
 from feast.infra.offline_stores.offline_store import OfflineStore, RetrievalJob
@@ -74,7 +75,7 @@ def _as_lance_source(data_source: Optional[DataSource]) -> Optional["LanceSource
     return data_source if isinstance(data_source, LanceSource) else None
 
 
-def _read_data_source(data_source: DataSource, repo_path: str) -> Table:
+def _read_data_source(data_source: DataSource, repo_path: Optional[str]) -> Table:
     from feast.infra.data_sources.contrib.iceberg_catalog.iceberg_source import (
         IcebergSource,
     )
@@ -98,6 +99,7 @@ def _read_data_source(data_source: DataSource, repo_path: str) -> Table:
 
     assert isinstance(data_source, FileSource)
 
+    path = resolve_local_path(data_source.file_options.uri, repo_path)
     resolved_creds = data_source.resolve_credentials()
 
     # A FileSource without a file_format is Parquet, as in the write path below,
@@ -117,8 +119,8 @@ def _read_data_source(data_source: DataSource, repo_path: str) -> Table:
             session_token = resolved_creds.get("AWS_SESSION_TOKEN")
             if session_token:
                 storage_options["AWS_SESSION_TOKEN"] = session_token
-            return ibis.read_parquet(data_source.path, storage_options=storage_options)
-        return ibis.read_parquet(data_source.path)
+            return ibis.read_parquet(path, storage_options=storage_options)
+        return ibis.read_parquet(path)
     elif isinstance(data_source.file_format, DeltaFormat):
         storage_options = {}
         if resolved_creds:
@@ -134,8 +136,8 @@ def _read_data_source(data_source: DataSource, repo_path: str) -> Table:
         if data_source.s3_endpoint_override:
             storage_options["AWS_ENDPOINT_URL"] = data_source.s3_endpoint_override
         if storage_options:
-            return ibis.read_delta(data_source.path, storage_options=storage_options)
-        return ibis.read_delta(data_source.path)
+            return ibis.read_delta(path, storage_options=storage_options)
+        return ibis.read_delta(path)
     raise NotImplementedError(
         f"The DuckDB offline store cannot read file source '{data_source.name}' "
         f"with file format {type(data_source.file_format).__name__}; only Parquet "
@@ -143,7 +145,9 @@ def _read_data_source(data_source: DataSource, repo_path: str) -> Table:
     )
 
 
-def _read_iceberg_catalog_source(data_source: "IcebergSource", repo_path: str) -> Table:
+def _read_iceberg_catalog_source(
+    data_source: "IcebergSource", repo_path: Optional[str]
+) -> Table:
     """Read from an IcebergSource via PyIceberg.
 
     Loads the table through the configured catalog (REST, SQL, Hive, etc.)
@@ -294,7 +298,7 @@ def _write_lance_data_source(
 def _write_data_source(
     table: Table,
     data_source: DataSource,
-    repo_path: str,
+    repo_path: Optional[str],
     mode: str = "append",
     allow_overwrite: bool = False,
 ):
@@ -314,16 +318,9 @@ def _write_data_source(
     assert isinstance(data_source, FileSource)
 
     file_options = data_source.file_options
+    resolved_path = resolve_local_path(file_options.uri, repo_path)
 
-    absolute_path = FileSource.get_uri_for_file_path(
-        repo_path=repo_path, uri=file_options.uri
-    )
-
-    if (
-        mode == "overwrite"
-        and not allow_overwrite
-        and os.path.exists(str(absolute_path))
-    ):
+    if mode == "overwrite" and not allow_overwrite and os.path.exists(resolved_path):
         raise SavedDatasetLocationAlreadyExists(location=file_options.uri)
 
     if data_source.file_format is None or isinstance(
@@ -333,7 +330,7 @@ def _write_data_source(
             table = table.to_pyarrow()
 
             filesystem, path = FileSource.create_filesystem_and_path(
-                str(absolute_path),
+                resolved_path,
                 file_options.s3_endpoint_override,
             )
 
@@ -346,11 +343,11 @@ def _write_data_source(
                 )
         elif mode == "append":
             table = table.to_pyarrow()
-            prev_table = ibis.read_parquet(file_options.uri).to_pyarrow()
+            prev_table = ibis.read_parquet(resolved_path).to_pyarrow()
             if table.schema != prev_table.schema:
                 table = table.cast(prev_table.schema)
             new_table = pyarrow.concat_tables([table, prev_table])
-            ibis.memtable(new_table).to_parquet(file_options.uri)
+            ibis.memtable(new_table).to_parquet(resolved_path)
     elif isinstance(data_source.file_format, DeltaFormat):
         delta_storage_options = get_delta_storage_options(data_source) or None
 
@@ -358,7 +355,7 @@ def _write_data_source(
             from deltalake import DeltaTable
 
             prev_schema = (
-                DeltaTable(file_options.uri, storage_options=delta_storage_options)
+                DeltaTable(resolved_path, storage_options=delta_storage_options)
                 .schema()
                 .to_pyarrow()
             )
@@ -370,7 +367,7 @@ def _write_data_source(
             write_mode = "overwrite" if allow_overwrite else "error"
 
         table.to_delta(
-            file_options.uri, mode=write_mode, storage_options=delta_storage_options
+            resolved_path, mode=write_mode, storage_options=delta_storage_options
         )
 
 
