@@ -906,7 +906,10 @@ class RepoConfig(FeastBaseModel):
             if isinstance(engine, str)
             else getattr(engine, "type", None)
         )
-        if "-" in self.project and engine_type == "snowflake.engine":
+        if "-" in self.project and engine_type in (
+            "snowflake.engine",
+            BATCH_ENGINE_CLASS_FOR_TYPE["snowflake.engine"],
+        ):
             raise ValueError(
                 "Project names cannot contain hyphens with the snowflake.engine batch engine."
             )
