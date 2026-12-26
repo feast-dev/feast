@@ -3854,14 +3854,9 @@ class FeatureStore:
         allow_registry_cache: bool = True,
         transform_on_write: bool = True,
     ):
-        feature_view_dict = {
-            fv_proto.name: fv_proto
-            for fv_proto in self.list_all_feature_views(allow_registry_cache)
-        }
-        try:
-            feature_view = feature_view_dict[feature_view_name]
-        except FeatureViewNotFoundException:
-            raise FeatureViewNotFoundException(feature_view_name, self.project)
+        feature_view = self.registry.get_any_feature_view(
+            feature_view_name, self.project, allow_cache=allow_registry_cache
+        )
 
         # Convert inputs/df to a consistent DataFrame format
         df = self._validate_and_convert_input_data(df, inputs)
