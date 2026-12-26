@@ -7,7 +7,7 @@ These can be specified either by a table reference or a SQL query.
 
 ## Disclaimer
 
-The Trino data source does not achieve full test coverage.
+The Trino data source is a community contribution. It is covered by unit tests and by integration tests that run against a Trino container, but the universal test suite is not run against it in CI.
 Please do not assume complete stability.
 
 ## Examples
