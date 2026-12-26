@@ -2,7 +2,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Callable
 
 import numpy as np
@@ -3076,6 +3076,63 @@ def test_float_collections_accept_integers(value_type, expected_field, values):
     assert len(protos) == 1
     assert protos[0].WhichOneof("val") == expected_field
     assert sorted(getattr(protos[0], expected_field).val) == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    "pa_type, expected",
+    [
+        ("date32[day]", ValueType.UNIX_TIMESTAMP),
+        ("date64[ms]", ValueType.UNIX_TIMESTAMP),
+        ("decimal128(3, 2)", ValueType.DECIMAL),
+        ("decimal256(10, 4)", ValueType.DECIMAL),
+        (
+            "dictionary<values=string, indices=int8, ordered=0>",
+            ValueType.STRING,
+        ),
+        ("halffloat", ValueType.FLOAT),
+        ("large_binary", ValueType.BYTES),
+    ],
+)
+def test_pa_to_feast_value_type_pandas_written_parquet_types(pa_type, expected):
+    """Arrow types written by pandas to Parquet infer the same Feast type the
+    DataFrame inference path produces (issue #7040)."""
+    assert pa_to_feast_value_type(pa_type) == expected
+
+
+def test_pa_to_feast_value_type_unsupported_type_raises_descriptive_error():
+    """An unmapped Arrow type raises a descriptive error, not a bare KeyError."""
+    with pytest.raises(ValueError, match=r"time32\[s\]"):
+        pa_to_feast_value_type("time32[s]")
+
+
+def test_date_list_serializes_as_unix_timestamp_list():
+    """A date32 list infers UNIX_TIMESTAMP_LIST and must serialize, not raise.
+
+    Arrow date32 columns reach Feast as ``datetime.date`` objects, which carry no
+    time of day; the timestamp conversion reads them as midnight UTC.
+    """
+    assert pa_to_feast_value_type("list<item: date32[day]>") == (
+        ValueType.UNIX_TIMESTAMP_LIST
+    )
+
+    values = [[date(2026, 12, 24)], [date(2026, 12, 25)], None, []]
+    proto_values = python_values_to_proto_values(values, ValueType.UNIX_TIMESTAMP_LIST)
+
+    day_one = int(datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp())
+    day_two = int(datetime(2026, 12, 25, tzinfo=timezone.utc).timestamp())
+    assert list(proto_values[0].unix_timestamp_list_val.val) == [day_one]
+    assert list(proto_values[1].unix_timestamp_list_val.val) == [day_two]
+    assert proto_values[2] == ProtoValue()
+    assert list(proto_values[3].unix_timestamp_list_val.val) == []
+
+
+def test_scalar_date_serializes_as_unix_timestamp():
+    """The same date handling covers a scalar date column, which shares the helper."""
+    day = date(2026, 12, 24)
+    proto_value = python_values_to_proto_values([day], ValueType.UNIX_TIMESTAMP)
+    assert proto_value[0].unix_timestamp_val == int(
+        datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp()
+    )
 
 
 def test_convert_scalar_column_keeps_bytes_unchanged():
