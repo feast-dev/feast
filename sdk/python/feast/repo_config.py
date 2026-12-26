@@ -866,31 +866,59 @@ class RepoConfig(FeastBaseModel):
 
         return values
 
-    @field_validator("project")
+        @field_validator("project")
     @classmethod
-    def _validate_project_name(cls, v: str, info: ValidationInfo) -> str:
+    def _validate_project_name(cls, v: str) -> str:
         # Deferred import to avoid circular dependency during package initialization.
         from feast.repo_operations import is_valid_name
-
-        sqlite_compatible = False
-
-        online_store = info.data.get("online_store") if info else None
-        if online_store is None or online_store == {}:
-            sqlite_compatible = True
-        elif isinstance(online_store, dict):
-            sqlite_compatible = online_store.get("type", "sqlite") == "sqlite"
 
         if not is_valid_name(v):
             raise ValueError(
                 f"Project name, {v}, should only have "
                 f"alphanumerical values, underscores, and hyphens but not start with an underscore or hyphen."
             )
-
-        if sqlite_compatible and "-" in v:
-            raise ValueError(
-                "Project names for SQLite online stores cannot contain hyphens because they are used in table names."
-            )
         return v
+
+    @model_validator(mode="after")
+    def _validate_project_name_for_online_store(self) -> "RepoConfig":
+        # Some online stores embed the project name unquoted in table names,
+        # where a hyphen is a SQL syntax error. This must run after the whole
+        # model is built: in a field validator for `project`, `online_config`
+        # (alias `online_store`, declared after `project`) is not validated
+        # yet, so the configured store cannot be read there.
+        if "-" not in self.project:
+            return self
+
+        online_config = self.online_config
+        if online_config is None:
+            return self
+        if isinstance(online_config, dict):
+            store_type = online_config.get("type", "sqlite")
+        elif isinstance(online_config, str):
+            store_type = online_config
+        else:
+            # A config object carries its type; fall back to the class name.
+            store_type = (
+                getattr(online_config, "type", None) or type(online_config).__name__
+            )
+
+        # Accept both short type names ("sqlite") and class paths
+        # ("feast.infra.online_stores.sqlite.SqliteOnlineStore").
+        restricted_stores = {
+            "sqlite": "SQLite",
+            "SqliteOnlineStore": "SQLite",
+            "mysql": "MySQL",
+            "MySQLOnlineStore": "MySQL",
+            "singlestore": "SingleStore",
+            "SingleStoreOnlineStore": "SingleStore",
+        }
+        store_label = restricted_stores.get(str(store_type).rsplit(".", 1)[-1])
+        if store_label is not None:
+            raise ValueError(
+                f"Project names for {store_label} online stores cannot contain "
+                "hyphens because they are used in table names."
+            )
+        return self
 
     @field_validator("flags")
     @classmethod
