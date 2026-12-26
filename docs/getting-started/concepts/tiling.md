@@ -227,6 +227,52 @@ customer_features = StreamFeatureView(
 
 ---
 
+### BatchFeatureView (Batch Scenarios)
+
+Tiling is defined the same way on a `BatchFeatureView`, so a single feature
+definition can declare windowed aggregations once and have them computed
+consistently by the batch compute engines during `feast materialize`:
+
+```python
+from feast import BatchFeatureView, Aggregation
+from datetime import timedelta
+
+customer_features = BatchFeatureView(
+    name="customer_transaction_features",
+    entities=[customer],
+    source=file_source,
+    mode="spark",
+    aggregations=[
+        Aggregation(column="amount", function="sum", time_window=timedelta(hours=1)),
+        Aggregation(column="amount", function="avg", time_window=timedelta(hours=1)),
+    ],
+    timestamp_field="event_timestamp",
+    online=True,
+
+    # Tiling configuration (identical to StreamFeatureView)
+    enable_tiling=True,
+    tiling_hop_size=timedelta(minutes=5),
+)
+```
+
+The `aggregations`, `enable_tiling`, and `tiling_hop_size` fields are persisted
+on the feature view's registry spec, so they survive `feast apply`. The batch
+compute engines (Spark, Ray, Flink) run the same shared pandas tiling pipeline
+used for streaming, which keeps the materialized windowed values consistent with
+online-served values.
+
+The online tile store (request-time tile merge) is a streaming-only path. A
+batch view writes finalized window values under the ordinary entity key at
+materialization time, so its online writes and reads take the normal ingest and
+read paths, not the tile store. Batch tile production is a planned follow-up.
+
+**When to Enable:**
+- Batch data sources materialized on a schedule
+- A single definition shared between batch and streaming
+- Online/offline consistency guaranteed by the shared tiling pipeline
+
+---
+
 ### Key Parameters
 
 - `aggregations`: List of time-windowed aggregations to compute. Each `Aggregation` accepts:
@@ -237,7 +283,9 @@ customer_features = StreamFeatureView(
   - `name` *(optional)*: output feature name. Defaults to `{function}_{column}` (e.g., `sum_amount`). Set this to use a custom name (e.g., `name="sum_amount_1h"`).
 - `timestamp_field`: Column name for timestamps (required when aggregations are specified)
 - `enable_tiling`: Enable tiling optimization (default: `False`)
-  - Set to `True` for **streaming scenarios**
+  - Set to `True` for **streaming scenarios** (maximum speedup) or on a
+    `BatchFeatureView` to compute windowed aggregations consistently at
+    materialization time
 - `tiling_hop_size`: Time interval between tiles (default: 5 minutes)
   - Smaller = more granular tiles, potentially higher memory during processing window
   - Larger = less granular tiles, potentially lower memory during processing window

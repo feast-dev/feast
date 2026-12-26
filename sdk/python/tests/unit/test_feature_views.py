@@ -537,6 +537,115 @@ def test_batch_feature_view_serialization_deserialization():
     assert second_deserialized.feature_transformation is not None
 
 
+def test_batch_feature_view_aggregations_and_tiling_round_trip() -> None:
+    """Aggregations and tiling config on a batch feature view survive proto round-trip.
+
+    Before tiling was lifted to the base FeatureView, FeatureViewSpec carried
+    neither aggregations nor tiling fields, so a BatchFeatureView lost both on
+    to_proto()->from_proto(), and `feast apply` could not persist batch tiling.
+    """
+    file_source = FileSource(
+        name="test-source",
+        path="test_data.parquet",
+        timestamp_field="event_timestamp",
+    )
+    aggregations = [
+        Aggregation(column="amount", function="sum", time_window=timedelta(hours=1)),
+        Aggregation(column="amount", function="avg", time_window=timedelta(hours=2)),
+    ]
+    original_bfv = BatchFeatureView(
+        name="tiled_batch_fv",
+        entities=[Entity(name="driver", join_keys=["driver_id"])],
+        schema=[
+            Field(name="driver_id", dtype=Int64),
+            Field(name="amount", dtype=Float32),
+        ],
+        source=file_source,
+        ttl=timedelta(days=1),
+        mode="spark",
+        aggregations=aggregations,
+        enable_tiling=True,
+        tiling_hop_size=timedelta(minutes=5),
+    )
+
+    proto = original_bfv.to_proto()
+
+    # The FeatureViewSpec proto itself carries the new fields.
+    assert len(proto.spec.aggregations) == 2
+    assert proto.spec.enable_tiling is True
+    assert proto.spec.HasField("tiling_hop_size")
+    assert proto.spec.tiling_hop_size.ToTimedelta() == timedelta(minutes=5)
+
+    # The base FeatureView.from_proto (the entrypoint the registry uses) must
+    # recover the BatchFeatureView type from the aggregations in the spec, even
+    # though this view has no UDF.
+    deserialized = FeatureView.from_proto(proto)
+    assert isinstance(deserialized, BatchFeatureView)
+    assert deserialized.aggregations == aggregations
+    assert deserialized.enable_tiling is True
+    assert deserialized.tiling_hop_size == timedelta(minutes=5)
+
+    # Round-trip must be equality-stable so `feast apply` sees no spurious diff.
+    assert deserialized == original_bfv
+
+
+def test_batch_feature_view_tiling_defaults_off() -> None:
+    """Tiling is disabled by default and does not serialize a hop size."""
+    bfv = BatchFeatureView(
+        name="plain_batch_fv",
+        entities=[Entity(name="driver", join_keys=["driver_id"])],
+        schema=[
+            Field(name="driver_id", dtype=Int64),
+            Field(name="amount", dtype=Float32),
+        ],
+        source=FileSource(
+            name="test-source",
+            path="test_data.parquet",
+            timestamp_field="event_timestamp",
+        ),
+        aggregations=[
+            Aggregation(column="amount", function="sum", time_window=timedelta(hours=1))
+        ],
+    )
+    assert bfv.enable_tiling is False
+    assert bfv.tiling_hop_size is None
+
+    proto = bfv.to_proto()
+    assert proto.spec.enable_tiling is False
+    assert not proto.spec.HasField("tiling_hop_size")
+
+    deserialized = FeatureView.from_proto(proto)
+    assert deserialized.enable_tiling is False
+    assert deserialized.tiling_hop_size is None
+
+
+def test_batch_feature_view_tiling_hop_must_be_smaller_than_window() -> None:
+    """A hop that is not smaller than the smallest window is rejected."""
+    with pytest.raises(ValueError, match="must be smaller than"):
+        BatchFeatureView(
+            name="bad_tiling_fv",
+            entities=[Entity(name="driver", join_keys=["driver_id"])],
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="amount", dtype=Float32),
+            ],
+            source=FileSource(
+                name="test-source",
+                path="test_data.parquet",
+                timestamp_field="event_timestamp",
+            ),
+            aggregations=[
+                Aggregation(
+                    column="amount",
+                    function="sum",
+                    time_window=timedelta(minutes=5),
+                )
+            ],
+            enable_tiling=True,
+            tiling_hop_size=timedelta(minutes=5),
+        )
+
+
 def test_batch_feature_view_copy() -> None:
     def transform_udf(df: pd.DataFrame) -> pd.DataFrame:
         return df
