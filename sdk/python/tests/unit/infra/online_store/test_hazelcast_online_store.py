@@ -179,3 +179,72 @@ def test_online_read_with_no_entities_skips_the_lookup(
 
     assert store.online_read(config, table, [], requested_features=["trips"]) == []
     fake_map.get_all.assert_not_called()
+
+
+def test_online_write_batch_does_not_overwrite_newer_value(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    newer = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, 11, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, {"trips": 10}, newer)])
+    _write(store, config, table, [(1, {"trips": 5}, older)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=10)}
+    assert read_ts == newer
+
+
+def test_online_write_batch_keeps_latest_row_within_same_batch(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    newer = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, 7, 0, tzinfo=timezone.utc)
+
+    _write(
+        store,
+        config,
+        table,
+        [(1, {"trips": 20}, newer), (1, {"trips": 1}, older)],
+    )
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=20)}
+    assert read_ts == newer
+
+
+def test_online_write_batch_overwrites_equal_timestamp(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    _write(store, config, table, [(1, {"trips": 10}, TS)])
+    _write(store, config, table, [(1, {"trips": 42}, TS)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=42)}
+    assert read_ts == TS
+
+
+def test_online_write_batch_checks_features_independently(
+    store: HazelcastOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    t1 = datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2024, 1, 1, 11, 0, tzinfo=timezone.utc)
+    t3 = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, {"trips": 10}, t3), (1, {"rating": 3}, t1)])
+    _write(store, config, table, [(1, {"trips": 1, "rating": 5}, t2)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(int64_val=5),
+    }
+    assert read_ts == t3
