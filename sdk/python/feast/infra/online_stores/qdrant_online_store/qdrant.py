@@ -352,6 +352,10 @@ class QdrantFilterTranslator(FilterTranslator):
 class QdrantOnlineStore(OnlineStore):
     _client: Optional[QdrantClient] = None
 
+    @property
+    def returns_similarity_score(self) -> bool:
+        return True
+
     def _get_client(self, config: RepoConfig) -> QdrantClient:
         if self._client:
             return self._client

@@ -50,6 +50,12 @@ class OnlineStore(ABC):
     def async_supported(self) -> SupportedAsyncMethods:
         return SupportedAsyncMethods()
 
+    @property
+    def returns_similarity_score(self) -> bool:
+        """Whether ``retrieve_online_documents_v2`` returns similarity scores (higher is better)
+        rather than distances (lower is better) in the ``distance`` field."""
+        return False
+
     @abstractmethod
     def online_write_batch(
         self,

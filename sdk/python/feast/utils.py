@@ -2256,22 +2256,28 @@ def _validate_vector_field_lengths(
     )
 
 
-def _distance_to_score(distance: float, metric: Optional[str] = None) -> float:
-    """Convert a raw distance value into a higher-is-better relevance score.
+def _distance_to_score(
+    distance: float, metric: Optional[str] = None, is_similarity: bool = False
+) -> float:
+    """Convert a raw distance (or similarity) value into a higher-is-better relevance score.
 
     OpenAI clients treat ``score`` as higher-is-better (used with
-    ``score_threshold``).  Online stores return raw *distance* values where
-    lower is better, so a metric-aware conversion is required.
+    ``score_threshold``).  Most online stores return raw *distance* values
+    where lower is better, so a metric-aware conversion is required.  Stores
+    that already return similarity scores for cosine / inner-product metrics
+    (e.g., Milvus, Qdrant) set ``is_similarity=True``.
 
     * **L2 / euclidean**: ``1 / (1 + distance)`` — maps [0, inf) to (0, 1]
-    * **cosine** (pgvector ``<=>`` returns ``1 - cosine_similarity``):
-      ``1 - distance`` — recovers cosine similarity, clamped >= 0
-    * **inner_product / ip / dot** (pgvector ``<#>`` returns ``-dot(a, b)``):
-      ``-distance`` — recovers the raw inner product
+    * **cosine**: ``1 - distance`` for distance stores (e.g. pgvector ``<=>``),
+      or ``distance`` directly when ``is_similarity=True``, clamped to [0, 1]
+    * **inner_product / ip / dot**: ``-distance`` for distance stores,
+      or ``distance`` directly when ``is_similarity=True``
     """
     m = (metric or "L2").lower()
     if m in ("cosine",):
+        if is_similarity:
+            return max(0.0, min(1.0, distance))
         return max(0.0, 1.0 - distance)
     if m in ("inner_product", "ip", "dot"):
-        return -distance
+        return distance if is_similarity else -distance
     return 1.0 / (1.0 + distance)

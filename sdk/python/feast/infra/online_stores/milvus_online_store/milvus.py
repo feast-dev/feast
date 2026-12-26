@@ -325,6 +325,10 @@ class MilvusOnlineStore(OnlineStore):
         _collections: Dictionary to cache Milvus collections.
     """
 
+    @property
+    def returns_similarity_score(self) -> bool:
+        return True
+
     def __init__(self):
         super().__init__()
         self.client: Optional[MilvusClient] = None
