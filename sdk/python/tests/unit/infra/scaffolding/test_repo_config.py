@@ -371,3 +371,17 @@ def test_hyphenated_project_name_rejected(online_store):
             provider="local",
             online_store=online_store,
         )
+
+
+@pytest.mark.parametrize(
+    "batch_engine", ["snowflake.engine", {"type": "snowflake.engine"}]
+)
+def test_hyphenated_project_name_rejected_with_snowflake_engine(batch_engine):
+    with pytest.raises(ValueError, match="snowflake.engine batch engine"):
+        RepoConfig(
+            project="my-project",
+            registry="registry.db",
+            provider="local",
+            online_store={"type": "redis"},
+            batch_engine=batch_engine,
+        )

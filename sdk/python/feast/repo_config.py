@@ -896,6 +896,20 @@ class RepoConfig(FeastBaseModel):
             raise ValueError(
                 f"Project names cannot contain hyphens with the {store_type} online store."
             )
+
+        # The Snowflake engine puts the project name into unquoted function names.
+        engine = self.batch_engine_config
+        engine_type = (
+            engine.get("type")
+            if isinstance(engine, dict)
+            else engine
+            if isinstance(engine, str)
+            else getattr(engine, "type", None)
+        )
+        if "-" in self.project and engine_type == "snowflake.engine":
+            raise ValueError(
+                "Project names cannot contain hyphens with the snowflake.engine batch engine."
+            )
         return self
 
     @field_validator("flags")
