@@ -272,7 +272,16 @@ def test_skip_refresh_if_lock_held(registry):
         # Since the lock was already held, refresh should NOT be called
         mock_refresh.assert_not_called()
     registry._refresh_lock.release()
+def test_thread_cache_exit_handler_without_refresh_thread():
+    """Exit handler should not fail when thread refresh timer was never created."""
+    with patch("atexit.register"):
+        registry = TestCachingRegistry(
+            project="test_example",
+            cache_ttl_seconds=0,
+            cache_mode="thread",
+        )
 
+    registry._exit_handler()
 
 def test_cache_mode_none_skips_initial_load():
     """cache_mode='none' does not load the full registry at startup"""

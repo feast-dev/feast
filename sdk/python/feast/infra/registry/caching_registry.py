@@ -580,4 +580,5 @@ class CachingRegistry(BaseRegistry):
         self.registry_refresh_thread.start()
 
     def _exit_handler(self):
-        self.registry_refresh_thread.cancel()
+        if hasattr(self, "registry_refresh_thread"):
+            self.registry_refresh_thread.cancel()
