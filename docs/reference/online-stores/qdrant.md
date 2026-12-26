@@ -53,6 +53,12 @@ The full set of configuration options is available in [QdrantOnlineStoreConfig](
 
 To compare this set of functionality against other online stores, please see the full [functionality matrix](overview.md#functionality-matrix).
 
+## Collection names
+
+Feast keeps each feature view in a collection named `{project}_{feature_view}`, so projects that share a Qdrant server do not share data.
+
+Earlier versions of Feast named the collection after the feature view alone. After upgrading, run `feast apply` to create the new collections, then materialize again. Data that was pushed or written directly to the online store has to be written again. Feast does not read or delete the old collections, and `feast teardown` only removes the new ones. Once every project that used an old collection has moved over, delete it in Qdrant.
+
 ## Vector search with retrieve_online_documents_v2
 
 Qdrant stores one point per feature. `retrieve_online_documents_v2` runs dense vector search on the embedding feature, then joins sibling feature points by `entity_key` so the response includes every requested feature in a single `Dict[str, ValueProto]`.

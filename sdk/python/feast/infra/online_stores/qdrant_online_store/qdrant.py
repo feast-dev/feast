@@ -20,6 +20,7 @@ from feast.infra.key_encoding_utils import (
     deserialize_entity_key,
     serialize_entity_key,
 )
+from feast.infra.online_stores.helpers import compute_table_id
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.online_stores.vector_store import VectorStoreConfig
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
@@ -192,6 +193,15 @@ def _dense_features(table: FeatureView) -> List[str]:
         for field in table.features
         if field.dtype.to_value_type() in (ValueType.FLOAT_LIST, ValueType.DOUBLE_LIST)
     ]
+
+
+def _collection_name(config: RepoConfig, table: FeatureView) -> str:
+    """The collection holding ``table`` in ``config.project``.
+
+    Scoped by project like the other online stores' tables, so projects that share a
+    Qdrant deployment and a feature view name don't read or delete each other's data.
+    """
+    return compute_table_id(config.project, table)
 
 
 def _point_id(entity_key_payload: str, feature_name: str) -> str:
@@ -416,7 +426,10 @@ class QdrantOnlineStore(OnlineStore):
                 if previous is None or timestamp >= previous[1]:
                     features[feature_name] = (value, timestamp, created_ts)
 
-        filter_payloads = self._filter_payloads(client, table, rows, vector_features)
+        collection_name = _collection_name(config, table)
+        filter_payloads = self._filter_payloads(
+            client, collection_name, table, rows, vector_features
+        )
 
         # upload_points checks only the first point for documents to embed.
         points: List[models.PointStruct] = []
@@ -482,14 +495,14 @@ class QdrantOnlineStore(OnlineStore):
         for batch in (points, document_points):
             if batch:
                 client.upload_points(
-                    collection_name=table.name,
+                    collection_name=collection_name,
                     batch_size=online_store_config.write_batch_size or 64,
                     points=batch,
                     wait=online_store_config.upload_wait,
                 )
         if stale_filters:
             client.batch_update_points(
-                collection_name=table.name,
+                collection_name=collection_name,
                 update_operations=stale_filters,
                 wait=online_store_config.upload_wait,
             )
@@ -512,7 +525,7 @@ class QdrantOnlineStore(OnlineStore):
         ]
         rows = self._scroll_entity_features(
             self._get_client(config),
-            table.name,
+            _collection_name(config, table),
             entity_keys_bin,
             requested_features,
         )
@@ -539,9 +552,10 @@ class QdrantOnlineStore(OnlineStore):
         similarity = online_store_config.similarity or "cosine"
 
         client: QdrantClient = self._get_client(config)
+        collection_name = _collection_name(config, table)
 
         create_kwargs: Dict[str, Any] = {
-            "collection_name": table.name,
+            "collection_name": collection_name,
             "vectors_config": {
                 online_store_config.vector_name: models.VectorParams(
                     size=vector_field_length,
@@ -558,16 +572,16 @@ class QdrantOnlineStore(OnlineStore):
 
         client.create_collection(**create_kwargs)
         client.create_payload_index(
-            collection_name=table.name,
+            collection_name=collection_name,
             field_name="entity_key",
             field_schema=models.PayloadSchemaType.KEYWORD,
         )
         client.create_payload_index(
-            collection_name=table.name,
+            collection_name=collection_name,
             field_name="feature_name",
             field_schema=models.PayloadSchemaType.KEYWORD,
         )
-        _create_payload_indexes(client, table.name, payload_indexes)
+        _create_payload_indexes(client, collection_name, payload_indexes)
 
     def update(
         self,
@@ -582,15 +596,22 @@ class QdrantOnlineStore(OnlineStore):
         assert isinstance(online_store_config, QdrantOnlineStoreConfig)
         client = self._get_client(config)
         for table in tables_to_delete:
-            client.delete_collection(collection_name=table.name)
+            client.delete_collection(collection_name=_collection_name(config, table))
         for table in tables_to_keep:
-            if client.collection_exists(collection_name=table.name):
+            collection_name = _collection_name(config, table)
+            if client.collection_exists(collection_name=collection_name):
                 _create_payload_indexes(
                     client,
-                    table.name,
+                    collection_name,
                     _payload_index_schemas(table, online_store_config),
                 )
             else:
+                if client.collection_exists(collection_name=table.name):
+                    logging.warning(
+                        f"Feast now names Qdrant collections by project and no longer "
+                        f"reads the collection '{table.name}'. Materialize feature view "
+                        f"'{table.name}' to fill '{collection_name}'."
+                    )
                 self.create_collection(config, table)
 
     def teardown(
@@ -601,8 +622,11 @@ class QdrantOnlineStore(OnlineStore):
     ):
         project = config.project
         try:
+            client = self._get_client(config)
             for table in tables:
-                self._get_client(config).delete_collection(collection_name=table.name)
+                client.delete_collection(
+                    collection_name=_collection_name(config, table)
+                )
         except Exception as e:
             logging.exception(f"Error deleting collection in project {project}: {e}")
             raise
@@ -618,6 +642,7 @@ class QdrantOnlineStore(OnlineStore):
     def _filter_payloads(
         self,
         client: QdrantClient,
+        collection_name: str,
         table: FeatureView,
         rows: Dict[str, Tuple[EntityKeyProto, Dict[str, _FeatureWrite]]],
         vector_features: List[str],
@@ -644,7 +669,7 @@ class QdrantOnlineStore(OnlineStore):
         ]
         if missing:
             for record in client.retrieve(
-                collection_name=table.name,
+                collection_name=collection_name,
                 ids=missing,
                 with_payload=["entity_key", "feature_name", "feature_value"],
             ):
@@ -823,7 +848,7 @@ class QdrantOnlineStore(OnlineStore):
             )
 
         client = self._get_client(config)
-        collection_name = table.name
+        collection_name = _collection_name(config, table)
         vector_field_name = self._vector_field_name(table)
         dense_using = _dense_vector_using(online_store_config)
         metadata_filter = QdrantFilterTranslator(_filter_field_types(table)).translate(
@@ -999,7 +1024,7 @@ class QdrantOnlineStore(OnlineStore):
         points = (
             self._get_client(config)
             .query_points(
-                collection_name=table.name,
+                collection_name=_collection_name(config, table),
                 query=embedding,
                 limit=top_k,
                 with_payload=True,
