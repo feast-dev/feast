@@ -19,7 +19,7 @@ import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -671,6 +671,7 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -721,6 +722,7 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -804,6 +806,11 @@ def _python_datetime_to_int_timestamp(
             int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
         elif isinstance(value, datetime):
             int_timestamps.append(_datetime_to_unix_seconds(value))
+        elif isinstance(value, date):
+            # Arrow date32 columns arrive as datetime.date, which carries no time
+            # of day.  Feast maps date to UNIX_TIMESTAMP, so read midnight UTC.
+            midnight = datetime(value.year, value.month, value.day)
+            int_timestamps.append(_datetime_to_unix_seconds(midnight))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
@@ -1742,10 +1749,26 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
 
     if pa_type_as_str.startswith("timestamp"):
         value_type = ValueType.UNIX_TIMESTAMP
+    elif pa_type_as_str.startswith("date32") or pa_type_as_str.startswith("date64"):
+        # Mirror the DataFrame inference path, which maps "date" to UNIX_TIMESTAMP.
+        value_type = ValueType.UNIX_TIMESTAMP
     elif pa_type_as_str.startswith("map<"):
         value_type = ValueType.MAP
     elif pa_type_as_str == "large_string":
         value_type = ValueType.JSON
+    elif pa_type_as_str == "large_binary":
+        value_type = ValueType.BYTES
+    elif pa_type_as_str == "halffloat":
+        value_type = ValueType.FLOAT
+    elif pa_type_as_str.startswith("decimal128") or pa_type_as_str.startswith(
+        "decimal256"
+    ):
+        # Mirror the DataFrame inference path, which maps "decimal" to DECIMAL.
+        value_type = ValueType.DECIMAL
+    elif pa_type_as_str.startswith("dictionary<"):
+        # pandas writes "category" columns as Arrow dictionaries; the DataFrame
+        # inference path maps "category" to STRING.
+        value_type = ValueType.STRING
     elif pa_type_as_str.startswith("struct<") or pa_type_as_str.startswith("struct{"):
         value_type = ValueType.STRUCT
     else:
@@ -1772,7 +1795,13 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
             "list<element: bytes>": ValueType.BYTES_LIST,
             "list<element: float>": ValueType.FLOAT_LIST,
         }
-        value_type = type_map[pa_type_as_str]
+        mapped_value_type = type_map.get(pa_type_as_str)
+        if mapped_value_type is None:
+            raise ValueError(
+                f"Feast cannot infer a value type for the Arrow type '{pa_type_as_str}'. "
+                "Declare the feature view schema explicitly, or extend the Arrow type mapping."
+            )
+        value_type = mapped_value_type
 
     if is_list:
         value_type = ValueType[value_type.name + "_LIST"]
