@@ -3508,33 +3508,47 @@ class FeatureStore:
                         exc_info=True,
                     )
 
-    def _precompute_for_push(self, feature_view_name: str, df: "pd.DataFrame") -> None:
+    def _precompute_for_push(
+        self,
+        feature_view_names: List[str],
+        df: "pd.DataFrame",
+        allow_registry_cache: bool = False,
+    ) -> None:
         """Re-compute pre-computed vectors for entities affected by a push."""
         try:
-            services = self.registry.list_feature_services(self.project)
+            services = self.registry.list_feature_services(
+                self.project, allow_cache=allow_registry_cache
+            )
         except Exception:
             return
 
-        affected = [
-            svc
-            for svc in services
-            if svc.precompute_online
-            and any(p.name == feature_view_name for p in svc.feature_view_projections)
-        ]
+        entity_keys_by_fv: Dict[str, List[EntityKey]] = {}
+        for svc in services:
+            if not svc.precompute_online:
+                continue
 
-        if not affected:
-            return
+            # One push can write several of the service's feature views. Collect
+            # their entities first so that each vector is only rebuilt once.
+            svc_fv_names = {p.name for p in svc.feature_view_projections}
+            entity_keys: Dict[bytes, EntityKey] = {}
+            for fv_name in feature_view_names:
+                if fv_name not in svc_fv_names:
+                    continue
+                if fv_name not in entity_keys_by_fv:
+                    fv = self.registry.get_any_feature_view(
+                        fv_name, self.project, allow_cache=True
+                    )
+                    entity_keys_by_fv[fv_name] = _entity_keys_from_dataframe(fv, df)
+                for key in entity_keys_by_fv[fv_name]:
+                    entity_keys[key.SerializeToString(deterministic=True)] = key
 
-        fv = self.registry.get_any_feature_view(
-            feature_view_name, self.project, allow_cache=True
-        )
-        entity_keys = _entity_keys_from_dataframe(fv, df)
-        if not entity_keys:
-            return
+            if not entity_keys:
+                continue
 
-        for svc in affected:
             try:
-                self.precompute_feature_service(svc.name, entity_keys=entity_keys)
+                self.precompute_feature_service(
+                    svc.name, entity_keys=list(entity_keys.values())
+                )
             except Exception:
                 _logger.warning(
                     "Failed to precompute vectors for service '%s' after push",
@@ -3578,7 +3592,9 @@ class FeatureStore:
                 )
 
         if pushed_fv_names:
-            self._precompute_for_push(pushed_fv_names[0], df)
+            self._precompute_for_push(
+                pushed_fv_names, df, allow_registry_cache=allow_registry_cache
+            )
 
     async def push_async(
         self,
@@ -3598,6 +3614,14 @@ class FeatureStore:
                     )
                     for fv in fvs
                 ]
+            )
+            # Reads and writes the online store synchronously, so keep it off
+            # the event loop.
+            await run_in_threadpool(
+                self._precompute_for_push,
+                [fv.name for fv in fvs],
+                df,
+                allow_registry_cache=allow_registry_cache,
             )
 
         if to == PushMode.OFFLINE or to == PushMode.ONLINE_AND_OFFLINE:
