@@ -27,6 +27,7 @@ from feast.infra.supported_async_methods import (
     ProviderAsyncMethods,
     SupportedAsyncMethods,
 )
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import RepeatedValue
@@ -104,7 +105,9 @@ class FooProvider(Provider):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool = False,
+        on_demand_feature_views: Optional[List[OnDemandFeatureView]] = None,
     ) -> RetrievalJob:
+        del on_demand_feature_views
         return RetrievalJob()
 
     def online_read(
