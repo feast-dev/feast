@@ -23,12 +23,12 @@ from feast.labeling.label_view import LabelView
 from feast.types import Float32, String
 
 
-def _feature_view(ttl):
+def _feature_view(ttl, source=None):
     return FeatureView(
         name="fv",
         entities=[Entity(name="e", join_keys=["e_id"])],
         schema=[Field(name="f1", dtype=Float32)],
-        source=FileSource(path="file://feast/*", timestamp_field="ts_col"),
+        source=source or FileSource(path="file://feast/*", timestamp_field="ts_col"),
         ttl=ttl,
     )
 
@@ -95,3 +95,16 @@ def test_update_metadata_fields_clears_label_view_source():
     Registry._update_metadata_fields(None, existing_proto, _label_view(None))
 
     assert not existing_proto.spec.HasField("source")
+
+
+def test_update_metadata_fields_clears_stream_source():
+    file_source = _file_source("file://feast/*")
+    push_source = PushSource(name="push", batch_source=file_source)
+    existing_proto = _feature_view(timedelta(days=1), push_source).to_proto()
+    assert existing_proto.spec.HasField("stream_source")
+
+    updated = _feature_view(timedelta(days=1), file_source)
+    Registry._update_metadata_fields(None, existing_proto, updated)
+
+    assert not existing_proto.spec.HasField("stream_source")
+    assert FeatureView.from_proto(existing_proto) == updated

@@ -1,3 +1,4 @@
+import decimal
 import subprocess
 import sys
 import time
@@ -3076,6 +3077,58 @@ def test_float_collections_accept_integers(value_type, expected_field, values):
     assert len(protos) == 1
     assert protos[0].WhichOneof("val") == expected_field
     assert sorted(getattr(protos[0], expected_field).val) == [1.0, 2.0]
+
+
+_UTC_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "value_type,value",
+    [
+        (ValueType.INT32, 1),
+        (ValueType.INT64, 1),
+        (ValueType.FLOAT, 1.5),
+        (ValueType.DOUBLE, 1.5),
+        (ValueType.STRING, "a"),
+        (ValueType.BYTES, b"a"),
+        (ValueType.BOOL, False),
+        (ValueType.UNIX_TIMESTAMP, _UTC_TIME),
+        (ValueType.ZONED_TIMESTAMP, _UTC_TIME),
+        (ValueType.UUID, uuid.UUID(int=1)),
+        (ValueType.DECIMAL, decimal.Decimal("1.5")),
+        (ValueType.MAP, {"a": 1}),
+        (ValueType.JSON, {"a": 1}),
+        (ValueType.STRUCT, {"a": 1}),
+        (ValueType.SCALAR_MAP, {1: "a"}),
+        (ValueType.INT64_LIST, [1, 2]),
+        (ValueType.FLOAT_LIST, [1.5, 2.5]),
+        (ValueType.STRING_LIST, ["a", "b"]),
+        (ValueType.BOOL_LIST, [True, False]),
+        (ValueType.UNIX_TIMESTAMP_LIST, [_UTC_TIME]),
+        (ValueType.MAP_LIST, [{"a": 1}]),
+        (ValueType.STRING_SET, {"a"}),
+        (ValueType.VALUE_LIST, [[1], [2]]),
+    ],
+    ids=lambda arg: arg.name if isinstance(arg, ValueType) else "",
+)
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "inferred"])
+def test_proto_values_pass_through(value_type, value, declared):
+    """Values that are already protos, as the gRPC server passes them, are kept."""
+    proto = python_values_to_proto_values([value], value_type)[0]
+    assert proto.WhichOneof("val") is not None
+
+    result = python_values_to_proto_values(
+        [ProtoValue(), proto, None],
+        value_type if declared else ValueType.UNKNOWN,
+    )
+
+    assert result == [ProtoValue(), proto, ProtoValue()]
+
+
+def test_native_values_after_a_proto_value_use_its_type():
+    result = python_values_to_proto_values([ProtoValue(int32_val=1), 2])
+
+    assert result == [ProtoValue(int32_val=1), ProtoValue(int32_val=2)]
 
 
 @pytest.mark.parametrize(

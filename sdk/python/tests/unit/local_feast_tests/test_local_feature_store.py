@@ -12,6 +12,7 @@ from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
 from feast.data_source import KafkaSource, PushMode, PushSource
+from feast.diff.property_diff import TransitionType
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -732,6 +733,65 @@ def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
         assert response["label"][0] is not None
 
         test_feature_store.teardown()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_materialize_odfv_with_source_field_mapping(test_feature_store, tmp_path):
+    """The source file names its columns differently from the feature view."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    path = tmp_path / "orders.parquet"
+    pd.DataFrame(
+        {
+            "cust": [1, 1, 2],
+            "amt": [10, 25, 40],
+            "ts": [now - timedelta(hours=h) for h in (3, 1, 2)],
+        }
+    ).to_parquet(path)
+
+    customer = Entity(
+        name="customer", join_keys=["customer_id"], value_type=ValueType.INT64
+    )
+    orders = FeatureView(
+        name="orders",
+        entities=[customer],
+        schema=[
+            Field(name="customer_id", dtype=Int64),
+            Field(name="amount", dtype=Int64),
+        ],
+        source=FileSource(
+            path=str(path),
+            timestamp_field="ordered_at",
+            field_mapping={"cust": "customer_id", "amt": "amount", "ts": "ordered_at"},
+        ),
+        ttl=timedelta(days=1),
+    )
+
+    def double(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"amount_doubled": inputs["amount"] * 2})
+
+    doubled_orders = OnDemandFeatureView(
+        name="doubled_orders",
+        entities=[customer],
+        sources=[orders],
+        schema=[Field(name="amount_doubled", dtype=Int64)],
+        feature_transformation=PandasTransformation(udf=double, udf_string="double"),
+        write_to_online_store=True,
+    )
+    test_feature_store.apply([customer, orders, doubled_orders])
+
+    test_feature_store.materialize(now - timedelta(days=1), now)
+
+    response = test_feature_store.get_online_features(
+        features=["orders:amount", "doubled_orders:amount_doubled"],
+        entity_rows=[{"customer_id": 1}, {"customer_id": 2}],
+    ).to_dict()
+    assert response["amount"] == [25, 40]
+    assert response["amount_doubled"] == [50, 80]
+
+    test_feature_store.teardown()
 
 
 def test_apply_conflicting_feature_view_names(feature_store_with_local_registry):
@@ -1505,3 +1565,56 @@ async def test_update_online_store_success():
         )
 
         mock_online_store.update_online_store_async.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_plan_after_apply_with_entityless_views(test_feature_store, simple_dataset_1):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        feature_view = FeatureView(
+            name="entityless_view",
+            entities=[],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+
+        def double(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": inputs["int64_col"] * 2})
+
+        odfv = OnDemandFeatureView(
+            name="doubled_view",
+            sources=[feature_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+            feature_transformation=PandasTransformation(
+                udf=double, udf_string="double"
+            ),
+            mode="pandas",
+        )
+        test_feature_store.apply([file_source, feature_view, odfv])
+
+        registry_diff, _, _ = test_feature_store.plan(
+            RepoContents(
+                projects=[],
+                data_sources=[file_source],
+                feature_views=[feature_view],
+                on_demand_feature_views=[odfv],
+                stream_feature_views=[],
+                label_views=[],
+                entities=[],
+                feature_services=[],
+                permissions=[],
+            )
+        )
+
+        assert [f.name for f in feature_view.features] == ["int64_col"]
+        assert [f.name for f in odfv.features] == ["doubled"]
+        changed = {
+            diff.name
+            for diff in registry_diff.feast_object_diffs
+            if diff.transition_type != TransitionType.UNCHANGED
+        }
+        assert not changed & {"entityless_view", "doubled_view"}
+
+    test_feature_store.teardown()
