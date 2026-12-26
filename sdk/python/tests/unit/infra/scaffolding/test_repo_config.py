@@ -3,6 +3,9 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Optional
 
+import pytest
+
+from feast.infra.online_stores.redis import RedisOnlineStoreConfig
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
@@ -11,7 +14,7 @@ from feast.permissions.auth_model import (
     OidcAuthConfig,
     OidcClientAuthConfig,
 )
-from feast.repo_config import FeastConfigError, load_repo_config
+from feast.repo_config import FeastConfigError, RepoConfig, load_repo_config
 
 
 def _test_config(config_text, expect_error: Optional[str]):
@@ -335,3 +338,63 @@ def test_auth_config():
     )
     assert k8_repo_config.auth.get("type") == AuthType.KUBERNETES.value
     assert isinstance(k8_repo_config.auth_config, KubernetesAuthConfig)
+
+
+@pytest.mark.parametrize(
+    "online_store",
+    [
+        {"type": "redis"},
+        "redis",
+        {"type": "dynamodb", "region": "us-west-2"},
+        None,
+        "null",
+        RedisOnlineStoreConfig(),
+    ],
+)
+def test_hyphenated_project_name_accepted(online_store):
+    config = RepoConfig(
+        project="my-project",
+        registry="registry.db",
+        provider="local",
+        online_store=online_store,
+    )
+
+    assert config.project == "my-project"
+
+
+@pytest.mark.parametrize(
+    "online_store",
+    [{}, {"type": "sqlite"}, "sqlite", SqliteOnlineStoreConfig(), {"type": "mysql"}],
+)
+def test_hyphenated_project_name_rejected(online_store):
+    with pytest.raises(ValueError, match="cannot contain hyphens"):
+        RepoConfig(
+            project="my-project",
+            registry="registry.db",
+            provider="local",
+            online_store=online_store,
+        )
+
+
+@pytest.mark.parametrize(
+    "batch_engine",
+    [
+        "snowflake.engine",
+        {"type": "snowflake.engine"},
+        "feast.infra.compute_engines.snowflake.snowflake_engine.SnowflakeComputeEngine",
+    ],
+)
+def test_hyphenated_project_name_rejected_with_snowflake_engine(batch_engine):
+    with pytest.raises(ValueError, match="snowflake.engine batch engine"):
+        RepoConfig(
+            project="my-project",
+            registry="registry.db",
+            provider="local",
+            online_store={"type": "redis"},
+            batch_engine=batch_engine,
+        )
+
+
+def test_hyphenated_project_name_rejected_with_default_online_store():
+    with pytest.raises(ValueError, match="sqlite online store"):
+        RepoConfig(project="my-project", registry="registry.db", provider="local")
