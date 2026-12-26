@@ -868,29 +868,35 @@ class RepoConfig(FeastBaseModel):
 
     @field_validator("project")
     @classmethod
-    def _validate_project_name(cls, v: str, info: ValidationInfo) -> str:
+    def _validate_project_name(cls, v: str) -> str:
         # Deferred import to avoid circular dependency during package initialization.
         from feast.repo_operations import is_valid_name
-
-        sqlite_compatible = False
-
-        online_store = info.data.get("online_store") if info else None
-        if online_store is None or online_store == {}:
-            sqlite_compatible = True
-        elif isinstance(online_store, dict):
-            sqlite_compatible = online_store.get("type", "sqlite") == "sqlite"
 
         if not is_valid_name(v):
             raise ValueError(
                 f"Project name, {v}, should only have "
                 f"alphanumerical values, underscores, and hyphens but not start with an underscore or hyphen."
             )
-
-        if sqlite_compatible and "-" in v:
-            raise ValueError(
-                "Project names for SQLite online stores cannot contain hyphens because they are used in table names."
-            )
         return v
+
+    @model_validator(mode="after")
+    def _validate_hyphen_in_project_name(self) -> "RepoConfig":
+        # Runs after all fields are set, so the online store is known. Several
+        # online stores put the project name into table names that cannot
+        # contain hyphens, so only those known to accept them are allowed.
+        online_store = self.online_config
+        if isinstance(online_store, dict):
+            store_type = online_store.get("type")
+        elif online_store is None or isinstance(online_store, str):
+            store_type = online_store
+        else:
+            store_type = getattr(online_store, "type", None)
+
+        if "-" in self.project and store_type not in (None, "redis", "dynamodb"):
+            raise ValueError(
+                f"Project names cannot contain hyphens with the {store_type} online store."
+            )
+        return self
 
     @field_validator("flags")
     @classmethod
