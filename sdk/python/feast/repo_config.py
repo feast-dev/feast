@@ -866,7 +866,7 @@ class RepoConfig(FeastBaseModel):
 
         return values
 
-        @field_validator("project")
+    @field_validator("project")
     @classmethod
     def _validate_project_name(cls, v: str) -> str:
         # Deferred import to avoid circular dependency during package initialization.
