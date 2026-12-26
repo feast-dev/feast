@@ -1221,10 +1221,18 @@ def _get_unique_entities(
     keys = list(table_entity_values.keys())
     # Each row is a tuple of ValueProto objects corresponding to the join keys.
     rowise = list(enumerate(zip(*table_entity_values.values())))
+    output_len = len(rowise)
+
+    # A row with a null join key can't match a stored entity. Leave it out of
+    # the lookup so its features come back NOT_FOUND, as the other rows of the
+    # request are still served.
+    rowise = [
+        row for row in rowise if all(x.WhichOneof("val") is not None for x in row[1])
+    ]
 
     # If there are no rows, return empty tuples.
     if not rowise:
-        return (), (), 0
+        return (), (), output_len
 
     # Sort rowise so that rows with the same join key values are adjacent.
     rowise.sort(key=lambda row: tuple(getattr(x, x.WhichOneof("val")) for x in row[1]))
@@ -1241,7 +1249,7 @@ def _get_unique_entities(
 
     # Unpack the unique entities and their original row indexes.
     unique_entities, indexes = tuple(zip(*groups))
-    return unique_entities, indexes, len(rowise)
+    return unique_entities, indexes, output_len
 
 
 def _get_unique_entities_from_values(

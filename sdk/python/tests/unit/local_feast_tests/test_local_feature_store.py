@@ -1245,6 +1245,36 @@ def test_materialize_push_source_view_with_batch_field_mapping(tmp_path) -> None
     assert online["score"] == pytest.approx([0.5, 0.7])
 
 
+def test_get_online_features_with_a_null_entity_value(tmp_path) -> None:
+    """A null join key in one entity row must not fail the other rows."""
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    feature_view = _driver_stats_view(tmp_path, entity, "driver_stats")
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "null_entity"))
+    store.apply([entity, feature_view])
+    store.write_to_online_store(
+        "driver_stats",
+        pd.DataFrame(
+            {
+                "driver_id": [1, 2],
+                "conv_rate": [0.5, 0.25],
+                "event_timestamp": [datetime(2026, 11, 30, tzinfo=timezone.utc)] * 2,
+            }
+        ),
+    )
+
+    online = store.get_online_features(
+        features=["driver_stats:conv_rate"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": None}, {"driver_id": 2}],
+    ).to_dict()
+    assert online["driver_id"] == [1, None, 2]
+    assert online["conv_rate"] == [0.5, None, 0.25]
+
+    only_null = store.get_online_features(
+        features=["driver_stats:conv_rate"], entity_rows=[{"driver_id": None}]
+    ).to_dict()
+    assert only_null["conv_rate"] == [None]
+
+
 @pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
 def test_push_to_offline_store_with_batch_field_mapping(
     tmp_path, offline_store: str
