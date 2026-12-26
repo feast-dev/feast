@@ -16,6 +16,7 @@ from feast.permissions.auth.token_extractor import TokenExtractor
 from feast.permissions.auth.token_parser import TokenParser
 from feast.permissions.auth_model import (
     AuthConfig,
+    KubernetesAuthConfig,
     OidcAuthConfig,
 )
 from feast.permissions.security_manager import (
@@ -123,7 +124,11 @@ def init_auth_manager(
                 KubernetesTokenParser,
             )
 
-            token_parser = KubernetesTokenParser()
+            token_parser = KubernetesTokenParser(
+                enable_namespace_group_discovery=auth_config.enable_namespace_group_discovery
+                if isinstance(auth_config, KubernetesAuthConfig)
+                else True
+            )
         elif auth_type == AuthManagerType.OIDC:
             assert isinstance(auth_config, OidcAuthConfig)
             token_parser = OidcTokenParser(auth_config=auth_config)

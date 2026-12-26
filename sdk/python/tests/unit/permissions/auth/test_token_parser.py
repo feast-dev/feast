@@ -1,23 +1,37 @@
 import asyncio
+import logging
 import os
 import ssl
+import threading
 import time
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import assertpy
 import jwt
 import pytest
+from kubernetes.client.exceptions import ApiException
 from pydantic import ValidationError
 from starlette.authentication import (
     AuthenticationError,
 )
+from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
 
 from feast.permissions.auth.kubernetes_token_parser import KubernetesTokenParser
 from feast.permissions.auth.oidc_token_parser import OidcTokenParser
-from feast.permissions.auth_model import AuthConfig, OidcAuthConfig
+from feast.permissions.auth_model import (
+    AuthConfig,
+    KubernetesAuthConfig,
+    OidcAuthConfig,
+)
 from feast.permissions.client.intra_comm_authentication_client_manager import (
     IntraCommAuthClientManager,
+)
+from feast.permissions.server.utils import (
+    AuthManagerType,
+    ServerType,
+    init_auth_manager,
 )
 from feast.permissions.user import User
 
@@ -845,6 +859,281 @@ def test_oidc_default_supports_v1_tokens_against_v2_discovery(
     if isinstance(user, User):
         assertpy.assert_that(user.username).is_equal_to("client-app-id")
         assertpy.assert_that(user.roles).is_equal_to(["reader"])
+
+
+@pytest.mark.parametrize("get_only", [False, True])
+def test_k8s_namespace_groups(get_only):
+    with patch("kubernetes.config.load_incluster_config"):
+        parser = KubernetesTokenParser()
+    rbac = MagicMock()
+    parser.rbac_v1 = rbac
+
+    def binding(role, group):
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=group),
+            role_ref=SimpleNamespace(name=role),
+            subjects=[SimpleNamespace(kind="Group", name=group)],
+        )
+
+    def role(name, resources, names=None):
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name),
+            rules=[
+                SimpleNamespace(
+                    resources=resources, verbs=["get"], resource_names=names
+                )
+            ],
+        )
+
+    rbac.list_namespaced_role_binding.return_value.items = [binding("local", "team")]
+    rbac.list_cluster_role_binding.return_value.items = [
+        binding("reader", "developers"),
+        binding("reader", "analysts"),
+        binding("other", "excluded"),
+        binding("named", "operators"),
+        binding("missing", "deleted"),
+        SimpleNamespace(subjects=None),
+    ]
+    roles = {
+        "reader": role("reader", ["namespaces"]),
+        "other": role("other", ["pods"]),
+        "named": role("named", [], ["features"]),
+    }
+
+    def read_role(name):
+        if name not in roles:
+            raise ApiException(status=404)
+        return roles[name]
+
+    rbac.read_cluster_role.side_effect = read_role
+    if get_only:
+        rbac.list_cluster_role.side_effect = ApiException(status=403)
+    else:
+        rbac.list_cluster_role.return_value.items = list(roles.values())
+
+    assert parser._extract_namespace_access_groups("features") == [
+        "analysts",
+        "developers",
+        "operators",
+        "team",
+    ]
+    rbac.list_cluster_role.assert_called_once_with()
+    assert rbac.read_cluster_role.call_count == (4 if get_only else 0)
+
+
+_K8S_PARSER_LOGGER = "feast.permissions.auth.kubernetes_token_parser"
+_K8S_ROLES_URL = "/apis/rbac.authorization.k8s.io/v1/clusterroles"
+
+
+def _k8s_group_binding(role, group):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name=group),
+        role_ref=SimpleNamespace(name=role),
+        subjects=[SimpleNamespace(kind="Group", name=group)],
+    )
+
+
+def _k8s_parser_with_cluster_roles(list_error, read_errors=None):
+    """
+    Parser with one namespaced group ("team") and three ClusterRole-derived groups.
+
+    ``list_cluster_role`` raises ``list_error``; ``read_cluster_role`` raises
+    ``read_errors[name]`` and otherwise returns a role granting namespace access.
+    """
+    with patch("kubernetes.config.load_incluster_config"):
+        parser = KubernetesTokenParser()
+    rbac = MagicMock()
+    parser.rbac_v1 = rbac
+    rbac.list_namespaced_role_binding.return_value.items = [
+        _k8s_group_binding("local", "team")
+    ]
+    rbac.list_cluster_role_binding.return_value.items = [
+        _k8s_group_binding("reader", "developers"),
+        _k8s_group_binding("viewer", "analysts"),
+        _k8s_group_binding("flaky", "unlucky"),
+    ]
+    rbac.list_cluster_role.side_effect = list_error
+
+    def read_role(name):
+        if name in (read_errors or {}):
+            raise read_errors[name]
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name),
+            rules=[
+                SimpleNamespace(
+                    resources=["namespaces"], verbs=["get"], resource_names=None
+                )
+            ],
+        )
+
+    rbac.read_cluster_role.side_effect = read_role
+    return parser
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProtocolError("Connection aborted."),
+        MaxRetryError(None, _K8S_ROLES_URL),
+        ReadTimeoutError(None, _K8S_ROLES_URL, "Read timed out."),
+        ValueError("Invalid value for `rules`"),
+        ApiException(status=0, reason="SSLError"),
+        ApiException(status=500),
+    ],
+    ids=[
+        "ProtocolError",
+        "MaxRetryError",
+        "ReadTimeoutError",
+        "ValueError",
+        "ApiException-0",
+        "ApiException-500",
+    ],
+)
+def test_k8s_get_only_read_failure_keeps_other_groups(error):
+    parser = _k8s_parser_with_cluster_roles(ApiException(status=403), {"flaky": error})
+
+    assert parser._extract_namespace_access_groups("features") == [
+        "analysts",
+        "developers",
+        "team",
+    ]
+    # Every referenced role is still attempted, whichever one fails.
+    read_names = {
+        call.kwargs["name"] for call in parser.rbac_v1.read_cluster_role.call_args_list
+    }
+    assert read_names == {"reader", "viewer", "flaky"}
+    assert parser.rbac_v1.read_cluster_role.call_count == 3
+
+
+def test_k8s_get_only_all_reads_fail_keeps_role_binding_groups():
+    parser = _k8s_parser_with_cluster_roles(
+        ApiException(status=403),
+        {
+            "reader": ProtocolError("Connection aborted."),
+            "viewer": MaxRetryError(None, _K8S_ROLES_URL),
+            "flaky": ApiException(status=404),
+        },
+    )
+
+    assert parser._extract_namespace_access_groups("features") == ["team"]
+    assert parser.rbac_v1.read_cluster_role.call_count == 3
+
+
+def test_k8s_get_only_read_failure_log_levels(caplog):
+    parser = _k8s_parser_with_cluster_roles(
+        ApiException(status=403),
+        {
+            "flaky": ProtocolError("Connection aborted."),
+            "viewer": ApiException(status=404),
+        },
+    )
+
+    with caplog.at_level(logging.DEBUG, logger=_K8S_PARSER_LOGGER):
+        assert parser._extract_namespace_access_groups("features") == [
+            "developers",
+            "team",
+        ]
+
+    records = [r for r in caplog.records if r.name == _K8S_PARSER_LOGGER]
+    by_level = {
+        level: [r.getMessage() for r in records if r.levelno == level]
+        for level in (logging.DEBUG, logging.WARNING, logging.ERROR)
+    }
+    # A transport failure is visible; a missing role stays quiet.
+    assert len(by_level[logging.WARNING]) == 1
+    assert "flaky" in by_level[logging.WARNING][0]
+    assert "Connection aborted" in by_level[logging.WARNING][0]
+    assert any("viewer" in message for message in by_level[logging.DEBUG])
+    # The per-role failure is handled where it happens, not by the outer handler.
+    assert by_level[logging.ERROR] == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ApiException(status=500), ProtocolError("Connection aborted.")],
+    ids=["ApiException-500", "ProtocolError"],
+)
+def test_k8s_cluster_role_list_failure_does_not_fall_back(error):
+    parser = _k8s_parser_with_cluster_roles(error)
+
+    with pytest.raises(type(error)) as raised:
+        parser._get_cluster_roles({"reader", "viewer", "flaky"})
+    assert raised.value is error
+
+    # Only a forbidden list falls back to per-role reads.
+    assert parser._extract_namespace_access_groups("features") == ["team"]
+    parser.rbac_v1.read_cluster_role.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["default", "yaml", "env"])
+def test_k8s_service_account_discovery(monkeypatch, source):
+    env = "FEAST_KUBERNETES_ENABLE_NAMESPACE_GROUP_DISCOVERY"
+    monkeypatch.delenv(env, raising=False)
+    if source == "env":
+        monkeypatch.setenv(env, "false")
+    config = KubernetesAuthConfig(type="kubernetes")
+    if source == "yaml":
+        config = KubernetesAuthConfig(
+            type="kubernetes", enable_namespace_group_discovery=False
+        )
+    with (
+        patch("kubernetes.config.load_incluster_config"),
+        patch("feast.permissions.server.utils.set_auth_manager") as install,
+    ):
+        init_auth_manager(ServerType.REST, AuthManagerType.KUBERNETES, config)
+    parser = install.call_args.args[0].token_parser
+    parser._read_namespace_from_file = lambda: "features"
+    parser.rbac_v1 = MagicMock()
+    parser.auth_v1 = MagicMock()
+    event_loop_thread = threading.get_ident()
+    threads = []
+
+    def review(token):
+        threads.append(threading.get_ident())
+        return MagicMock(
+            status=MagicMock(
+                authenticated=True,
+                user=MagicMock(
+                    username="system:serviceaccount:apps:sa", groups=["dev"]
+                ),
+            )
+        )
+
+    def bindings(namespace):
+        threads.append(threading.get_ident())
+        if namespace == "apps":
+            return SimpleNamespace(
+                items=[
+                    SimpleNamespace(
+                        metadata=SimpleNamespace(name="binding"),
+                        subjects=[SimpleNamespace(kind="Group", name="team")],
+                    )
+                ]
+            )
+        subject = SimpleNamespace(kind="ServiceAccount", name="sa", namespace="apps")
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    subjects=[subject], role_ref=SimpleNamespace(name="reader")
+                )
+            ]
+        )
+
+    parser.auth_v1.create_token_review.side_effect = review
+    parser.rbac_v1.list_namespaced_role_binding.side_effect = bindings
+    user = asyncio.run(parser.user_details_from_access_token("token"))
+    assert user.username == "apps:sa"
+    assert user.roles == ["reader"]
+    assert user.namespaces == ["apps"]
+    assert event_loop_thread not in threads
+    if source == "default":
+        assert user.groups == ["dev", "team"]
+        parser.rbac_v1.list_cluster_role_binding.assert_called_once_with()
+        parser.rbac_v1.list_cluster_role.assert_not_called()
+    else:
+        assert user.groups == ["dev"]
+        parser.rbac_v1.list_namespaced_role_binding.assert_called_once_with("features")
+        parser.rbac_v1.list_cluster_role_binding.assert_not_called()
 
 
 # TODO RBAC: Move role bindings to a reusable fixture
