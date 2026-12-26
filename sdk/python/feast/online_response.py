@@ -160,8 +160,19 @@ class OnlineResponse:
         if type_missing:
             for name, values in result.items():
                 arrow_type = _ALL_MISSING_ARROW_TYPES.get(self._feature_types.get(name))
-                if arrow_type is not None and all(v is None for v in values):
+                if arrow_type is None:
+                    continue
+                first_valid = next((v for v in values if v is not None), None)
+                if first_valid is None:
                     result[name] = pa.nulls(len(values), type=arrow_type)
+                elif (
+                    isinstance(first_valid, list)
+                    and pa.types.is_list(arrow_type)
+                    and _first_collection_item(values) is None
+                ):
+                    # Arrow cannot infer the element type from empty or all-null
+                    # lists. Keep [] and [None] distinct from a missing row.
+                    result[name] = pa.array(values, type=arrow_type)
         return pa.Table.from_pydict(result)
 
     def to_tensor(
