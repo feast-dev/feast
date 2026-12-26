@@ -1023,11 +1023,10 @@ def _snowflake_sql_numeric_histogram(
         cnt = (row or (0,))[0]
         return {"bins": [min_val, max_val], "counts": [cnt], "bin_width": 0.0}
 
-    upper = max_val + (max_val - min_val) * 1e-10
     bin_width = (max_val - min_val) / bins
 
     query = (
-        f"SELECT WIDTH_BUCKET(CAST({q_col} AS DOUBLE), {min_val}, {upper}, {bins}) "
+        f"SELECT WIDTH_BUCKET(CAST({q_col} AS DOUBLE), {min_val}, {max_val}, {bins}) "
         f"AS bucket, COUNT(*) AS cnt "
         f"FROM {from_expression} AS _src "
         f"WHERE {q_col} IS NOT NULL AND {ts_filter} "
@@ -1039,8 +1038,9 @@ def _snowflake_sql_numeric_histogram(
 
     counts = [0] * bins
     for bucket, cnt in rows:
-        if bucket is not None and 1 <= int(bucket) <= bins:
-            counts[int(bucket) - 1] = cnt
+        # width_bucket puts max_val itself in bucket bins + 1; it belongs in the last bin.
+        if bucket is not None and int(bucket) >= 1:
+            counts[min(int(bucket), bins) - 1] += cnt
 
     bin_edges = [min_val + i * bin_width for i in range(bins + 1)]
     return {

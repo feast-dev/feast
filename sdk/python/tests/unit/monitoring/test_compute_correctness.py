@@ -652,6 +652,22 @@ class TestPostgresComputeCorrectness:
         assert results[0]["mean"] == pytest.approx(5.5, abs=1e-4)
         assert results[1]["mean"] == pytest.approx(5.0, abs=1e-4)
 
+    def test_histogram_keeps_max_of_narrow_range(self):
+        from feast.infra.offline_stores.contrib.postgres_offline_store.postgres import (
+            _sql_numeric_stats,
+        )
+
+        # Eleven values a minute apart, as large as Unix timestamps.
+        result = _sql_numeric_stats(
+            self.conn,
+            "(SELECT 1766700000 + 60 * i AS ts FROM generate_series(0, 10) AS i)",
+            ["ts"],
+            "1=1",
+            histogram_bins=5,
+        )
+
+        assert result[0]["histogram"]["counts"] == [2, 2, 2, 2, 3]
+
     def test_categorical_stats(self):
         from feast.infra.offline_stores.contrib.postgres_offline_store.postgres import (
             _sql_categorical_stats,
@@ -839,6 +855,25 @@ class TestSnowflakeComputeCorrectness:
         assert r["null_count"] == 5
         assert r["null_rate"] == pytest.approx(0.5)
         assert r["mean"] == pytest.approx(5.0, abs=1e-4)
+
+    def test_histogram_keeps_max(self):
+        from unittest.mock import MagicMock, patch
+
+        from feast.infra.offline_stores.snowflake import (
+            _snowflake_sql_numeric_histogram,
+        )
+
+        # WIDTH_BUCKET returns bins + 1 for the upper bound itself.
+        cursor = self._make_mock_cursor(fetchall_val=[(1, 4), (2, 3), (3, 1)])
+        with patch(
+            "feast.infra.offline_stores.snowflake.execute_snowflake_statement",
+            return_value=cursor,
+        ):
+            result = _snowflake_sql_numeric_histogram(
+                MagicMock(), "t", "col", "1=1", bins=2, min_val=0.0, max_val=2.0
+            )
+
+        assert result["counts"] == [4, 4]
 
     def test_categorical_stats(self):
         from unittest.mock import MagicMock, patch

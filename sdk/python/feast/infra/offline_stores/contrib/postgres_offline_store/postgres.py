@@ -1199,11 +1199,10 @@ def _sql_numeric_histogram(
             cnt = (cur.fetchone() or (0,))[0]
         return {"bins": [min_val, max_val], "counts": [cnt], "bin_width": 0.0}
 
-    upper = max_val + (max_val - min_val) * 1e-10
     bin_width = (max_val - min_val) / bins
 
     query = (
-        f"SELECT width_bucket({q_col}::float8, {min_val}, {upper}, {bins}) AS bucket, "
+        f"SELECT width_bucket({q_col}::float8, {min_val}, {max_val}, {bins}) AS bucket, "
         f"COUNT(*) AS cnt "
         f"FROM {from_expression} AS _src "
         f"WHERE {q_col} IS NOT NULL AND {ts_filter} "
@@ -1216,8 +1215,9 @@ def _sql_numeric_histogram(
 
     counts = [0] * bins
     for bucket, cnt in rows:
-        if 1 <= bucket <= bins:
-            counts[bucket - 1] = cnt
+        # width_bucket puts max_val itself in bucket bins + 1; it belongs in the last bin.
+        if bucket >= 1:
+            counts[min(bucket, bins) - 1] += cnt
 
     bin_edges = [min_val + i * bin_width for i in range(bins + 1)]
     return {
