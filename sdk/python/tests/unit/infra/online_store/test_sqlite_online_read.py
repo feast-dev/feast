@@ -1,6 +1,8 @@
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig, ValueType
 from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
@@ -118,3 +120,59 @@ def test_keyword_search_matches_first_word_without_protobuf_length_prefix() -> N
     )
 
     assert [key for _, key, _ in results] == [_entity_key(0)]
+
+
+@pytest.mark.parametrize("requested", [None, ["a"], ["a", "missing"], ["missing"], []])
+def test_online_read_respects_requested_features(tmp_path, requested) -> None:
+    config = RepoConfig(
+        project="read_projection",
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+        offline_store={"type": "dask"},
+        entity_key_serialization_version=3,
+    )
+    driver = Entity(name="driver_id", join_keys=["driver_id"])
+    view = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name="a", dtype=Int64), Field(name="b", dtype=Int64)],
+        source=FileSource(path=str(tmp_path / "unused.parquet"), timestamp_field="ts"),
+    )
+    store = SqliteOnlineStore()
+    store.update(config, [], [view], [], [driver], partial=False)
+
+    # "a" and "b" of the same entity are written at different times, so the
+    # returned timestamp shows which rows the read used.
+    a_ts = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    b_ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.online_write_batch(
+        config,
+        view,
+        [
+            (_entity_key(7), {"a": ValueProto(int64_val=42)}, a_ts, None),
+            (_entity_key(7), {"b": ValueProto(int64_val=99)}, b_ts, None),
+        ],
+        None,
+    )
+
+    rows = store.online_read(
+        config, view, [_entity_key(7), _entity_key(8), _entity_key(7)], requested
+    )
+
+    if requested is None:
+        expected = {"a": 42, "b": 99}
+    elif "a" in requested:
+        expected = {"a": 42}
+    else:
+        expected = None
+    assert rows[1] == (None, None)
+    for ts, features in (rows[0], rows[2]):
+        if expected is None:
+            assert (ts, features) == (None, None)
+        else:
+            assert features is not None
+            assert {k: v.int64_val for k, v in features.items()} == expected
+            if requested is not None:
+                assert ts == a_ts

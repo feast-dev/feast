@@ -412,6 +412,7 @@ class SqliteOnlineStore(OnlineStore):
         conn = self._get_conn(config)
         cur = conn.cursor()
 
+        selected = set(requested_features) if requested_features is not None else None
         result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
 
         serialized_entity_keys = [
@@ -444,6 +445,8 @@ class SqliteOnlineStore(OnlineStore):
             res = {}
             res_ts = None
             for _, feature_name, val_bin, ts in rows.get(entity_key_bin, []):
+                if selected is not None and feature_name not in selected:
+                    continue
                 val = ValueProto()
                 val.ParseFromString(val_bin)
                 res[feature_name] = val
