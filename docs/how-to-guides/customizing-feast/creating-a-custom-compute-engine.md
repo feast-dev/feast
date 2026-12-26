@@ -14,7 +14,7 @@ Feast comes with built-in materialization engines, e.g, `LocalComputeEngine`, an
 
 ### Guide
 
-The fastest way to add custom logic to Feast is to implement the ComputeEngine. The guide that follows will extend the `LocalProvider` with operations that print text to the console. It is up to you as a developer to add your custom code to the engine methods, but the guide below will provide the necessary scaffolding to get you started.
+The fastest way to add custom logic to Feast is to implement the ComputeEngine. The guide that follows will extend the `LocalComputeEngine` with operations that print text to the console. It is up to you as a developer to add your custom code to the engine methods, but the guide below will provide the necessary scaffolding to get you started.
 
 #### Step 1: Define an Engine class
 
@@ -28,15 +28,18 @@ from feast.feature_view import FeatureView
 from feast.batch_feature_view import BatchFeatureView
 from feast.stream_feature_view import StreamFeatureView
 from feast.infra.common.retrieval_task import HistoricalRetrievalTask
-from feast.infra.compute_engines.local.job import LocalMaterializationJob
-from feast.infra.compute_engines.base import ComputeEngine 
-from feast.infra.common.materialization_job import MaterializationTask
+from feast.infra.compute_engines.local.compute import LocalComputeEngine
+from feast.infra.common.materialization_job import (
+    MaterializationJob,
+    MaterializationTask,
+)
 from feast.infra.offline_stores.offline_store import OfflineStore, RetrievalJob
 from feast.infra.online_stores.online_store import OnlineStore
+from feast.infra.registry.base_registry import BaseRegistry
 from feast.repo_config import RepoConfig
 
 
-class MyCustomEngine(ComputeEngine):
+class MyCustomEngine(LocalComputeEngine):
     def __init__(
             self,
             *,
@@ -68,22 +71,17 @@ class MyCustomEngine(ComputeEngine):
         pass
 
     def materialize(
-        self, registry, tasks: List[MaterializationTask]
-    ) -> List[LocalMaterializationJob]:
+        self,
+        registry: BaseRegistry,
+        tasks: Union[MaterializationTask, List[MaterializationTask]],
+        **kwargs,
+    ) -> List[MaterializationJob]:
         print("Launching custom batch jobs or multithreading things is pretty easy...")
-        return [
-            self._materialize_one(
-                registry,
-                task.feature_view,
-                task.start_time,
-                task.end_time,
-                task.project,
-                task.tqdm_builder,
-            )
-            for task in tasks
-        ]
+        return super().materialize(registry, tasks, **kwargs)
 
-    def get_historical_features(self, task: HistoricalRetrievalTask) -> RetrievalJob:
+    def get_historical_features(
+        self, registry: BaseRegistry, task: HistoricalRetrievalTask
+    ) -> RetrievalJob:
         raise NotImplementedError
 ```
 
