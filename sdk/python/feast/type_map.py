@@ -24,6 +24,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Dict,
+    Iterable,
     Iterator,
     List,
     Optional,
@@ -1366,7 +1367,7 @@ def _python_value_to_proto_value(
             else:
                 if isinstance(value, str):
                     value = json.loads(value)
-                if not isinstance(value, list):
+                if not isinstance(value, (list, np.ndarray)):
                     raise TypeError(
                         f"Expected list for MAP_LIST type, got {type(value).__name__}: {value!r}"
                     )
@@ -1558,11 +1559,14 @@ def _python_dict_to_map_proto(python_dict: Dict[str, Any]) -> Map:
     return map_proto
 
 
-def _python_list_to_map_list_proto(python_list: List[Dict[str, Any]]) -> MapList:
-    """Convert a Python list of dictionaries to a MapList proto message."""
+def _python_list_to_map_list_proto(python_list: Iterable[Any]) -> MapList:
+    """Convert a list of dictionaries, or of key/value pairs, to a MapList proto."""
     map_list_proto = MapList()
 
     for item in python_list:
+        if _is_key_value_pairs(item):
+            # An element of an Arrow list<map> column arrives as key/value pairs.
+            item = {key: value for key, value in item}
         if isinstance(item, dict):
             map_proto = _python_dict_to_map_proto(item)
             map_list_proto.val.append(map_proto)
