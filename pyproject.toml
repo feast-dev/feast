@@ -54,7 +54,7 @@ dependencies = [
 aerospike = [
     "aerospike>=19.0.0,<20.0.0",
 ]
-aws = ["boto3>=1.38.27", "fsspec>=2024.1.0", "aiobotocore>=2"]
+aws = ["boto3>=1.38.27", "fsspec>=2026.6.0", "aiobotocore>=2"]
 azure = [
     "azure-storage-blob>=0.37.0",
     "azure-identity>=1.6.1",
@@ -85,7 +85,7 @@ gcp = [
     "google-cloud-datastore>=2.16.0,<3",
     "google-cloud-storage>=1.34.0,<3",
     "google-cloud-bigtable>=2.11.0,<3",
-    "fsspec>=2024.1.0",
+    "fsspec>=2026.6.0",
 ]
 ge = ["great_expectations>=0.15.41,<1"]
 glide = ["valkey-glide-sync>=2.5,<3"]
@@ -105,7 +105,7 @@ k8s = ["kubernetes"]
 image = [
     "feast[pytorch]",
     "timm>=0.6.0",
-    "Pillow>=8.0.0",
+    "Pillow>=13.0.0",
     "scikit-learn>=1.0.0",
 ]
 milvus = [
@@ -137,14 +137,17 @@ pytorch = ["torch>=2.7.0", "torchvision>=0.22.1"]
 pinecone = ["pinecone>=5.0,<6.0"]
 qdrant = ["qdrant-client>=1.12.0"]
 rag = [
-    "transformers>=4.36.0",
-    "datasets>=3.6.0",
+    "transformers>=5.25.0",
+    "datasets>=5.2.0",
     "sentence-transformers>=3.0.0",
 ]
 ray = [
-'ray>=2.47.0',
-'codeflare-sdk>=0.31.1',
-"datasets>=3.6.0",
+    "ray>=2.58.2",
+    "datasets>=5.2.0",
+]
+ray-kuberay = [
+    "ray",
+    "codeflare-sdk>=0.31.1",
 ]
 redis = [
     "redis>=4.2.2,<8",
@@ -153,10 +156,11 @@ redis = [
 scylladb = ["scylla-driver>=3.28.0,<4"]
 singlestore = ["singlestoredb<1.8.0"]
 snowflake = [
-    "snowflake-connector-python[pandas]>=3.7,<5",
+    # 5.4.0 clears the remaining Safety findings for the connector.
+    "snowflake-connector-python[pandas]>=5.4.0",
 ]
 sqlite_vec = ["sqlite-vec==v0.1.6"]
-mcp = ["fastapi_mcp", "mcp>=1.0,<1.30"]
+mcp = ["fastapi_mcp", "mcp>=1.30.0,<2.0"]
 # Runtime dependencies of the standalone `feast mcp` server (feast.mcp), which
 # proxies to a running feature server / registry server. Deliberately separate
 # from the `mcp` extra above: that one powers the in-process fastapi_mcp
@@ -172,12 +176,12 @@ mlflow = ["mlflow>=2.10.0"]
 # feast.context exact token counts with OpenAI's encodings (o200k_base needs 0.7).
 llm-openai = ["tiktoken>=0.7.0,<1"]
 # feast.context exact token counts with Hugging Face tokenizers.
-llm-hf = ["transformers>=4.36.0"]
+llm-hf = ["transformers>=5.25.0"]
 
 dbt = ["dbt-artifacts-parser"]
 
 test = [
-    "pytest>=6.0.0,<8",
+    "pytest>=9.0.3",
     "pytest-xdist>=3.8.0",
     "pytest-cov>=5.0.0",
     "pytest-timeout==1.4.2",
@@ -186,7 +190,7 @@ test = [
     "pytest-mock==1.10.4",
     "pytest-env",
     "pytest-benchmark>=3.4.1,<4",
-    "pytest-asyncio<=0.24.0",
+    "pytest-asyncio>=1.3.0,<2",
     "py>=1.11.0",
     "testcontainers>=4.15.0rc2",
     "minio==7.2.11",
@@ -213,7 +217,12 @@ ci = [
     "urllib3>=2.6.3,<3",
     "psutil==5.9.0",
     "pytest-cov",
-    "Sphinx>4.0.0,<7",
+    # Keep Sphinx/docutils out of the CI lockfiles scanned by Safety. Older
+    # Sphinx (needed on Python <3.13) caps docutils below the fixed 0.23.1 line.
+    # Install docs deps via the `docs` extra / Read the Docs requirements instead.
+    "filelock>=4.3.0",
+    # ply 3.11 introduces CVE-2025-56005 (picklefile); Safety reports no fix above 3.10.
+    "ply<3.11",
     "sqlglot[rs]>=23.4",
     "pre-commit<3.3.2",
     "assertpy==1.1",
@@ -231,7 +240,12 @@ ci = [
 ]
 nlp = ["feast[docling, image, milvus, pytorch, rag]"]
 dev = ["feast[ci]"]
-docs = ["feast[ci]"]
+docs = [
+    "feast[ci]",
+    "Sphinx>7.0.0,<9.1; python_version < '3.13'",
+    "Sphinx>=9.2.0; python_version >= '3.13'",
+    "docutils>=0.23.2; python_version >= '3.13'",
+]
 # used for the 'feature-server' container image build
 minimal = ["feast[aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry, grpcio, k8s, duckdb, mcp, milvus, mcp-server]"]
 setuptools = [
@@ -306,8 +320,20 @@ exclude = [
 dev = [
     "pytest-xdist>=3.8.0",
 ]
+ci = ["pytest-asyncio"]
+docs = ["pytest-asyncio"]
 
 [tool.uv]
+# Limit CI lock resolution to Pythons we test (3.11–3.13). Do not encode that
+# as requires-python — users should still be able to install Feast on newer
+# Pythons when their chosen extras resolve. Without this, `uv pip compile
+# --universal` explores 3.14+ marker splits and hits impossible
+# datasets/snowflake pyarrow intersections in the CI extra.
+environments = [
+    "python_full_version >= '3.11' and python_full_version < '3.12'",
+    "python_full_version >= '3.12' and python_full_version < '3.13'",
+    "python_full_version >= '3.13' and python_full_version < '3.14'",
+]
 conflicts = [
     [
         { extra = "flink" },
@@ -325,6 +351,26 @@ conflicts = [
         { extra = "flink" },
         { extra = "docs" },
     ],
+    [
+        { extra = "flink" },
+        { extra = "nlp" },
+    ],
+    [
+        { extra = "flink" },
+        { extra = "rag" },
+    ],
+    [
+        { extra = "flink" },
+        { extra = "ray" },
+    ],
+    [
+        { extra = "ci" },
+        { extra = "ray-kuberay" },
+    ],
+    [
+        { extra = "ray" },
+        { extra = "ray-kuberay" },
+    ],
 ]
 
 # Pixi configuration
@@ -341,6 +387,11 @@ feast = { path = ".", editable = true, extras = ["duckdb", "delta", "grpcio", "t
 [tool.pixi.feature.duckdb-tests.tasks]
 install-delta-extension = "python -c \"import duckdb; duckdb.connect().install_extension('delta')\""
 test = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+
+# Ray does not publish wheels for every Python version supported by Feast.
+# Keep the Ray test environment on Python 3.13 until compatible wheels are available.
+[tool.pixi.feature.ray-tests.dependencies]
+python = "3.13.*"
 
 [tool.pixi.feature.ray-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["ray", "delta", "grpcio", "test"] }
@@ -361,7 +412,8 @@ test-ci = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/p
 
 [tool.pixi.environments]
 duckdb-tests = ["py311", "duckdb-tests"]
-ray-tests = ["py311", "ray-tests"]
+# Isolate Ray dependencies and restrict execution to platforms with supported Ray wheels.
+ray-tests = { features = ["ray-tests"], solve-group = "ray-tests", platforms = ["linux-64", "osx-arm64"] } 
 registration-tests = ["py311", "registration-tests"]
 
 [tool.coverage.run]

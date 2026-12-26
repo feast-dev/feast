@@ -1,0 +1,63 @@
+version: "3.0"
+
+scanning-settings:
+  max-depth: 8
+  exclude:
+    - "**/.git/**"
+    - "**/node_modules/**"
+    - "**/.venv/**"
+    - "**/ui/**"
+
+report:
+  dependency-vulnerabilities:
+    enabled: true
+    auto-ignore-in-report:
+      python:
+        environment-results: true
+        unpinned-requirements: true
+      cvss-severity: []
+      vulnerabilities:
+        # Latest Pillow (13.0.0) is still listed as affected; no fixed release yet.
+        SFTY-20261222-34975:
+          reason: No fixed Pillow release yet (last_affected includes 13.0.0)
+          expires: "2026-06-01"
+        # orjson 3.13.0 has no fixed release for these CVEs.
+        SFTY-20261208-43620:
+          reason: No fixed orjson release yet (last_affected includes 3.13.0)
+          expires: "2026-06-01"
+        SFTY-20261210-15911:
+          reason: No fixed orjson release yet (last_affected includes 3.13.0)
+          expires: "2026-06-01"
+        SFTY-20261210-31781:
+          reason: No fixed orjson release yet (last_affected includes 3.13.0)
+          expires: "2026-06-01"
+        SFTY-20261210-42319:
+          reason: No fixed orjson release yet (last_affected includes 3.13.0)
+          expires: "2026-06-01"
+        "73884":
+          reason: No fixed orjson release yet (last_affected includes 3.13.0)
+          expires: "2026-06-01"
+        # Long-standing Ray advisory; current Ray 2.61.0 is listed among safe versions.
+        "65189":
+          reason: Ray client usage; 2.61.0 is listed as a version with no known vulns
+          expires: "2026-06-01"
+        # Safety lists 3.19.0 both as affected and as a fixed version for this ID.
+        SFTY-20240604-95861:
+          reason: MLflow 3.19.0 is listed among versions with no known vulnerabilities
+          expires: "2026-06-01"
+
+fail-scan-with-exit-code:
+  dependency-vulnerabilities:
+    enabled: true
+    fail-on-any-of:
+      cvss-severity:
+        - critical
+        - high
+        - medium
+        - low
+        - unknown
+
+security-updates:
+  dependency-vulnerabilities:
+    auto-security-updates-limit:
+      - patch

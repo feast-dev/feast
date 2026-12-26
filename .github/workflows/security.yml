@@ -47,6 +47,14 @@ jobs:
   safety:
     name: Dependency Security Scan
     runs-on: ubuntu-latest
+    env:
+      SAFETY_API_KEY: ${{ secrets.SAFETY_API_KEY }}
+      # The action declares this for its Docker container, but act currently
+      # omits it when starting the image. Keep the version explicit so local
+      # workflow runs do not fail under `set -u` in the action entrypoint.
+      SAFETY_ACTION_VERSION: 1.0.0
+      SAFETY_ACTION_OUTPUT_FORMAT: screen
+      SAFETY_ACTION_ARGS: --detailed-output
     permissions:
       contents: read
 
@@ -54,21 +62,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: pyproject.toml
-
-      - name: Install project dependencies and safety
+      - name: Require Safety API key
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
         run: |
-          pip install safety
-          pip install -e ".[ci]" || pip install -e .
+          if [ -z "$SAFETY_API_KEY" ]; then
+            echo "::error::SAFETY_API_KEY is required for non-interactive Safety scans. Add it as a repository or organization Actions secret."
+            exit 1
+          fi
 
       - name: Run safety scan
-        continue-on-error: true
-        run: safety scan --output json
+        if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && env.SAFETY_API_KEY != ''
+        uses: pyupio/safety-action@v1
+        with:
+          api-key: ${{ env.SAFETY_API_KEY }}
+          output-format: screen
+          args: --detailed-output
 
   govulncheck:
     name: Go Vulnerability Check (${{ matrix.module }})
