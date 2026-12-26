@@ -44,7 +44,7 @@
     "reactflow": "^11.11.4",
     "tslib": "^2.9.1",
     "use-query-params": "^2.2.2",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   },
   "scripts": {
     "start": "npm run generate-protos && node scripts/start.js",
