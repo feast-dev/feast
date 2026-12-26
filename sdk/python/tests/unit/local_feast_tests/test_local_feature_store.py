@@ -31,7 +31,7 @@ from feast.project import Project
 from feast.repo_config import MaterializationConfig, RegistryConfig, RepoConfig
 from feast.repo_contents import RepoContents
 from feast.saved_dataset import SavedDataset
-from feast.stream_feature_view import stream_feature_view
+from feast.stream_feature_view import StreamFeatureView, stream_feature_view
 from feast.transformation.pandas_transformation import PandasTransformation
 from feast.types import (
     Array,
@@ -824,6 +824,51 @@ def test_apply_conflicting_feature_view_names(feature_store_with_local_registry)
     assert "Feature view names must be case-insensitively unique" in str(exc_info.value)
 
     feature_store_with_local_registry.teardown()
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_materialize_odfv_with_stream_feature_view_source(
+    feature_store_with_local_registry, simple_dataset_1, incremental
+):
+    store = feature_store_with_local_registry
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        e = Entity(name="id", join_keys=["id_join_key"])
+        stream_view = StreamFeatureView(
+            name="stream_view",
+            entities=[e],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=PushSource(name="push_source", batch_source=file_source),
+            ttl=timedelta(days=1),
+        )
+
+        def double(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": inputs["int64_col"] * 2})
+
+        odfv = OnDemandFeatureView(
+            name="doubled_view",
+            entities=[e],
+            sources=[stream_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+            feature_transformation=PandasTransformation(
+                udf=double, udf_string="double"
+            ),
+            write_to_online_store=True,
+        )
+        store.apply([e, stream_view, odfv])
+
+        end_date = datetime.now(timezone.utc)
+        if incremental:
+            store.materialize_incremental(end_date)
+        else:
+            store.materialize(end_date - timedelta(days=1), end_date)
+
+        response = store.get_online_features(
+            features=["doubled_view:doubled"],
+            entity_rows=[{"id_join_key": 1}, {"id_join_key": 2}],
+        ).to_dict()
+        assert response["doubled"] == [2, 4]
+
+        store.teardown()
 
 
 @pytest.mark.parametrize(

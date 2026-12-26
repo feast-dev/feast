@@ -80,6 +80,7 @@ from feast.feature_view import (
     FeatureView,
     FeatureViewState,
 )
+from feast.feature_view_utils import get_source_feature_views
 from feast.filter_models import ComparisonFilter, CompoundFilter, convert_dict_to_filter
 from feast.inference import (
     update_data_sources_with_inferred_event_timestamp_col,
@@ -2523,10 +2524,7 @@ class FeatureStore:
         source_features_from_projections = []
         all_join_keys = set()
         entity_timestamp_col_names = set()
-        source_fvs = {
-            self._get_feature_view(p.name)
-            for p in feature_view.source_feature_view_projections.values()
-        }
+        source_fvs = get_source_feature_views(self, feature_view)
 
         for source_fv in source_fvs:
             all_join_keys.update(source_fv.join_keys)
@@ -2835,10 +2833,7 @@ class FeatureStore:
             for feature_view in feature_views_to_materialize:
                 if isinstance(feature_view, OnDemandFeatureView):
                     if feature_view.write_to_online_store:
-                        source_fvs = {
-                            self._get_feature_view(p.name)
-                            for p in feature_view.source_feature_view_projections.values()
-                        }
+                        source_fvs = get_source_feature_views(self, feature_view)
                         max_ttl = timedelta(0)
                         for fv in source_fvs:
                             if fv.ttl and fv.ttl > max_ttl:
