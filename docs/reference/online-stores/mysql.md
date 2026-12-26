@@ -50,6 +50,28 @@ online_store:
 ```
 {% endcode %}
 
+## Batched multi-feature-view reads
+
+Each feature view is stored in its own table. When a request spans several feature views, they are all read with a single `UNION ALL` statement. Without batching, the store runs one query per entity key for every feature view, so a request for 10 feature views and 5 entities costs **1** query instead of 50.
+
+Requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one feature view at a time instead, because the single statement returns the rows of every view at once and its peak memory grows with the number of views. A single-view request is never batched. Set `max_batched_result_rows: 0` to turn batching off.
+
+{% code title="feature_store.yaml" %}
+```yaml
+project: my_feature_repo
+registry: data/registry.db
+provider: local
+online_store:
+    type: mysql
+    host: DB_HOST
+    port: DB_PORT
+    database: DB_NAME
+    user: DB_USERNAME
+    password: DB_PASSWORD
+    max_batched_result_rows: 2048  # set to 0 to read one feature view at a time
+```
+{% endcode %}
+
 ## Functionality Matrix
 
 The set of functionality supported by online stores is described in detail [here](overview.md#functionality).

@@ -1,14 +1,25 @@
 from __future__ import absolute_import
 
+from collections import defaultdict
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import pymysql
-from pydantic import StrictStr
+from pydantic import NonNegativeInt, StrictStr
 from pymysql.connections import Connection
 from pymysql.cursors import Cursor
 
-from feast import Entity, FeatureView, RepoConfig
+from feast import Entity, FeatureView, RepoConfig, utils
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.helpers import compute_table_id
 from feast.infra.online_stores.online_store import OnlineStore
@@ -16,6 +27,23 @@ from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import FeastConfigBaseModel
 from feast.utils import to_naive_utc
+
+# Default for ``max_batched_result_rows``: the largest request, measured as entity
+# rows x feature views, that is read in one batched statement. The batched result
+# holds every feature view's rows at once, so its peak memory grows with the number
+# of views. Past the limit the generic path is used instead, which reads and
+# releases a single view at a time. Same default as the other batching stores.
+MAX_BATCHED_RESULT_ROWS = 2048
+
+
+class _BatchedRead(NamedTuple):
+    """One feature view's share of a batched online read."""
+
+    table: FeatureView
+    requested_features: List[str]
+    keys: List[str]
+    idxs: Tuple[List[int], ...]
+    output_len: int
 
 
 class MySQLOnlineStoreConfig(FeastConfigBaseModel):
@@ -33,6 +61,9 @@ class MySQLOnlineStoreConfig(FeastConfigBaseModel):
     port: Optional[int] = None
     batch_write: Optional[bool] = False
     batch_size: Optional[int] = None
+    max_batched_result_rows: NonNegativeInt = MAX_BATCHED_RESULT_ROWS
+    """Largest request, as entity rows x feature views, read in one batched statement.
+    Set to 0 to always read one feature view at a time."""
 
 
 class MySQLOnlineStore(OnlineStore):
@@ -233,6 +264,148 @@ class MySQLOnlineStore(OnlineStore):
                 result.append((res_ts, res))
         return result
 
+    def _read_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Read every requested feature view with a single statement.
+
+        The generic path runs one query per entity key for each feature view. Each
+        feature view lives in its own table here, so the reads can be combined with
+        UNION ALL and split apart again afterwards.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return super()._read_features_per_fv(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+
+        # Feature views can be keyed on different entities, so the keys are resolved
+        # per view rather than shared.
+        reads = []
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            keys = [
+                # The same key online_read looks up, whatever version is configured.
+                serialize_entity_key(
+                    entity_key,
+                    entity_key_serialization_version=3,
+                ).hex()
+                for entity_key in utils._get_entity_key_protos(table_entity_values)
+            ]
+            reads.append(
+                _BatchedRead(table, requested_features, keys, idxs, output_len)
+            )
+
+        # One bucket per feature view, mapping an entity key to its feature rows.
+        buckets: List[Dict[str, List[Tuple]]] = [defaultdict(list) for _ in reads]
+        query, params = self._construct_batched_query_and_params(config, reads)
+        if query:
+            with self._get_conn(config).cursor() as cur:
+                cur.execute(query, params)
+                for tag, entity_key, feature_name, val_bin, ts in cur:
+                    buckets[tag][entity_key].append((feature_name, val_bin, ts))
+
+        for read, bucket in zip(reads, buckets):
+            utils._populate_response_from_feature_data(
+                read.requested_features,
+                self._rows_from_bucket(read, bucket),
+                read.idxs,
+                online_features_response,
+                full_feature_names,
+                read.table,
+                read.output_len,
+                include_feature_view_version_metadata,
+            )
+
+    @staticmethod
+    def _should_batch(
+        config: RepoConfig, grouped_refs: List, join_key_values: Dict
+    ) -> bool:
+        """Whether to read this request's feature views in one batched statement.
+
+        The size is estimated from the request shape: the number of entity rows is
+        an upper bound on the unique keys any one view will read. See
+        :data:`MAX_BATCHED_RESULT_ROWS`.
+        """
+        if len(grouped_refs) < 2:
+            return False
+        entity_rows = max(
+            (len(values) for values in join_key_values.values()), default=0
+        )
+        limit = config.online_store.max_batched_result_rows
+        return entity_rows * len(grouped_refs) <= limit
+
+    @staticmethod
+    def _construct_batched_query_and_params(
+        config: RepoConfig, reads: List[_BatchedRead]
+    ) -> Tuple[str, List[str]]:
+        """UNION ALL the per feature view reads into one statement.
+
+        Each branch selects a constant tag, since two feature views can return the
+        same entity key and feature name. A view with no keys or no features to look
+        up has no branch; the query is empty if that holds for every view.
+        """
+        versioning = config.registry.enable_online_feature_view_versioning
+        branches: List[str] = []
+        params: List[str] = []
+        for tag, read in enumerate(reads):
+            if not read.keys or not read.requested_features:
+                continue
+            # MySQL refuses a UNION of columns whose collations differ, which tables
+            # created under different server defaults have. Hence the explicit one.
+            # The feature filter uses the converted column to stay out of the index
+            # range: MySQL plans two IN lists as keys x features ranges, and scans the
+            # whole table once those exceed range_optimizer_max_mem_size.
+            branches.append(
+                f"SELECT {tag} AS fv_tag, "
+                "CONVERT(entity_key USING utf8mb4) COLLATE utf8mb4_bin AS entity_key, "
+                "CONVERT(feature_name USING utf8mb4) COLLATE utf8mb4_bin AS feature_name, "
+                "value, event_ts "
+                f"FROM {_table_id(config.project, read.table, versioning)} "
+                f"WHERE entity_key IN ({_placeholders(read.keys)}) "
+                "AND CONVERT(feature_name USING utf8mb4) COLLATE utf8mb4_bin "
+                f"IN ({_placeholders(read.requested_features)})"
+            )
+            params.extend(read.keys)
+            params.extend(read.requested_features)
+        return " UNION ALL ".join(branches), params
+
+    @staticmethod
+    def _rows_from_bucket(
+        read: _BatchedRead, bucket: Dict[str, List[Tuple]]
+    ) -> List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]:
+        """Build what online_read returns for one view, in the order of its keys."""
+        # SQL compares names by collation, and even utf8mb4_bin ignores trailing
+        # spaces. Compare exactly, as online_read does.
+        selected = set(read.requested_features)
+        result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
+        for key in read.keys:
+            res: Dict[str, ValueProto] = {}
+            res_ts: Optional[datetime] = None
+            for feature_name, val_bin, ts in bucket.get(key, ()):
+                if feature_name not in selected:
+                    continue
+                val = ValueProto()
+                val.ParseFromString(val_bin)
+                res[feature_name] = val
+                res_ts = ts
+            result.append((res_ts, res) if res else (None, None))
+        return result
+
     def update(
         self,
         config: RepoConfig,
@@ -293,6 +466,10 @@ class MySQLOnlineStore(OnlineStore):
                 _drop_all_version_tables(cur, project, table)
             else:
                 _drop_table_and_index(cur, _table_id(project, table))
+
+
+def _placeholders(values: Sequence[str]) -> str:
+    return ", ".join(["%s"] * len(values))
 
 
 def _upsert_sql(table_name: str) -> str:
