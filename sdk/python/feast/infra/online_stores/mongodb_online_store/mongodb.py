@@ -211,10 +211,11 @@ class MongoDBOnlineStore(OnlineStore):
         1. Serializes the entity key to bytes using ``serialize_entity_key``.
         2. Converts every ``ValueProto`` feature value to its native Python type
            via ``feast_value_type_to_python_type``.
-        3. Constructs a ``$set`` update document that writes feature values under
+        3. Constructs a ``$set`` update that writes feature values under
            ``features.<feature_view_name>.<feature_name>``, the per-view event
            timestamp under ``event_timestamps.<feature_view_name>``, and the
-           row-level ``created_timestamp``.
+           row-level ``created_timestamp``. The row is only applied when its event
+           timestamp is not older than the one stored for the feature view.
         4. Wraps that in a ``UpdateOne`` with ``upsert=True`` so that existing
            entity documents are updated in-place and new ones are created on first
            write.
@@ -229,17 +230,49 @@ class MongoDBOnlineStore(OnlineStore):
                 entity_key,
                 entity_key_serialization_version=config.entity_key_serialization_version,
             )
-            feature_updates = {
-                f"features.{table.name}.{field}": feast_value_type_to_python_type(val)
+            features = {
+                field: feast_value_type_to_python_type(val)
                 for field, val in proto_values.items()
             }
-            update = {
-                "$set": {
-                    **feature_updates,
-                    f"event_timestamps.{table.name}": event_timestamp,
-                    "created_timestamp": created_timestamp,
-                },
-            }
+            features_path = f"features.{table.name}"
+            event_ts_path = f"event_timestamps.{table.name}"
+            # A late or backfilled row must not roll the feature view back to an older
+            # value. The check is part of the update, so it is atomic per document and
+            # holds for unordered batches. A missing timestamp sorts before any date,
+            # so the first write of a feature view always applies.
+            is_current = {"$gte": [event_timestamp, f"${event_ts_path}"]}
+            update = [
+                {
+                    "$set": {
+                        features_path: {
+                            "$cond": [
+                                is_current,
+                                {
+                                    "$mergeObjects": [
+                                        f"${features_path}",
+                                        {"$literal": features},
+                                    ]
+                                },
+                                f"${features_path}",
+                            ]
+                        },
+                        event_ts_path: {
+                            "$cond": [
+                                is_current,
+                                event_timestamp,
+                                f"${event_ts_path}",
+                            ]
+                        },
+                        "created_timestamp": {
+                            "$cond": [
+                                is_current,
+                                created_timestamp,
+                                "$created_timestamp",
+                            ]
+                        },
+                    }
+                }
+            ]
             ops.append(
                 UpdateOne(
                     filter={"_id": entity_id},

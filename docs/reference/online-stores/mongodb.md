@@ -127,7 +127,7 @@ The "created_timestamp" marks when the entity was materialized.
 
 * **`_id` field**: Uses the serialized entity key (bytes) as the primary key for efficient lookups
 * **Nested features**: Features are organized by feature view name, allowing multiple feature views per entity
-* **Event timestamps**: Stored per feature view to track when each feature set was last updated
+* **Event timestamps**: Stored per feature view to track when each feature set was last updated. A write whose event timestamp is older than the stored one is skipped, so a late push or a backfill doesn't replace newer values
 * **Created timestamp**: Global timestamp for the entire document
 
 ### Indexes
