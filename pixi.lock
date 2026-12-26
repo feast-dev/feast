@@ -7224,7 +7224,7 @@ packages:
   - babel==2.18.0 ; extra == 'docs'
   - certifi==2026.4.22 ; extra == 'docs'
   - charset-normalizer==3.4.7 ; extra == 'docs'
-  - docutils==0.22.4 ; extra == 'docs'
+  - docutils==0.23.2 ; extra == 'docs'
   - idna==3.13 ; extra == 'docs'
   - imagesize==2.0.0 ; extra == 'docs'
   - iniconfig==2.3.0 ; extra == 'docs'
