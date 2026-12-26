@@ -98,21 +98,26 @@ class HbaseOnlineStore(OnlineStore):
         project = config.project
         table_name = self._table_id(project, table)
 
-        pending: Dict[bytes, Tuple[Optional[int], Dict[str, Any]]] = {}
+        # Group writes by event timestamp (ms) so HBase cell-timestamp ordering
+        # atomically resolves concurrent and out-of-order writes per row via
+        # mutateRowsTs without a read-before-write race.
+        batches_by_ts: Dict[Optional[int], Dict[bytes, Dict[str, Any]]] = {}
         for entity_key, values, timestamp, created_ts in data:
             row_key = self._hbase_row_key(
                 entity_key,
                 feature_view_name=table.name,
                 config=config,
             )
-            event_ts_sec: Optional[int] = None
+            event_ts_ms: Optional[int] = None
             values_dict: Dict[str, Any] = {}
             for feature_name, val in values.items():
                 values_dict[HbaseConstants.get_col_from_feature(feature_name)] = (
                     val.SerializeToString()
                 )
             if isinstance(timestamp, datetime):
-                event_ts_sec = int(utils.make_tzaware(timestamp).timestamp())
+                ts_utc = utils.make_tzaware(timestamp)
+                event_ts_sec = int(ts_utc.timestamp())
+                event_ts_ms = event_ts_sec * 1000 + ts_utc.microsecond // 1000
                 values_dict[HbaseConstants.DEFAULT_EVENT_TS] = struct.pack(
                     ">L", event_ts_sec
                 )
@@ -127,34 +132,15 @@ class HbaseOnlineStore(OnlineStore):
                 else:
                     values_dict[HbaseConstants.DEFAULT_CREATED_TS] = created_ts
 
-            prev_pending = pending.get(row_key)
-            if (
-                prev_pending is not None
-                and prev_pending[0] is not None
-                and event_ts_sec is not None
-                and event_ts_sec < prev_pending[0]
-            ):
-                continue
-            pending[row_key] = (event_ts_sec, values_dict)
+            row_values = batches_by_ts.setdefault(event_ts_ms, {}).setdefault(
+                row_key, {}
+            )
+            row_values.update(values_dict)
 
-        event_ts_col = HbaseConstants.DEFAULT_EVENT_TS.encode("utf-8")
-        existing_rows = dict(hbase.rows(table_name, row_keys=list(pending)))
-
-        b = hbase.batch(table_name)
-        has_writes = False
-        for row_key, (event_ts_sec, values_dict) in pending.items():
-            existing_row = existing_rows.get(row_key)
-            if (
-                existing_row is not None
-                and event_ts_sec is not None
-                and event_ts_col in existing_row
-            ):
-                existing_ts = struct.unpack(">L", existing_row[event_ts_col])[0]
-                if event_ts_sec < existing_ts:
-                    continue
-            b.put(row_key, values_dict)
-            has_writes = True
-        if has_writes:
+        for event_ts_ms, rows_to_write in batches_by_ts.items():
+            b = hbase.batch(table_name, timestamp=event_ts_ms)
+            for row_key, values_dict in rows_to_write.items():
+                b.put(row_key, values_dict)
             b.send()
 
         if progress:

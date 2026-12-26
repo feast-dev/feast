@@ -89,15 +89,16 @@ class HBaseConnector:
         with self.pool.connection() as conn:
             return bytes(table_name, "utf-8") in conn.tables()
 
-    def batch(self, table_name: str):
+    def batch(self, table_name: str, timestamp: Optional[int] = None):
         """
         Returns a "Batch" instance that can be used for mass data manipulation in the hbase table.
 
         Arguments:
             table_name: Name of the Hbase table.
+            timestamp: Optional cell timestamp in milliseconds to apply to mutations in the batch.
         """
         with self.pool.connection() as conn:
-            return conn.table(table_name).batch()
+            return conn.table(table_name).batch(timestamp=timestamp)
 
     def put(self, table_name: str, row_key: str, data: dict):
         """
