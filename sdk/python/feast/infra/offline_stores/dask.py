@@ -124,7 +124,8 @@ class DaskRetrievalJob(RetrievalJob):
     def _to_arrow_internal(self, timeout: Optional[int] = None):
         # Only execute the evaluation function to build the final historical retrieval dataframe at the last moment.
         df = self.evaluation_function().compute()
-        return pyarrow.Table.from_pandas(df)
+        named = any(name is not None for name in df.index.names)
+        return pyarrow.Table.from_pandas(df, preserve_index=None if named else False)
 
     def persist(
         self,
@@ -491,8 +492,8 @@ class DaskOfflineStore(OfflineStore):
                 if created_timestamp_column
                 else [timestamp_field]
             )
-            columns_to_extract = set(
-                join_key_columns + feature_name_columns + ts_columns
+            columns_to_extract = list(
+                dict.fromkeys(join_key_columns + feature_name_columns + ts_columns)
             )
             if join_key_columns:
                 df = df.drop_duplicates(
@@ -500,10 +501,10 @@ class DaskOfflineStore(OfflineStore):
                 )
             else:
                 df[DUMMY_ENTITY_ID] = DUMMY_ENTITY_VAL
-                columns_to_extract.add(DUMMY_ENTITY_ID)
+                columns_to_extract.append(DUMMY_ENTITY_ID)
 
             if feature_name_columns:
-                df = df[list(columns_to_extract)]
+                df = df[columns_to_extract]
 
             return df.persist()
 
@@ -616,16 +617,16 @@ class DaskOfflineStore(OfflineStore):
                 if created_timestamp_column
                 else [timestamp_field]
             )
-            columns_to_extract = set(
-                join_key_columns + feature_name_columns + ts_columns
+            columns_to_extract = list(
+                dict.fromkeys(join_key_columns + feature_name_columns + ts_columns)
             )
             if not join_key_columns:
                 df[DUMMY_ENTITY_ID] = DUMMY_ENTITY_VAL
-                columns_to_extract.add(DUMMY_ENTITY_ID)
+                columns_to_extract.append(DUMMY_ENTITY_ID)
             # TODO: Decides if we want to field mapping for pull_latest_from_table_or_query
             # This is default for other offline store.
             if feature_name_columns:
-                df = df[list(columns_to_extract)]
+                df = df[columns_to_extract]
 
             return df.persist()
 
