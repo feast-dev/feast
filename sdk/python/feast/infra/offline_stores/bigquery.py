@@ -58,7 +58,7 @@ from feast.monitoring.monitoring_utils import (
     MON_TABLE_FEATURE_SERVICE,
     MON_TABLE_FEATURE_VIEW,
     MON_TABLE_JOB,
-    empty_categorical_metric,
+    all_null_categorical_metric,
     empty_numeric_metric,
     monitoring_table_meta,
     normalize_monitoring_row,
@@ -1193,7 +1193,11 @@ LIMIT {int(top_n)}
     job.result()
     rows = list(job)
     if not rows:
-        return empty_categorical_metric(col_name)
+        count_query = (
+            f"SELECT COUNT(*) FROM {from_expression} AS _src WHERE {ts_filter}"
+        )
+        row_count = list(client.query(count_query).result())[0][0]
+        return all_null_categorical_metric(col_name, row_count)
     row_count = rows[0]["row_count"]
     null_count = rows[0]["null_count"]
     unique_count = rows[0]["unique_count"]

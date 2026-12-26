@@ -47,7 +47,7 @@ from feast.monitoring.monitoring_utils import (
     MON_TABLE_FEATURE_SERVICE,
     MON_TABLE_FEATURE_VIEW,
     MON_TABLE_JOB,
-    empty_categorical_metric,
+    all_null_categorical_metric,
     empty_numeric_metric,
     monitoring_table_meta,
     normalize_monitoring_row,
@@ -960,7 +960,12 @@ def _redshift_sql_categorical_stats(
 
     rows = _redshift_execute_fetch_rows(config, query)
     if not rows:
-        return empty_categorical_metric(col_name)
+        count_query = (
+            f"SELECT COUNT(*) FROM {from_expression} AS _src WHERE {ts_clause}"
+        )
+        count_rows = _redshift_execute_fetch_rows(config, count_query)
+        row_count = int(_redshift_field_value(count_rows[0][0]) or 0)
+        return all_null_categorical_metric(col_name, row_count)
 
     row_count = int(_redshift_field_value(rows[0][0]) or 0)
     null_count = int(_redshift_field_value(rows[0][1]) or 0)

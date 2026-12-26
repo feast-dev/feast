@@ -217,6 +217,23 @@ def empty_numeric_metric(feature_name: str) -> Dict[str, Any]:
     }
 
 
+def all_null_categorical_metric(feature_name: str, row_count: int) -> Dict[str, Any]:
+    """Return a metric dict for a categorical feature whose rows are all null.
+
+    Queries grouped by the non-null values return nothing for such a feature, so the
+    caller has to count its rows separately.
+    """
+    metric = empty_categorical_metric(feature_name)
+    if row_count > 0:
+        metric.update(
+            row_count=row_count,
+            null_count=row_count,
+            null_rate=1.0,
+            histogram={"values": [], "other_count": 0, "unique_count": 0},
+        )
+    return metric
+
+
 def empty_categorical_metric(feature_name: str) -> Dict[str, Any]:
     """Return a metric dict with all-None stats for a categorical feature."""
     return {
