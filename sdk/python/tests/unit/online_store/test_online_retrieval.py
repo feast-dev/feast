@@ -3,6 +3,7 @@ import platform
 import random
 import sqlite3
 import sys
+import threading
 import time
 from typing import Any
 
@@ -12,14 +13,14 @@ import pytest
 import sqlite_vec
 from pandas.testing import assert_frame_equal
 
-from feast import FeatureStore, RepoConfig
+from feast import FeatureStore, FeatureView, Field, RepoConfig
 from feast.errors import FeatureViewNotFoundException
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList as FloatListProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.repo_config import RegistryConfig
 from feast.torch_wrapper import get_torch
-from feast.types import ValueType
+from feast.types import Array, Float32, String, ValueType
 from feast.utils import _utc_now
 from tests.universal.feature_repos.universal.feature_views import TAGS
 from tests.utils.cli_repo_creator import CliRunner, get_example_repo
@@ -1043,6 +1044,317 @@ def test_sqlite_get_online_documents_v2_search() -> None:
         assert ["Title " in r for r in result["title"]]
         assert len(result["distance"]) == 2
         assert result["distance"] == [-1.8458267450332642, -1.8458267450332642]
+
+
+def test_sqlite_get_online_documents_v2_search_is_repeatable() -> None:
+    """Every keyword search ranks each stored document once, as last written."""
+    runner = CliRunner()
+    with runner.local_repo(
+        get_example_repo("example_feature_repo_1.py"), "file"
+    ) as store:
+        store.config.online_store.text_search_enabled = True
+        document_embeddings_fv = store.get_feature_view(name="document_embeddings")
+        provider = store._get_provider()
+
+        def write_document(item_id: int, content: str) -> None:
+            provider.online_write_batch(
+                config=store.config,
+                table=document_embeddings_fv,
+                data=[
+                    (
+                        EntityKeyProto(
+                            join_keys=["item_id"],
+                            entity_values=[ValueProto(int64_val=item_id)],
+                        ),
+                        {
+                            "content": ValueProto(string_val=content),
+                            "title": ValueProto(string_val=f"Title {item_id}"),
+                        },
+                        _utc_now(),
+                        _utc_now(),
+                    )
+                ],
+                progress=None,
+            )
+
+        def search(query_string: str) -> list[str]:
+            result = store.retrieve_online_documents_v2(
+                features=["document_embeddings:content", "document_embeddings:title"],
+                query_string=query_string,
+                top_k=3,
+            ).to_dict()
+            return sorted(result["title"])
+
+        # The more often a document repeats the word, the better it ranks.
+        write_document(0, "sentence sentence sentence")
+        write_document(1, "sentence sentence")
+        write_document(2, "sentence")
+        write_document(3, "some other text")
+
+        for _ in range(3):
+            assert search("sentence") == ["Title 0", "Title 1", "Title 2"]
+
+        write_document(0, "a rewritten document")
+        assert search("sentence") == ["Title 1", "Title 2"]
+        assert search("rewritten") == ["Title 0"]
+
+
+def test_sqlite_get_online_documents_v2_search_overlapping_views(monkeypatch) -> None:
+    """A search's keyword index is not replaced by a concurrent search on another view."""
+    from feast.infra.online_stores import sqlite as sqlite_online_store
+
+    runner = CliRunner()
+    with runner.local_repo(
+        get_example_repo("example_feature_repo_1.py"), "file"
+    ) as store:
+        store.config.online_store.text_search_enabled = True
+        document_embeddings_fv = store.get_feature_view(name="document_embeddings")
+        notes_fv = FeatureView(
+            name="notes",
+            entities=[store.get_entity("item_id")],
+            schema=[
+                Field(
+                    name="Embeddings",
+                    dtype=Array(Float32),
+                    vector_index=True,
+                    vector_length=8,
+                ),
+                Field(name="note", dtype=String),
+            ],
+            source=document_embeddings_fv.batch_source,
+            ttl=document_embeddings_fv.ttl,
+            online=True,
+        )
+        provider = store._get_provider()
+        provider.online_store.update(
+            config=store.config,
+            tables_to_delete=[],
+            tables_to_keep=[notes_fv],
+            entities_to_delete=[],
+            entities_to_keep=[],
+            partial=True,
+        )
+        provider.online_write_batch(
+            config=store.config,
+            table=document_embeddings_fv,
+            data=[
+                (
+                    EntityKeyProto(
+                        join_keys=["item_id"], entity_values=[ValueProto(int64_val=i)]
+                    ),
+                    {
+                        "content": ValueProto(string_val=f"the {i}th sentence"),
+                        "title": ValueProto(string_val=f"Title {i}"),
+                    },
+                    _utc_now(),
+                    _utc_now(),
+                )
+                for i in range(3)
+            ],
+            progress=None,
+        )
+        provider.online_write_batch(
+            config=store.config,
+            table=notes_fv,
+            data=[
+                (
+                    EntityKeyProto(
+                        join_keys=["item_id"], entity_values=[ValueProto(int64_val=i)]
+                    ),
+                    {"note": ValueProto(string_val=f"note {i}")},
+                    _utc_now(),
+                    _utc_now(),
+                )
+                for i in range(2)
+            ],
+            progress=None,
+        )
+
+        def search_documents() -> list[str]:
+            result = store.retrieve_online_documents_v2(
+                features=["document_embeddings:content", "document_embeddings:title"],
+                query_string="sentence",
+                top_k=3,
+            ).to_dict()
+            return sorted(result["title"])
+
+        def search_notes() -> list[str]:
+            rows = provider.retrieve_online_documents_v2(
+                config=store.config,
+                table=notes_fv,
+                requested_features=["note"],
+                embedding=None,
+                top_k=2,
+                query_string="note",
+            )
+            return sorted(features["note"].string_val for _, _, features in rows)
+
+        # Run the notes search right after the document search has built its
+        # index and before it queries it. If the notes search can rebuild the
+        # index in that window, the document search reads the wrong one. If it has
+        # to wait, the join times out and both searches finish in turn.
+        build_search_table = sqlite_online_store._build_search_table
+        other_search: dict[str, Any] = {}
+
+        def run_other_search() -> None:
+            try:
+                other_search["notes"] = search_notes()
+            except Exception as e:
+                other_search["error"] = e
+
+        def build_then_overlap(*args, **kwargs):
+            build_search_table(*args, **kwargs)
+            if "thread" not in other_search:
+                other_search["thread"] = threading.Thread(target=run_other_search)
+                other_search["thread"].start()
+                other_search["thread"].join(timeout=2)
+
+        monkeypatch.setattr(
+            sqlite_online_store, "_build_search_table", build_then_overlap
+        )
+
+        assert search_documents() == ["Title 0", "Title 1", "Title 2"]
+        other_search["thread"].join(timeout=30)
+        assert "error" not in other_search
+        assert other_search["notes"] == ["note 0", "note 1"]
+
+
+def test_sqlite_search_overlapping_failed_write_batch() -> None:
+    """A search during a write batch doesn't commit the rows written so far."""
+    runner = CliRunner()
+    with runner.local_repo(
+        get_example_repo("example_feature_repo_1.py"), "file"
+    ) as store:
+        store.config.online_store.text_search_enabled = True
+        document_embeddings_fv = store.get_feature_view(name="document_embeddings")
+        provider = store._get_provider()
+
+        def document(item_id: int, title: str, event_ts: Any) -> tuple:
+            return (
+                EntityKeyProto(
+                    join_keys=["item_id"],
+                    entity_values=[ValueProto(int64_val=item_id)],
+                ),
+                {
+                    "content": ValueProto(string_val="a sentence"),
+                    "title": ValueProto(string_val=title),
+                },
+                event_ts,
+                _utc_now(),
+            )
+
+        def write(data: list, progress=None) -> None:
+            provider.online_write_batch(
+                config=store.config,
+                table=document_embeddings_fv,
+                data=data,
+                progress=progress,
+            )
+
+        def search_titles() -> list[str]:
+            result = store.retrieve_online_documents_v2(
+                features=["document_embeddings:content", "document_embeddings:title"],
+                query_string="sentence",
+                top_k=10,
+            ).to_dict()
+            return sorted(result["title"])
+
+        write([document(0, "original", _utc_now())])
+
+        # Start a search once the first row of the batch is written. If it can run
+        # inside the batch's transaction it finishes before the last row fails. If
+        # it has to wait, the join times out and it runs after the rollback.
+        search: dict[str, Any] = {}
+
+        def run_search() -> None:
+            try:
+                search["titles"] = search_titles()
+            except Exception as e:
+                search["error"] = e
+
+        def overlap_search(_: int) -> None:
+            if "thread" not in search:
+                search["thread"] = threading.Thread(target=run_search)
+                search["thread"].start()
+                search["thread"].join(timeout=2)
+
+        with pytest.raises(AttributeError):
+            write(
+                [
+                    document(0, "rewritten", _utc_now()),
+                    document(1, "added", _utc_now()),
+                    document(2, "invalid", None),  # fails without a timestamp
+                ],
+                progress=overlap_search,
+            )
+        search["thread"].join(timeout=30)
+
+        assert "error" not in search
+        assert search["titles"] == ["original"]
+        assert search_titles() == ["original"]
+
+
+@pytest.mark.skipif(
+    sys.version_info[0:2] != (3, 10),
+    reason="Only works on Python 3.10",
+)
+def test_sqlite_get_online_documents_is_repeatable() -> None:
+    """Vector searches keep working after the first one."""
+    vector_length = 8
+    runner = CliRunner()
+    with runner.local_repo(
+        get_example_repo("example_feature_repo_1.py"), "file"
+    ) as store:
+        store.config.online_store.vector_enabled = True
+        document_embeddings_fv = store.get_feature_view(name="document_embeddings")
+        provider = store._get_provider()
+        provider.online_write_batch(
+            config=store.config,
+            table=document_embeddings_fv,
+            data=[
+                (
+                    EntityKeyProto(
+                        join_keys=["item_id"], entity_values=[ValueProto(int64_val=i)]
+                    ),
+                    {
+                        "Embeddings": ValueProto(
+                            float_list_val=FloatListProto(
+                                val=[float(i)] * vector_length
+                            )
+                        ),
+                        "content": ValueProto(string_val=f"the {i}th sentence"),
+                        "title": ValueProto(string_val=f"Title {i}"),
+                    },
+                    _utc_now(),
+                    _utc_now(),
+                )
+                for i in range(5)
+            ],
+            progress=None,
+        )
+        query = [0.0] * vector_length
+
+        for _ in range(2):
+            result = store.retrieve_online_documents_v2(
+                features=[
+                    "document_embeddings:Embeddings",
+                    "document_embeddings:title",
+                ],
+                query=query,
+                top_k=3,
+            ).to_dict()
+            assert sorted(result["title"]) == ["Title 0", "Title 1", "Title 2"]
+
+        for _ in range(2):
+            result = store.retrieve_online_documents(
+                features=[
+                    "document_embeddings:Embeddings",
+                    "document_embeddings:distance",
+                ],
+                query=query,
+                top_k=3,
+            ).to_dict()
+            assert len(result["distance"]) == 3
 
 
 @pytest.mark.skip(reason="Skipping this test as CI struggles with it")
