@@ -243,12 +243,13 @@ class FileSource(DataSource):
         elif isinstance(self.file_format, DeltaFormat):
             from deltalake import DeltaTable
 
-            storage_options = {
-                "AWS_ENDPOINT_URL": str(self.s3_endpoint_override),
-            }
+            # Imported here because delta_utils imports this module.
+            from feast.infra.offline_stores.delta_utils import (
+                get_delta_storage_options,
+            )
 
             delta_schema = DeltaTable(
-                self.path, storage_options=storage_options
+                self.path, storage_options=get_delta_storage_options(self) or None
             ).schema()
             if hasattr(delta_schema, "to_arrow"):
                 # deltalake >= 0.10.0
