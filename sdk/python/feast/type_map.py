@@ -2595,6 +2595,10 @@ def convert_scalar_column(
         return series.astype("string")
     elif value_type == ValueType.UNIX_TIMESTAMP:
         return pd.to_datetime(series, unit="s", errors="coerce")
+    elif value_type == ValueType.BYTES:
+        # astype("bytes") goes through a fixed-width NumPy type, which strips trailing
+        # null bytes and turns None into b"None".
+        return series
     elif value_type in (ValueType.JSON, ValueType.STRUCT, ValueType.MAP):
         return series
     else:
