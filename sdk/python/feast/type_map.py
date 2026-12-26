@@ -1071,6 +1071,16 @@ def _sanitize_list_value(value: Any, feast_value_type: ValueType) -> Any:
             # tolist() turns nanosecond timestamps into integers without units.
             return list(value)
         value = value.tolist()
+    if feast_value_type in (
+        ValueType.INT32_LIST,
+        ValueType.INT64_LIST,
+    ) and isinstance(value, list):
+        # A null in any list of an integer column makes pandas read the whole column
+        # as floats, with NaN for the null. Other floats are left for the type check.
+        value = [
+            None if v != v else int(v) if isinstance(v, float) and v.is_integer() else v
+            for v in value
+        ]
     none_default = _LIST_NONE_DEFAULTS.get(feast_value_type)
     if none_default is not None and isinstance(value, list):
         value = [none_default if v is None else v for v in value]
