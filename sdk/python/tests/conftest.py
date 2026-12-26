@@ -672,6 +672,22 @@ def tls_mode(request):
     is_tls_mode = request.param[0]
     output_combined_truststore_path = ""
 
+    # The remote store helpers set FEAST_CA_CERT_FILE_PATH and never unset it;
+    # FeatureStore copies it into SSL_CERT_FILE and REQUESTS_CA_BUNDLE. Left over
+    # from an earlier module, they get copied into this module's trust store,
+    # which then holds two "CN=localhost" certificates.
+    ca_env_vars = ("FEAST_CA_CERT_FILE_PATH", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+    saved_env = {name: os.environ.pop(name, None) for name in ca_env_vars}
+
+    def restore_env():
+        for name, value in saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    request.addfinalizer(restore_env)
+
     if is_tls_mode:
         certificates_path = tempfile.mkdtemp()
         tls_key_path = os.path.join(certificates_path, "key.pem")
@@ -695,6 +711,7 @@ def tls_mode(request):
                 certificates_path, "combined_trust_store.pem"
             )
             combine_trust_stores(feast_ca_trust_store_path, output_combined_path)
+            output_combined_truststore_path = output_combined_path
     else:
         tls_key_path = ""
         tls_cert_path = ""
