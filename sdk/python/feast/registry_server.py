@@ -1695,6 +1695,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             build_entity_df_from_inline,
             build_saved_dataset_storage,
             coerce_value,
+            get_string_columns,
         )
         from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
@@ -1754,6 +1755,8 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 resource=odfv_to_read, actions=[AuthzedAction.READ_OFFLINE]
             )
 
+        string_columns = get_string_columns(fvs_to_read, odfvs_to_read)
+
         safe_storage_path = self._validate_saved_dataset_destination(
             storage_type=storage_type,
             storage_path=storage_path,
@@ -1777,6 +1780,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                         start_date=start_date,
                         end_date=end_date,
                         extra_columns=extra_columns,
+                        string_columns=string_columns,
                     )
                 else:
                     entity_df = pd.read_parquet(safe_entity_source_path)
@@ -1792,7 +1796,11 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                                 col_name = col_name.strip()
                                 col_value = col_value.strip()
                                 if col_name:
-                                    entity_df[col_name] = coerce_value(col_value)
+                                    entity_df[col_name] = (
+                                        col_value
+                                        if col_name in string_columns
+                                        else coerce_value(col_value)
+                                    )
 
                 features = (
                     store.get_feature_service(feature_service_name)
