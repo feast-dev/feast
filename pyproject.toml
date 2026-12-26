@@ -190,7 +190,7 @@ test = [
     "pytest-mock==1.10.4",
     "pytest-env",
     "pytest-benchmark>=3.4.1,<4",
-    "pytest-asyncio<=0.24.0",
+    "pytest-asyncio>=1.3.0,<2",
     "py>=1.11.0",
     "testcontainers>=4.15.0rc2",
     "minio==7.2.11",
@@ -320,6 +320,8 @@ exclude = [
 dev = [
     "pytest-xdist>=3.8.0",
 ]
+ci = ["pytest-asyncio"]
+docs = ["pytest-asyncio"]
 
 [tool.uv]
 # Limit CI lock resolution to Pythons we test (3.11–3.13). Do not encode that
@@ -349,6 +351,26 @@ conflicts = [
         { extra = "flink" },
         { extra = "docs" },
     ],
+    [
+        { extra = "flink" },
+        { extra = "nlp" },
+    ],
+    [
+        { extra = "flink" },
+        { extra = "rag" },
+    ],
+    [
+        { extra = "flink" },
+        { extra = "ray" },
+    ],
+    [
+        { extra = "ci" },
+        { extra = "ray-kuberay" },
+    ],
+    [
+        { extra = "ray" },
+        { extra = "ray-kuberay" },
+    ],
 ]
 
 # Pixi configuration
@@ -365,6 +387,11 @@ feast = { path = ".", editable = true, extras = ["duckdb", "delta", "grpcio", "t
 [tool.pixi.feature.duckdb-tests.tasks]
 install-delta-extension = "python -c \"import duckdb; duckdb.connect().install_extension('delta')\""
 test = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+
+# Ray does not publish wheels for every Python version supported by Feast.
+# Keep the Ray test environment on Python 3.13 until compatible wheels are available.
+[tool.pixi.feature.ray-tests.dependencies]
+python = "3.13.*"
 
 [tool.pixi.feature.ray-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["ray", "delta", "grpcio", "test"] }
@@ -385,7 +412,8 @@ test-ci = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/p
 
 [tool.pixi.environments]
 duckdb-tests = ["py311", "duckdb-tests"]
-ray-tests = ["py311", "ray-tests"]
+# Isolate Ray dependencies and restrict execution to platforms with supported Ray wheels.
+ray-tests = { features = ["ray-tests"], solve-group = "ray-tests", platforms = ["linux-64", "osx-arm64"] } 
 registration-tests = ["py311", "registration-tests"]
 
 [tool.coverage.run]
