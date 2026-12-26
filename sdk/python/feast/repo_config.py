@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from feast.constants import DEFAULT_DBT_TTL_DAYS
 from feast.errors import (
     FeastFeatureServerTypeInvalidError,
     FeastInvalidAuthConfigClass,
@@ -337,6 +338,13 @@ class RegistryConfig(FeastBaseModel):
         return self
 
 
+class DbtConfig(FeastConfigBaseModel):
+    """Defaults for importing dbt models as Feast feature views."""
+
+    default_ttl_days: StrictInt = Field(default=DEFAULT_DBT_TTL_DAYS, ge=0)
+    """Default feature TTL in days, overridden by ``feast dbt import --ttl-days``."""
+
+
 class MaterializationConfig(BaseModel):
     """Configuration options for feature materialization behavior."""
 
@@ -581,6 +589,9 @@ class RepoConfig(FeastBaseModel):
 
     offline_server: OfflineServerConfig = Field(default_factory=OfflineServerConfig)
     """ OfflineServerConfig: Offline feature server configuration. """
+
+    dbt: DbtConfig = Field(default_factory=DbtConfig)
+    """ DbtConfig: Default options for importing dbt feature views. """
 
     materialization_config: MaterializationConfig = Field(
         MaterializationConfig(), alias="materialization"

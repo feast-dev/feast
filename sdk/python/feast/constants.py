@@ -49,6 +49,9 @@ DEFAULT_LINEAGE_SERVER_PORT = 6580
 # Default feature server registry ttl (seconds)
 DEFAULT_FEATURE_SERVER_REGISTRY_TTL = 5
 
+# Default TTL in days for feature views imported from dbt.
+DEFAULT_DBT_TTL_DAYS = 7
+
 # Tag key set on Feast projects that are protected.
 # Protected projects are excluded from project listings,
 # shielded from teardown, and hidden from delete operations.
