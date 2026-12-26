@@ -163,6 +163,21 @@ def assert_categorical_correctness(result: Dict[str, Any], expected: Dict, label
     )
 
 
+def assert_categorical_without_values(result: Dict[str, Any], row_count: int):
+    """Validate a column that has no rows, or whose rows are all null."""
+    assert result["row_count"] == row_count
+    assert result["null_count"] == row_count
+    assert result["null_rate"] == (1.0 if row_count else 0.0)
+    if row_count:
+        assert result["histogram"] == {
+            "values": [],
+            "other_count": 0,
+            "unique_count": 0,
+        }
+    else:
+        assert result["histogram"] is None
+
+
 # ===================================================================
 # DuckDB compute correctness tests (fully in-memory, no external deps)
 # ===================================================================
@@ -870,6 +885,28 @@ class TestSnowflakeComputeCorrectness:
         expected = _expected_categorical_stats()
         assert_categorical_correctness(result, expected, "snowflake_categorical")
 
+    @pytest.mark.parametrize("row_count", [0, 3])
+    def test_categorical_without_values(self, row_count):
+        from unittest.mock import MagicMock, patch
+
+        from feast.infra.offline_stores.snowflake import (
+            _snowflake_sql_categorical_stats,
+        )
+
+        with patch(
+            "feast.infra.offline_stores.snowflake.execute_snowflake_statement",
+            side_effect=[
+                self._make_mock_cursor(fetchall_val=[]),
+                self._make_mock_cursor(fetchone_val=(row_count,)),
+            ],
+        ) as query:
+            result = _snowflake_sql_categorical_stats(
+                MagicMock(), "t", "cat_col", "ts > 5", top_n=10
+            )
+
+        assert_categorical_without_values(result, row_count)
+        assert "ts > 5" in query.call_args.args[1]
+
     def test_empty_result(self):
         from unittest.mock import MagicMock, patch
 
@@ -1103,6 +1140,30 @@ class TestBigQueryComputeCorrectness:
 
         expected = _expected_categorical_stats()
         assert_categorical_correctness(result, expected, "bq_categorical")
+
+    @pytest.mark.parametrize("row_count", [0, 3])
+    def test_categorical_without_values(self, row_count):
+        from unittest.mock import MagicMock, patch
+
+        from feast.infra.offline_stores.bigquery import _bq_categorical_stats
+
+        values_job = MagicMock()
+        values_job.__iter__.return_value = iter([])
+        count_job = MagicMock()
+        count_job.result.return_value = [self._make_mock_bq_row({"f0_": row_count})]
+        client = MagicMock()
+        client.query.side_effect = [values_job, count_job]
+
+        with patch(
+            "feast.infra.offline_stores.bigquery._get_bigquery_client",
+            return_value=client,
+        ):
+            result = _bq_categorical_stats(
+                MagicMock(), "t", "cat_col", "ts > 5", top_n=10
+            )
+
+        assert_categorical_without_values(result, row_count)
+        assert "ts > 5" in client.query.call_args.args[0]
 
     def test_multiple_features(self):
         from unittest.mock import MagicMock, patch
@@ -1339,6 +1400,25 @@ class TestRedshiftComputeCorrectness:
 
         expected = _expected_categorical_stats()
         assert_categorical_correctness(result, expected, "redshift_categorical")
+
+    @pytest.mark.parametrize("row_count", [0, 3])
+    def test_categorical_without_values(self, row_count):
+        from unittest.mock import MagicMock, patch
+
+        from feast.infra.offline_stores.redshift import (
+            _redshift_sql_categorical_stats,
+        )
+
+        with patch(
+            "feast.infra.offline_stores.redshift._redshift_execute_fetch_rows",
+            side_effect=[[], [[self._long(row_count)]]],
+        ) as query:
+            result = _redshift_sql_categorical_stats(
+                MagicMock(), "t", "cat_col", "ts > 5", top_n=10
+            )
+
+        assert_categorical_without_values(result, row_count)
+        assert "ts > 5" in query.call_args.args[1]
 
     def test_empty_result(self):
         from unittest.mock import MagicMock, patch
@@ -1761,6 +1841,25 @@ class TestOracleComputeCorrectness:
 
         expected = _expected_categorical_stats()
         assert_categorical_correctness(result, expected, "oracle_categorical")
+
+    @pytest.mark.parametrize("row_count", [0, 3])
+    def test_categorical_without_values(self, row_count):
+        from unittest.mock import MagicMock, patch
+
+        from feast.infra.offline_stores.contrib.oracle_offline_store.oracle import (
+            _oracle_categorical_stats,
+        )
+
+        with patch(
+            "feast.infra.offline_stores.contrib.oracle_offline_store.oracle._oracle_fetchall",
+            side_effect=[[], [(row_count,)]],
+        ) as query:
+            result = _oracle_categorical_stats(
+                MagicMock(), "t", "cat_col", "ts > 5", top_n=10
+            )
+
+        assert_categorical_without_values(result, row_count)
+        assert "ts > 5" in query.call_args.args[1]
 
     def test_empty_result(self):
         from unittest.mock import patch
