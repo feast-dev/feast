@@ -24,6 +24,7 @@ An Architecture Decision Record captures a single architectural decision, includ
 
 ## Proposed RFCs
 
+- [Apache Doris offline store for the Python SDK](rfc-doris-offline-store.md)
 - [Agent-friendly Feast CLI](rfc-agent-friendly-cli.md): structured output, command discovery, and safe automation (P0–P3 roadmap).
 
 ## Creating a New ADR
