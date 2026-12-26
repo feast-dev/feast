@@ -194,3 +194,49 @@ def test_online_read_returns_only_requested_features(
 
     assert values == {"rating": ValueProto(double_val=4.5)}
     assert read_ts == ts
+
+
+def test_online_write_batch_does_not_overwrite_newer_value(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    newer = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, 11, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, 10, newer)])
+    _write(store, config, table, [(1, 5, older)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=10)}
+    assert read_ts == newer
+
+
+def test_online_write_batch_keeps_latest_row_within_same_batch(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    newer = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, 7, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, 20, newer), (1, 1, older)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=20)}
+    assert read_ts == newer
+
+
+def test_online_write_batch_overwrites_equal_timestamp(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    ts = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, 10, ts)])
+    _write(store, config, table, [(1, 42, ts)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert values == {"trips": ValueProto(int64_val=42)}
+    assert read_ts == ts

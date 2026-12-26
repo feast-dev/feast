@@ -1,4 +1,3 @@
-import calendar
 import struct
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
@@ -7,7 +6,7 @@ from happybase import ConnectionPool
 from happybase.connection import DEFAULT_PROTOCOL, DEFAULT_TRANSPORT
 from pydantic import StrictStr
 
-from feast import Entity
+from feast import Entity, utils
 from feast.feature_view import FeatureView
 from feast.infra.online_stores.helpers import compute_entity_id
 from feast.infra.online_stores.online_store import OnlineStore
@@ -92,37 +91,71 @@ class HbaseOnlineStore(OnlineStore):
             the online store. Can be used to display progress.
         """
 
+        if not data:
+            return
+
         hbase = HBaseConnector(self._get_conn(config))
         project = config.project
         table_name = self._table_id(project, table)
 
-        b = hbase.batch(table_name)
+        pending: Dict[bytes, Tuple[Optional[int], Dict[str, Any]]] = {}
         for entity_key, values, timestamp, created_ts in data:
             row_key = self._hbase_row_key(
                 entity_key,
                 feature_view_name=table.name,
                 config=config,
             )
-            values_dict = {}
+            event_ts_sec: Optional[int] = None
+            values_dict: Dict[str, Any] = {}
             for feature_name, val in values.items():
                 values_dict[HbaseConstants.get_col_from_feature(feature_name)] = (
                     val.SerializeToString()
                 )
             if isinstance(timestamp, datetime):
+                event_ts_sec = int(utils.make_tzaware(timestamp).timestamp())
                 values_dict[HbaseConstants.DEFAULT_EVENT_TS] = struct.pack(
-                    ">L", int(calendar.timegm(timestamp.timetuple()))
+                    ">L", event_ts_sec
                 )
             else:
                 values_dict[HbaseConstants.DEFAULT_EVENT_TS] = timestamp
             if created_ts is not None:
                 if isinstance(created_ts, datetime):
+                    created_ts_sec = int(utils.make_tzaware(created_ts).timestamp())
                     values_dict[HbaseConstants.DEFAULT_CREATED_TS] = struct.pack(
-                        ">L", int(calendar.timegm(created_ts.timetuple()))
+                        ">L", created_ts_sec
                     )
                 else:
                     values_dict[HbaseConstants.DEFAULT_CREATED_TS] = created_ts
+
+            prev_pending = pending.get(row_key)
+            if (
+                prev_pending is not None
+                and prev_pending[0] is not None
+                and event_ts_sec is not None
+                and event_ts_sec < prev_pending[0]
+            ):
+                continue
+            pending[row_key] = (event_ts_sec, values_dict)
+
+        event_ts_col = HbaseConstants.DEFAULT_EVENT_TS.encode("utf-8")
+        existing_rows = dict(hbase.rows(table_name, row_keys=list(pending)))
+
+        b = hbase.batch(table_name)
+        has_writes = False
+        for row_key, (event_ts_sec, values_dict) in pending.items():
+            existing_row = existing_rows.get(row_key)
+            if (
+                existing_row is not None
+                and event_ts_sec is not None
+                and event_ts_col in existing_row
+            ):
+                existing_ts = struct.unpack(">L", existing_row[event_ts_col])[0]
+                if event_ts_sec < existing_ts:
+                    continue
             b.put(row_key, values_dict)
-        b.send()
+            has_writes = True
+        if has_writes:
+            b.send()
 
         if progress:
             progress(len(data))
