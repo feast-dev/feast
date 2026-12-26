@@ -15,7 +15,6 @@
 import io
 
 import pytest
-from PIL import Image
 
 import feast.image_utils as image_utils
 from feast.image_utils import (
@@ -28,6 +27,7 @@ from feast.image_utils import (
 torch = pytest.importorskip("torch")
 pytest.importorskip("timm")
 pytest.importorskip("sklearn")
+Image = pytest.importorskip("PIL.Image")
 
 
 @pytest.fixture(autouse=True)
