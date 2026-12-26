@@ -20,6 +20,7 @@ from feast.driver_test_data import create_driver_hourly_stats_df
 from feast.field import Field
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.on_demand_feature_view import on_demand_feature_view
+from feast.repo_config import RegistryConfig
 from feast.types import (
     Array,
     Bool,
@@ -885,3 +886,93 @@ def test_odfv_with_aliased_source_and_same_feature_requested(aliased_source_stor
         entity_rows=[{"driver_id": 1}],
     ).to_dict()
     assert online == {"driver_id": [1], "trips": [10], "double_trips": [20]}
+
+
+@pytest.fixture(params=["pandas", "python"])
+def versioned_source_store(request, tmp_path):
+    """A store with two versions of driver_stats, and ODFVs that read version 0."""
+    mode = request.param
+    store = FeatureStore(
+        config=RepoConfig(
+            project="test_odfv_versioned_source",
+            registry=RegistryConfig(
+                path=str(tmp_path / "registry.db"),
+                enable_online_feature_view_versioning=True,
+            ),
+            provider="local",
+            entity_key_serialization_version=3,
+            online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+        )
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    # The versions have different values: 1 and 2 in version 0, 10 and 20 in version 1
+    for factor, columns in [(1, ["trips", "rides"]), (10, ["trips", "rides", "km"])]:
+        df = pd.DataFrame({"driver_id": [1], "event_timestamp": [datetime.now()]})
+        for i, column in enumerate(columns, start=1):
+            df[column] = i * factor
+        path = str(tmp_path / f"driver_stats_{factor}.parquet")
+        df.to_parquet(path, allow_truncated_timestamps=True)
+        driver_stats = FeatureView(
+            name="driver_stats",
+            entities=[driver],
+            ttl=timedelta(days=0),
+            schema=[Field(name=column, dtype=Int64) for column in columns],
+            source=FileSource(path=path, timestamp_field="event_timestamp"),
+        )
+        store.apply([driver, driver_stats])
+        store.write_to_online_store(feature_view_name="driver_stats", df=df)
+
+    def add_odfv(name, source):
+        source.projection.version_tag = 0
+
+        def double_trips(inputs):
+            if mode == "python":
+                return {"double_trips": [trips * 2 for trips in inputs["trips"]]}
+            return pd.DataFrame({"double_trips": inputs["trips"] * 2})
+
+        double_trips.__name__ = name
+        return on_demand_feature_view(
+            sources=[source],
+            schema=[Field(name="double_trips", dtype=Int64)],
+            mode=mode,
+        )(double_trips)
+
+    store.apply(
+        [
+            add_odfv("pinned_view", driver_stats[["trips"]]),
+            add_odfv("aliased_view", driver_stats.with_name("old_stats")[["trips"]]),
+        ]
+    )
+    return store
+
+
+@pytest.mark.parametrize("full_feature_names", [False, True])
+@pytest.mark.parametrize("odfv_name", ["pinned_view", "aliased_view"])
+def test_odfv_with_versioned_source_and_same_version_requested(
+    versioned_source_store, odfv_name, full_feature_names
+):
+    """The declared input stays available if the caller requests it as well."""
+    online = versioned_source_store.get_online_features(
+        features=[f"{odfv_name}:double_trips", "driver_stats@v0:trips"],
+        entity_rows=[{"driver_id": 1}],
+        full_feature_names=full_feature_names,
+    ).to_dict()
+    if full_feature_names:
+        assert online == {
+            "driver_id": [1],
+            "driver_stats@v0__trips": [1],
+            f"{odfv_name}__double_trips": [2],
+        }
+    else:
+        assert online == {"driver_id": [1], "trips": [1], "double_trips": [2]}
+
+
+@pytest.mark.parametrize("feature_ref", ["driver_stats:rides", "driver_stats@v1:rides"])
+def test_odfv_with_versioned_source_and_other_version_requested(
+    versioned_source_store, feature_ref
+):
+    online = versioned_source_store.get_online_features(
+        features=["pinned_view:double_trips", feature_ref],
+        entity_rows=[{"driver_id": 1}],
+    ).to_dict()
+    assert online == {"driver_id": [1], "rides": [20], "double_trips": [2]}

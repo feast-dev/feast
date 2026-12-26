@@ -774,13 +774,18 @@ def _interchangeable_source_names(projection: "FeatureViewProjection") -> Set[st
     """
     Get the names of feature views that have the same feature values as an ODFV source.
 
-    An aliased source has the same values as the original feature view, unless it
-    uses other join keys or another version.
+    An aliased source has the same values as the same version of the original
+    feature view, unless it uses other join keys.
     """
     names = {projection.name_to_use()}
-    if not projection.join_key_map and projection.version_tag is None:
-        names.add(projection.name)
+    if not projection.join_key_map:
+        names.add(_versioned_view_name(projection.name, projection.version_tag))
     return names
+
+
+def _versioned_view_name(name: str, version: Optional[int]) -> str:
+    """Get the name in the same format as ``FeatureViewProjection.name_to_use()``."""
+    return name if version is None else f"{name}@v{version}"
 
 
 def _group_feature_refs(
@@ -1022,9 +1027,12 @@ def _augment_response_with_on_demand_transforms(
             undeclared_columns: set[str] = set()
             # features the caller asked for that aren't one of our sources
             for feature_ref in feature_refs:
-                ref_view_name, _, ref_feature_name = _parse_feature_ref(feature_ref)
+                ref_view_name, ref_version, ref_feature_name = _parse_feature_ref(
+                    feature_ref
+                )
                 if ref_view_name in requested_odfv_feature_names:
                     continue
+                ref_view_name = _versioned_view_name(ref_view_name, ref_version)
                 if ref_view_name not in declared_source_names:
                     undeclared_columns.add(ref_feature_name)
                     undeclared_columns.add(f"{ref_view_name}__{ref_feature_name}")
