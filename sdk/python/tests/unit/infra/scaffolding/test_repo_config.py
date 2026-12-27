@@ -239,6 +239,33 @@ def test_hyphenated_project_name_depends_on_online_store():
     )
 
 
+def test_hyphenated_project_name_redis_with_snowflake_batch_engine():
+    for batch_engine in ({"type": "snowflake.engine"}, "snowflake.engine"):
+        with pytest.raises(
+            Exception, match="Snowflake batch engine cannot contain hyphens"
+        ):
+            RepoConfig(
+                project="my-project",
+                registry="registry.db",
+                provider="local",
+                online_store={
+                    "type": "redis",
+                    "connection_string": "localhost:6379",
+                },
+                batch_engine=batch_engine,
+                entity_key_serialization_version=3,
+            )
+
+    config = RepoConfig(
+        project="my-project",
+        registry="registry.db",
+        provider="local",
+        online_store={"type": "redis", "connection_string": "localhost:6379"},
+        batch_engine={"type": "local"},
+        entity_key_serialization_version=3,
+    )
+    assert config.project == "my-project"
+
 def test_hyphenated_project_name_with_online_store_config_object():
     try:
         RepoConfig(

@@ -882,25 +882,27 @@ class RepoConfig(FeastBaseModel):
     @model_validator(mode="after")
     def _validate_project_name_for_online_store(self) -> "RepoConfig":
         # Some online stores embed the project name unquoted in table names,
-        # where a hyphen is a SQL syntax error. This must run after the whole
+        # and some batch engines embed it unquoted in function names, where
+        # a hyphen is a SQL syntax error. This must run after the whole
         # model is built: in a field validator for `project`, `online_config`
         # (alias `online_store`, declared after `project`) is not validated
         # yet, so the configured store cannot be read there.
         if "-" not in self.project:
             return self
 
-        online_config = self.online_config
-        if online_config is None:
-            return self
-        if isinstance(online_config, dict):
-            store_type = online_config.get("type", "sqlite")
-        elif isinstance(online_config, str):
-            store_type = online_config
-        else:
+        def configured_type(config) -> str:
+            if config is None:
+                return ""
+            if isinstance(config, dict):
+                return str(config.get("type") or "")
+            if isinstance(config, str):
+                return config
             # A config object carries its type; fall back to the class name.
-            store_type = (
-                getattr(online_config, "type", None) or type(online_config).__name__
-            )
+            return str(getattr(config, "type", None) or type(config).__name__)
+
+        store_type = configured_type(self.online_config)
+        if isinstance(self.online_config, dict) and not store_type:
+            store_type = "sqlite"
 
         # Accept both short type names ("sqlite") and class paths
         # ("feast.infra.online_stores.sqlite.SqliteOnlineStore").
@@ -917,6 +919,17 @@ class RepoConfig(FeastBaseModel):
             raise ValueError(
                 f"Project names for {store_label} online stores cannot contain "
                 "hyphens because they are used in table names."
+            )
+
+        batch_type = configured_type(self.batch_engine_config)
+        if batch_type in (
+            "snowflake.engine",
+            "SnowflakeComputeEngine",
+            "SnowflakeComputeEngineConfig",
+        ) or batch_type.endswith(".SnowflakeComputeEngine"):
+            raise ValueError(
+                "Project names for the Snowflake batch engine cannot contain "
+                "hyphens because they are used in function names."
             )
         return self
 
