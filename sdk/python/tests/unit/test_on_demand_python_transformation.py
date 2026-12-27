@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -25,6 +25,7 @@ from feast.field import Field
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.nlp_test_data import create_document_chunks_df
 from feast.on_demand_feature_view import on_demand_feature_view
+from feast.protos.feast.types.Value_pb2 import FloatList
 from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
 from feast.types import (
     Array,
@@ -404,6 +405,62 @@ class TestOnDemandPythonTransformation(unittest.TestCase):
 
         # An empty list converts only with its declared type, found by the long name.
         assert response["match_view__matches"] == [[]]
+
+    def test_python_view_with_proto_request_data(self):
+        """The Python gRPC server passes request data as proto Values."""
+        request_source = RequestSource(
+            name="proto_request",
+            schema=[
+                Field(name="is_member", dtype=Bool),
+                Field(name="amount", dtype=Float64),
+                Field(name="requested_at", dtype=UnixTimestamp),
+                Field(name="weights", dtype=Array(Float32)),
+            ],
+        )
+
+        @on_demand_feature_view(
+            sources=[request_source],
+            schema=[Field(name="summary", dtype=String)],
+            mode="python",
+        )
+        def proto_request_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            columns = ("is_member", "amount", "requested_at", "weights")
+            return {
+                "summary": [
+                    "|".join(str(value) for value in row)
+                    for row in zip(*(inputs[column] for column in columns))
+                ]
+            }
+
+        self.store.apply([request_source, proto_request_view])
+
+        def summary(entity_row: dict[str, Any]) -> list[str]:
+            return self.store.get_online_features(
+                features=["proto_request_view:summary"], entity_rows=[entity_row]
+            ).to_dict()["summary"]
+
+        requested_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        from_python = summary(
+            {
+                "is_member": True,
+                "amount": 2.5,
+                "requested_at": requested_at,
+                "weights": [0.5, 1.5],
+            }
+        )
+        from_proto = summary(
+            {
+                "is_member": ProtoValue(bool_val=True),
+                "amount": ProtoValue(double_val=2.5),
+                "requested_at": ProtoValue(
+                    unix_timestamp_val=int(requested_at.timestamp())
+                ),
+                "weights": ProtoValue(float_list_val=FloatList(val=[0.5, 1.5])),
+            }
+        )
+
+        assert from_python[0].startswith("True|2.5|2026-01-02")
+        assert from_proto == from_python
 
     def test_python_docs_demo(self):
         entity_rows = [

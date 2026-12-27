@@ -19,7 +19,7 @@ import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -671,6 +671,7 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -721,6 +722,7 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
             np.int32,
             int,
             datetime,
+            date,
             # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
             pd.Timestamp,
             type(pd.NaT),
@@ -804,6 +806,11 @@ def _python_datetime_to_int_timestamp(
             int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
         elif isinstance(value, datetime):
             int_timestamps.append(_datetime_to_unix_seconds(value))
+        elif isinstance(value, date):
+            # Arrow date32 columns arrive as datetime.date, which carries no time
+            # of day.  Feast maps date to UNIX_TIMESTAMP, so read midnight UTC.
+            midnight = datetime(value.year, value.month, value.day)
+            int_timestamps.append(_datetime_to_unix_seconds(midnight))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
@@ -1611,12 +1618,22 @@ def python_values_to_proto_values(
 ) -> List[ProtoValue]:
     value_type = feature_type
     sample = next(filter(_non_empty_value, values), None)  # first not empty value
+    if isinstance(sample, ProtoValue):
+        # Already converted, e.g. entities and request data from a gRPC
+        # RepeatedValue: keep these values as they are, whatever their type.
+        if feature_type == ValueType.UNKNOWN:
+            value_type = PROTO_VALUE_TO_VALUE_TYPE_MAP.get(
+                sample.WhichOneof("val") or "", ValueType.UNKNOWN
+            )
+        return [
+            value
+            if isinstance(value, ProtoValue)
+            else python_values_to_proto_values([value], value_type)[0]
+            for value in values
+        ]
+
     if sample is not None and feature_type == ValueType.UNKNOWN:
-        if isinstance(sample, ProtoValue):
-            # Already converted, e.g. request data from a gRPC RepeatedValue:
-            # the field it sets names the type, and the values pass through.
-            value_type = _proto_value_to_value_type(sample)
-        elif isinstance(sample, (list, np.ndarray)):
+        if isinstance(sample, (list, np.ndarray)):
             value_type = (
                 feature_type
                 if len(sample) == 0
@@ -1732,10 +1749,26 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
 
     if pa_type_as_str.startswith("timestamp"):
         value_type = ValueType.UNIX_TIMESTAMP
+    elif pa_type_as_str.startswith("date32") or pa_type_as_str.startswith("date64"):
+        # Mirror the DataFrame inference path, which maps "date" to UNIX_TIMESTAMP.
+        value_type = ValueType.UNIX_TIMESTAMP
     elif pa_type_as_str.startswith("map<"):
         value_type = ValueType.MAP
     elif pa_type_as_str == "large_string":
         value_type = ValueType.JSON
+    elif pa_type_as_str == "large_binary":
+        value_type = ValueType.BYTES
+    elif pa_type_as_str == "halffloat":
+        value_type = ValueType.FLOAT
+    elif pa_type_as_str.startswith("decimal128") or pa_type_as_str.startswith(
+        "decimal256"
+    ):
+        # Mirror the DataFrame inference path, which maps "decimal" to DECIMAL.
+        value_type = ValueType.DECIMAL
+    elif pa_type_as_str.startswith("dictionary<"):
+        # pandas writes "category" columns as Arrow dictionaries; the DataFrame
+        # inference path maps "category" to STRING.
+        value_type = ValueType.STRING
     elif pa_type_as_str.startswith("struct<") or pa_type_as_str.startswith("struct{"):
         value_type = ValueType.STRUCT
     else:
@@ -1762,7 +1795,13 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
             "list<element: bytes>": ValueType.BYTES_LIST,
             "list<element: float>": ValueType.FLOAT_LIST,
         }
-        value_type = type_map[pa_type_as_str]
+        mapped_value_type = type_map.get(pa_type_as_str)
+        if mapped_value_type is None:
+            raise ValueError(
+                f"Feast cannot infer a value type for the Arrow type '{pa_type_as_str}'. "
+                "Declare the feature view schema explicitly, or extend the Arrow type mapping."
+            )
+        value_type = mapped_value_type
 
     if is_list:
         value_type = ValueType[value_type.name + "_LIST"]
@@ -2556,6 +2595,10 @@ def convert_scalar_column(
         return series.astype("string")
     elif value_type == ValueType.UNIX_TIMESTAMP:
         return pd.to_datetime(series, unit="s", errors="coerce")
+    elif value_type == ValueType.BYTES:
+        # astype("bytes") goes through a fixed-width NumPy type, which strips trailing
+        # null bytes and turns None into b"None".
+        return series
     elif value_type in (ValueType.JSON, ValueType.STRUCT, ValueType.MAP):
         return series
     else:

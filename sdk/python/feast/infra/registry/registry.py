@@ -735,14 +735,15 @@ class Registry(BaseRegistry):
             existing_proto.spec.batch_source.CopyFrom(
                 updated_fv.batch_source.to_proto()
             )
-        if (
-            hasattr(existing_proto.spec, "stream_source")
-            and hasattr(updated_fv, "stream_source")
-            and updated_fv.stream_source
+        if hasattr(existing_proto.spec, "stream_source") and hasattr(
+            updated_fv, "stream_source"
         ):
-            existing_proto.spec.stream_source.CopyFrom(
-                updated_fv.stream_source.to_proto()
-            )
+            if updated_fv.stream_source:
+                existing_proto.spec.stream_source.CopyFrom(
+                    updated_fv.stream_source.to_proto()
+                )
+            else:
+                existing_proto.spec.ClearField("stream_source")
         # LabelViewSpec has a single optional `source` field instead
         if isinstance(updated_fv, LabelView):
             source_proto = serialize_data_source(updated_fv.source)
