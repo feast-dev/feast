@@ -19,7 +19,7 @@ import logging
 import time
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import (
     Any,
     Awaitable,
@@ -42,7 +42,6 @@ from feast.infra.infra_object import InfraObject
 from feast.infra.online_stores.helpers import compute_entity_id, compute_versioned_name
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.supported_async_methods import SupportedAsyncMethods
-from feast.infra.utils.aws_utils import dynamo_write_items_async
 from feast.protos.feast.core.InfraObject_pb2 import InfraObject as InfraObjectProto
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
@@ -82,6 +81,28 @@ MAX_BATCHED_RESULT_ROWS = 2048
 MAX_BATCH_GET_ATTEMPTS = 10
 BATCH_GET_RETRY_BASE_DELAY_SECONDS = 0.05
 BATCH_GET_RETRY_MAX_DELAY_SECONDS = 2.0
+
+# An item is only overwritten when its event timestamp is not older than the stored
+# one, so a late or backfilled write cannot roll an entity back to an older value.
+# Rows written before event_ts_micros was added have no such attribute and can be
+# overwritten once; the next write stores the attribute and guards the row.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_STALE_WRITE_CONDITION = (
+    "attribute_not_exists(event_ts_micros) OR event_ts_micros <= :event_ts_micros"
+)
+
+
+def _event_ts_micros(timestamp: datetime) -> int:
+    """Microseconds since the Unix epoch for comparing event timestamps."""
+    timestamp = utils.make_tzaware(timestamp).astimezone(timezone.utc)
+    delta = timestamp - _EPOCH
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _is_conditional_check_failed(error: ClientError) -> bool:
+    return (
+        error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+    )
 
 
 class _BatchedRead(NamedTuple):
@@ -519,8 +540,8 @@ class DynamoDBOnlineStore(OnlineStore):
         """
         Write a batch of feature rows to online DynamoDB store.
 
-        Note: This method applies a ``batch_writer`` to automatically handle any unprocessed items
-        and resend them as needed, this is useful if you're loading a lot of data at a time.
+        Rows are written with a condition on ``event_ts`` so a write older than the
+        stored row is ignored instead of overwriting a newer value.
 
         Args:
             config: The RepoConfig for the current FeatureStore.
@@ -585,7 +606,26 @@ class DynamoDBOnlineStore(OnlineStore):
             online_config.retry_mode,
             online_config.endpoint_url,
         )
-        await dynamo_write_items_async(client, table_name, items)
+        # BatchWriteItem does not support condition expressions, so the stale-write
+        # check requires a conditional PutItem per row.
+        semaphore = asyncio.Semaphore(max(1, online_config.max_pool_connections))
+
+        async def put_item(item: Dict[str, Any]) -> None:
+            async with semaphore:
+                try:
+                    await client.put_item(
+                        TableName=table_name,
+                        Item=item,
+                        ConditionExpression=_STALE_WRITE_CONDITION,
+                        ExpressionAttributeValues={
+                            ":event_ts_micros": {"N": item["event_ts_micros"]["N"]}
+                        },
+                    )
+                except ClientError as e:
+                    if not _is_conditional_check_failed(e):
+                        raise
+
+        await asyncio.gather(*(put_item(item) for item in items))
 
     def online_read(
         self,
@@ -1062,18 +1102,26 @@ class DynamoDBOnlineStore(OnlineStore):
         progress: Optional[Callable[[int], Any]],
         config: RepoConfig,
     ):
-        """Deduplicate write batch request items on ``entity_id`` primary key.
+        """Write batch rows, keeping only the newest row per entity.
 
         When an entity appears more than once, only its row with the latest event
-        timestamp is written, the same as in ``online_write_batch_async``.
+        timestamp is written, the same as in ``online_write_batch_async``. Each row
+        is written with a condition so an older event cannot replace a newer stored
+        one; a failed condition leaves the newer stored row untouched.
         """
-        with table_instance.batch_writer(overwrite_by_pkeys=["entity_id"]) as batch:
-            for entity_key, features, timestamp, _ in _latest_data_to_write(data):
-                batch.put_item(
-                    Item=_to_resource_write_item(
-                        config, entity_key, features, timestamp
-                    )
+        for entity_key, features, timestamp, _ in _latest_data_to_write(data):
+            item = _to_resource_write_item(config, entity_key, features, timestamp)
+            try:
+                table_instance.put_item(
+                    Item=item,
+                    ConditionExpression=_STALE_WRITE_CONDITION,
+                    ExpressionAttributeValues={
+                        ":event_ts_micros": item["event_ts_micros"]
+                    },
                 )
+            except ClientError as e:
+                if not _is_conditional_check_failed(e):
+                    raise
         if progress:
             progress(len(data))
 
@@ -1355,14 +1403,26 @@ class DynamoDBOnlineStore(OnlineStore):
             else:
                 final_features[feature_name] = value_proto
 
+        event_ts_micros = _event_ts_micros(timestamp)
+
         # For new items, use put_item
         if not item_exists:
             item = {
                 "entity_id": entity_id,
                 "event_ts": str(utils.make_tzaware(timestamp)),
+                "event_ts_micros": event_ts_micros,
                 "values": {k: v.SerializeToString() for k, v in final_features.items()},
             }
-            table_instance.put_item(Item=item)
+            try:
+                table_instance.put_item(
+                    Item=item,
+                    ConditionExpression=_STALE_WRITE_CONDITION,
+                    ExpressionAttributeValues={":event_ts_micros": event_ts_micros},
+                )
+            except ClientError as e:
+                if not _is_conditional_check_failed(e):
+                    logger.error(f"Failed to write item {entity_id}: {e}")
+                    raise
             return
 
         # Build UpdateExpression for existing items
@@ -1371,10 +1431,13 @@ class DynamoDBOnlineStore(OnlineStore):
         expression_attribute_names: Dict[str, str] = {
             "#values": "values",
             "#event_ts": "event_ts",
+            "#event_ts_micros": "event_ts_micros",
         }
 
         update_expr_parts.append("#event_ts = :event_ts")
         expression_attribute_values[":event_ts"] = str(utils.make_tzaware(timestamp))
+        update_expr_parts.append("#event_ts_micros = :event_ts_micros")
+        expression_attribute_values[":event_ts_micros"] = event_ts_micros
 
         for feature_name, value_proto in final_features.items():
             feat_attr = f"#feat_{feature_name}"
@@ -1387,12 +1450,14 @@ class DynamoDBOnlineStore(OnlineStore):
             table_instance.update_item(
                 Key={"entity_id": entity_id},
                 UpdateExpression="SET " + ", ".join(update_expr_parts),
+                ConditionExpression=_STALE_WRITE_CONDITION,
                 ExpressionAttributeNames=expression_attribute_names,
                 ExpressionAttributeValues=expression_attribute_values,
             )
         except ClientError as e:
-            logger.error(f"Failed to update item {entity_id}: {e}")
-            raise
+            if not _is_conditional_check_failed(e):
+                logger.error(f"Failed to update item {entity_id}: {e}")
+                raise
 
     def _apply_list_operation(
         self, existing: Optional[ValueProto], new_value: ValueProto, update_expr: str
@@ -1497,11 +1562,14 @@ class DynamoDBOnlineStore(OnlineStore):
             else:
                 final_features[feature_name] = value_proto
 
+        event_ts_micros = _event_ts_micros(timestamp)
+
         # For new items, use put_item
         if not item_exists:
             item = {
                 "entity_id": {"S": entity_id},
                 "event_ts": {"S": str(utils.make_tzaware(timestamp))},
+                "event_ts_micros": {"N": str(event_ts_micros)},
                 "values": {
                     "M": {
                         k: {"B": v.SerializeToString()}
@@ -1509,7 +1577,19 @@ class DynamoDBOnlineStore(OnlineStore):
                     }
                 },
             }
-            await client.put_item(TableName=table_name, Item=item)
+            try:
+                await client.put_item(
+                    TableName=table_name,
+                    Item=item,
+                    ConditionExpression=_STALE_WRITE_CONDITION,
+                    ExpressionAttributeValues={
+                        ":event_ts_micros": {"N": str(event_ts_micros)}
+                    },
+                )
+            except ClientError as e:
+                if not _is_conditional_check_failed(e):
+                    logger.error(f"Failed to write item {entity_id}: {e}")
+                    raise
             return
 
         # Build UpdateExpression for existing items
@@ -1518,12 +1598,15 @@ class DynamoDBOnlineStore(OnlineStore):
         expression_attribute_names: Dict[str, str] = {
             "#values": "values",
             "#event_ts": "event_ts",
+            "#event_ts_micros": "event_ts_micros",
         }
 
         update_expr_parts.append("#event_ts = :event_ts")
         expression_attribute_values[":event_ts"] = {
             "S": str(utils.make_tzaware(timestamp))
         }
+        update_expr_parts.append("#event_ts_micros = :event_ts_micros")
+        expression_attribute_values[":event_ts_micros"] = {"N": str(event_ts_micros)}
 
         for feature_name, value_proto in final_features.items():
             feat_attr = f"#feat_{feature_name}"
@@ -1539,12 +1622,14 @@ class DynamoDBOnlineStore(OnlineStore):
                 TableName=table_name,
                 Key={"entity_id": {"S": entity_id}},
                 UpdateExpression="SET " + ", ".join(update_expr_parts),
+                ConditionExpression=_STALE_WRITE_CONDITION,
                 ExpressionAttributeNames=expression_attribute_names,
                 ExpressionAttributeValues=expression_attribute_values,
             )
         except ClientError as e:
-            logger.error(f"Failed to update item {entity_id}: {e}")
-            raise
+            if not _is_conditional_check_failed(e):
+                logger.error(f"Failed to update item {entity_id}: {e}")
+                raise
 
 
 # Global async client functions removed - now using instance methods
@@ -1759,6 +1844,7 @@ def _to_resource_write_item(config, entity_key, features, timestamp):
     return {
         "entity_id": entity_id,  # PartitionKey
         "event_ts": str(utils.make_tzaware(timestamp)),
+        "event_ts_micros": _event_ts_micros(timestamp),
         "values": {
             k: v.SerializeToString()
             for k, v in features.items()  # Serialized Features
@@ -1774,6 +1860,7 @@ def _to_client_write_item(config, entity_key, features, timestamp):
     return {
         "entity_id": {"S": entity_id},  # PartitionKey
         "event_ts": {"S": str(utils.make_tzaware(timestamp))},
+        "event_ts_micros": {"N": str(_event_ts_micros(timestamp))},
         "values": {
             "M": {
                 k: {"B": v.SerializeToString()}

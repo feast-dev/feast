@@ -55,6 +55,17 @@ online_store:
 | `tags` | dict | `null` | AWS resource tags added to each table |
 | `session_based_auth` | bool | `false` | Use AWS session-based client authentication |
 
+### Event timestamp ordering
+
+Writes only replace a stored row when the incoming event timestamp is at least as
+new as the stored one. Equal timestamps overwrite, so re-materializing a window or
+writing a corrected value for the same event time still works. Rows written with an
+older event timestamp are skipped, so a late push or a backfill cannot roll an
+entity back to an older value.
+
+The check is part of each write using a conditional `PutItem` request, so it holds
+for unordered batches and concurrent writers.
+
 ### Performance Tuning
 
 **Parallel Batch Reads**: When reading features for many entities, DynamoDB's BatchGetItem is limited to 100 items per request. For 500 entities, this requires 5 batch requests. The `max_read_workers` option controls how many of these batches execute in parallel:
@@ -77,7 +88,7 @@ Feast requires the following permissions in order to execute commands for Dynamo
 | **Command**             | Permissions                                                                         | Resources                                         |
 | ----------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------- |
 | **Apply**               | <p>dynamodb:CreateTable</p><p>dynamodb:DescribeTable</p><p>dynamodb:DeleteTable</p><p>dynamodb:TagResource</p> | arn:aws:dynamodb:\<region>:\<account_id>:table/\* |
-| **Materialize**         | dynamodb.BatchWriteItem                                                             | arn:aws:dynamodb:\<region>:\<account_id>:table/\* |
+| **Materialize**         | dynamodb:PutItem                                                                    | arn:aws:dynamodb:\<region>:\<account_id>:table/\* |
 | **Get Online Features** | dynamodb.BatchGetItem                                                               | arn:aws:dynamodb:\<region>:\<account_id>:table/\* |
 
 The following inline policy can be used to grant Feast the necessary permissions:
@@ -91,7 +102,7 @@ The following inline policy can be used to grant Feast the necessary permissions
                 "dynamodb:DescribeTable",
                 "dynamodb:DeleteTable",
                 "dynamodb:TagResource",
-                "dynamodb:BatchWriteItem",
+                "dynamodb:PutItem",
                 "dynamodb:BatchGetItem"
             ],
             "Effect": "Allow",

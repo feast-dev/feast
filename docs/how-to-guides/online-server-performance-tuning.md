@@ -1129,7 +1129,7 @@ Each chunk is independently converted and written, keeping peak memory proportio
 - **Larger batches** (50 000+): fewer write calls to the online store, lower overhead per row — good when worker memory allows.
 - **Smaller batches** (1 000–5 000): lower peak memory — necessary for memory-constrained workers or very wide feature views (many features per row).
 - For **Redis**: pipeline overhead per batch is negligible; a batch size of 10 000–50 000 is a good starting point.
-- For **DynamoDB**: each batch maps to one or more `BatchWriteItem` calls (max 25 items per call); a larger `online_write_batch_size` amortizes the per-call overhead but doesn't change the 25-item DynamoDB limit.
+- For **DynamoDB**: rows are written with conditional `PutItem` calls so an older event cannot overwrite a newer value; a larger `online_write_batch_size` amortizes the per-batch overhead of the write.
 
 See the [feature-store-yaml reference](../reference/feature-repository/feature-store-yaml.md#online_write_batch_size) for the complete option documentation.
 
