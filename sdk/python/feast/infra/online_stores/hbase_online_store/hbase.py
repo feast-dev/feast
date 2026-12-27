@@ -1,3 +1,5 @@
+import base64
+import json
 import struct
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
@@ -98,50 +100,75 @@ class HbaseOnlineStore(OnlineStore):
         project = config.project
         table_name = self._table_id(project, table)
 
-        # Group writes by event timestamp (ms) so HBase cell-timestamp ordering
-        # atomically resolves concurrent and out-of-order writes per row via
-        # mutateRowsTs without a read-before-write race.
-        batches_by_ts: Dict[Optional[int], Dict[bytes, Dict[str, Any]]] = {}
+        pending: Dict[bytes, Tuple[Optional[int], Optional[int], Dict[str, bytes]]] = {}
         for entity_key, values, timestamp, created_ts in data:
             row_key = self._hbase_row_key(
                 entity_key,
                 feature_view_name=table.name,
                 config=config,
             )
-            event_ts_ms: Optional[int] = None
-            values_dict: Dict[str, Any] = {}
-            for feature_name, val in values.items():
-                values_dict[HbaseConstants.get_col_from_feature(feature_name)] = (
-                    val.SerializeToString()
-                )
+            event_ts_sec: Optional[int] = None
             if isinstance(timestamp, datetime):
-                ts_utc = utils.make_tzaware(timestamp)
-                event_ts_sec = int(ts_utc.timestamp())
-                event_ts_ms = event_ts_sec * 1000 + ts_utc.microsecond // 1000
-                values_dict[HbaseConstants.DEFAULT_EVENT_TS] = struct.pack(
-                    ">L", event_ts_sec
-                )
-            else:
-                values_dict[HbaseConstants.DEFAULT_EVENT_TS] = timestamp
-            if created_ts is not None:
-                if isinstance(created_ts, datetime):
-                    created_ts_sec = int(utils.make_tzaware(created_ts).timestamp())
-                    values_dict[HbaseConstants.DEFAULT_CREATED_TS] = struct.pack(
-                        ">L", created_ts_sec
-                    )
+                event_ts_sec = int(utils.make_tzaware(timestamp).timestamp())
+            created_ts_sec: Optional[int] = None
+            if isinstance(created_ts, datetime):
+                created_ts_sec = int(utils.make_tzaware(created_ts).timestamp())
+
+            incoming_features = {
+                feature_name: val.SerializeToString()
+                for feature_name, val in values.items()
+            }
+
+            prev_pending = pending.get(row_key)
+            if (
+                prev_pending is not None
+                and prev_pending[0] is not None
+                and event_ts_sec is not None
+                and event_ts_sec < prev_pending[0]
+            ):
+                continue
+            pending[row_key] = (event_ts_sec, created_ts_sec, incoming_features)
+
+        row_data_col = HbaseConstants.DEFAULT_ROW_DATA.encode("utf-8")
+        existing_rows = dict(hbase.rows(table_name, row_keys=list(pending)))
+
+        for row_key, (
+            event_ts_sec,
+            created_ts_sec,
+            incoming_features,
+        ) in pending.items():
+            existing_row: Optional[Dict[bytes, bytes]] = existing_rows.get(row_key)
+            while True:
+                expected_raw: Optional[bytes]
+                if existing_row and row_data_col in existing_row:
+                    raw_row = existing_row[row_data_col]
+                    expected_raw = raw_row
+                    existing_ts, existing_features = _decode_row(raw_row)
+                elif existing_row:
+                    expected_raw = None
+                    existing_ts, existing_features = _decode_legacy_row(existing_row)
                 else:
-                    values_dict[HbaseConstants.DEFAULT_CREATED_TS] = created_ts
+                    expected_raw = None
+                    existing_ts = None
+                    existing_features = {}
 
-            row_values = batches_by_ts.setdefault(event_ts_ms, {}).setdefault(
-                row_key, {}
-            )
-            row_values.update(values_dict)
+                if (
+                    existing_ts is not None
+                    and event_ts_sec is not None
+                    and event_ts_sec < existing_ts
+                ):
+                    break
 
-        for event_ts_ms, rows_to_write in batches_by_ts.items():
-            b = hbase.batch(table_name, timestamp=event_ts_ms)
-            for row_key, values_dict in rows_to_write.items():
-                b.put(row_key, values_dict)
-            b.send()
+                merged_features = dict(existing_features)
+                merged_features.update(incoming_features)
+                new_raw = _encode_row(event_ts_sec, created_ts_sec, merged_features)
+
+                if hbase.check_and_put(
+                    table_name, row_key, row_data_col, expected_raw, new_raw
+                ):
+                    break
+
+                existing_row = hbase.row(table_name, row_key)
 
         if progress:
             progress(len(data))
@@ -183,21 +210,32 @@ class HbaseOnlineStore(OnlineStore):
         # to keep the results aligned with entity_keys.
         rows = dict(hbase.rows(table_name, row_keys=row_keys))
 
+        row_data_col = HbaseConstants.DEFAULT_ROW_DATA.encode("utf-8")
         for row_key in row_keys:
             row = rows.get(row_key, {})
             res = {}
             res_ts = None
-            for feature_name, feature_value in row.items():
-                f_name = HbaseConstants.get_feature_from_col(feature_name)
-                if f_name == HbaseConstants.EVENT_TS:
-                    ts = struct.unpack(">L", feature_value)[0]
-                    res_ts = datetime.fromtimestamp(ts, tz=timezone.utc)
-                elif f_name == HbaseConstants.CREATED_TS:
-                    continue
-                elif selected is None or f_name in selected:
-                    v = ValueProto()
-                    v.ParseFromString(feature_value)
-                    res[f_name] = v
+            if row_data_col in row:
+                event_ts_sec, stored_features = _decode_row(row[row_data_col])
+                if event_ts_sec is not None:
+                    res_ts = datetime.fromtimestamp(event_ts_sec, tz=timezone.utc)
+                for f_name, raw_val in stored_features.items():
+                    if selected is None or f_name in selected:
+                        v = ValueProto()
+                        v.ParseFromString(raw_val)
+                        res[f_name] = v
+            else:
+                for feature_name, feature_value in row.items():
+                    f_name = HbaseConstants.get_feature_from_col(feature_name)
+                    if f_name == HbaseConstants.EVENT_TS:
+                        ts = struct.unpack(">L", feature_value)[0]
+                        res_ts = datetime.fromtimestamp(ts, tz=timezone.utc)
+                    elif f_name == HbaseConstants.CREATED_TS:
+                        continue
+                    elif selected is None or f_name in selected:
+                        v = ValueProto()
+                        v.ParseFromString(feature_value)
+                        res[f_name] = v
             if not res:
                 result.append((None, None))
             else:
@@ -291,3 +329,45 @@ class HbaseOnlineStore(OnlineStore):
             table: Feast FeatureView.
         """
         return f"{project}:{table.name}"
+
+
+def _encode_row(
+    event_ts_sec: Optional[int],
+    created_ts_sec: Optional[int],
+    features: Dict[str, bytes],
+) -> bytes:
+    payload = {
+        HbaseConstants.EVENT_TS: event_ts_sec,
+        HbaseConstants.CREATED_TS: created_ts_sec,
+        "features": {
+            name: base64.b64encode(val).decode("ascii")
+            for name, val in features.items()
+        },
+    }
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
+def _decode_row(raw: bytes) -> Tuple[Optional[int], Dict[str, bytes]]:
+    payload = json.loads(raw.decode("utf-8"))
+    event_ts_sec = payload.get(HbaseConstants.EVENT_TS)
+    features = {
+        name: base64.b64decode(encoded)
+        for name, encoded in payload.get("features", {}).items()
+    }
+    return event_ts_sec, features
+
+
+def _decode_legacy_row(
+    row: Dict[bytes, bytes],
+) -> Tuple[Optional[int], Dict[str, bytes]]:
+    event_ts_sec: Optional[int] = None
+    features: Dict[str, bytes] = {}
+    for col, raw_val in row.items():
+        f_name = HbaseConstants.get_feature_from_col(col)
+        if f_name == HbaseConstants.EVENT_TS:
+            event_ts_sec = struct.unpack(">L", raw_val)[0]
+        elif f_name in (HbaseConstants.CREATED_TS, HbaseConstants.ROW_DATA):
+            continue
+        else:
+            features[f_name] = raw_val
+    return event_ts_sec, features

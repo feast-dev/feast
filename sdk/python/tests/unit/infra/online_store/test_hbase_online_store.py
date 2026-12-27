@@ -1,4 +1,4 @@
-import time
+import struct
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
@@ -7,11 +7,16 @@ import pytest
 
 pytest.importorskip("happybase", reason="happybase not installed")
 
+from happybase.batch import Mutation  # noqa: E402
+
 from feast.infra.online_stores.hbase_online_store.hbase import (  # noqa: E402
     HbaseOnlineStore,
     HbaseOnlineStoreConfig,
 )
-from feast.infra.utils.hbase_utils import HBaseConnector  # noqa: E402
+from feast.infra.utils.hbase_utils import (  # noqa: E402
+    HBaseConnector,
+    HbaseConstants,
+)
 from feast.protos.feast.types.EntityKey_pb2 import (  # noqa: E402
     EntityKey as EntityKeyProto,
 )
@@ -19,67 +24,49 @@ from feast.protos.feast.types.Value_pb2 import Value as ValueProto  # noqa: E402
 from feast.repo_config import RepoConfig  # noqa: E402
 
 
-class _FakeBatch:
-    def __init__(
-        self,
-        table: Dict[bytes, Dict[bytes, Tuple[int, bytes]]],
-        timestamp: Optional[int] = None,
-    ):
-        self._table = table
-        self._timestamp = timestamp
-        self._staged: List[Tuple[bytes, Dict[str, bytes]]] = []
-
-    def put(self, row_key: bytes, data: Dict[str, bytes]) -> None:
-        self._staged.append((row_key, dict(data)))
-
-    def send(self) -> None:
-        if _FakeHBaseConnector.on_before_send is not None:
-            hook = _FakeHBaseConnector.on_before_send
-            _FakeHBaseConnector.on_before_send = None
-            hook()
-        cell_ts = (
-            self._timestamp if self._timestamp is not None else int(time.time() * 1000)
-        )
-        for row_key, data in self._staged:
-            row = self._table.setdefault(row_key, {})
-            for column, value in data.items():
-                col_bytes = column.encode("utf-8")
-                existing = row.get(col_bytes)
-                # HBase returns the cell version with the highest timestamp,
-                # breaking ties in favor of the later write.
-                if existing is None or cell_ts >= existing[0]:
-                    row[col_bytes] = (cell_ts, value)
-        self._staged.clear()
-
-
 class _FakeHBaseConnector:
-    """Mimics HBaseConnector on top of an in-memory dict with cell timestamps.
+    """Mimics HBaseConnector on top of an in-memory dict with atomic check_and_put.
 
     Like the HBase Thrift server, ``rows`` only returns the rows that exist,
-    so a lookup for a missing key produces no entry at all, and each cell keeps
-    the highest cell timestamp (later write wins on equal timestamp).
+    so a lookup for a missing key produces no entry at all, and ``check_and_put``
+    atomically verifies the expected column bytes (or absence when ``None``).
     """
 
-    tables: Dict[str, Dict[bytes, Dict[bytes, Tuple[int, bytes]]]] = {}
-    batch_timestamps: List[Optional[int]] = []
-    on_before_send: Optional[Callable[[], None]] = None
+    tables: Dict[str, Dict[bytes, Dict[bytes, bytes]]] = {}
+    on_before_check_and_put: Optional[Callable[[], None]] = None
 
     def __init__(self, pool=None):
         pass
 
-    def batch(self, table_name: str, timestamp: Optional[int] = None) -> _FakeBatch:
-        self.batch_timestamps.append(timestamp)
-        return _FakeBatch(self.tables.setdefault(table_name, {}), timestamp=timestamp)
+    def check_and_put(
+        self,
+        table_name: str,
+        row_key: bytes,
+        column: bytes,
+        expected_value: Optional[bytes],
+        value: bytes,
+    ) -> bool:
+        if _FakeHBaseConnector.on_before_check_and_put is not None:
+            hook = _FakeHBaseConnector.on_before_check_and_put
+            _FakeHBaseConnector.on_before_check_and_put = None
+            hook()
+        table = self.tables.setdefault(table_name, {})
+        row = table.get(row_key)
+        current = row.get(column) if row is not None else None
+        if current != expected_value:
+            return False
+        table.setdefault(row_key, {})[column] = value
+        return True
+
+    def row(self, table_name: str, row_key: bytes) -> Dict[bytes, bytes]:
+        table = self.tables.get(table_name, {})
+        return dict(table.get(row_key, {}))
 
     def rows(
         self, table_name: str, row_keys: List[bytes]
     ) -> List[Tuple[bytes, Dict[bytes, bytes]]]:
         table = self.tables.get(table_name, {})
-        return [
-            (key, {col: val for col, (_, val) in table[key].items()})
-            for key in row_keys
-            if key in table
-        ]
+        return [(key, dict(table[key])) for key in row_keys if key in table]
 
 
 @pytest.fixture
@@ -103,8 +90,7 @@ def table() -> MagicMock:
 @pytest.fixture
 def store():
     _FakeHBaseConnector.tables = {}
-    _FakeHBaseConnector.batch_timestamps = []
-    _FakeHBaseConnector.on_before_send = None
+    _FakeHBaseConnector.on_before_check_and_put = None
     store = HbaseOnlineStore()
     with (
         patch.object(store, "_get_conn", return_value=MagicMock()),
@@ -283,9 +269,9 @@ def test_online_write_batch_interleaved_stale_writer_does_not_overwrite(
 
     _write(store, config, table, [(1, 10, t10)])
 
-    # Simulate a second worker committing t20 right before this worker sends
-    # its t15 batch; HBase cell timestamps must keep t20 as the latest row.
-    _FakeHBaseConnector.on_before_send = lambda: _write(
+    # Simulate a second worker committing t20 after this worker read t10,
+    # right before this worker attempts check_and_put for t15.
+    _FakeHBaseConnector.on_before_check_and_put = lambda: _write(
         store, config, table, [(1, 20, t20)]
     )
     _write(store, config, table, [(1, 15, t15)])
@@ -297,7 +283,7 @@ def test_online_write_batch_interleaved_stale_writer_does_not_overwrite(
     assert read_ts == t20
 
 
-def test_online_write_batch_interleaved_newer_writer_commits_after_older(
+def test_online_write_batch_interleaved_newer_writer_retries_and_commits(
     store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
 ) -> None:
     t10 = datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc)
@@ -306,7 +292,7 @@ def test_online_write_batch_interleaved_newer_writer_commits_after_older(
 
     _write(store, config, table, [(1, 10, t10)])
 
-    _FakeHBaseConnector.on_before_send = lambda: _write(
+    _FakeHBaseConnector.on_before_check_and_put = lambda: _write(
         store, config, table, [(1, 15, t15)]
     )
     _write(store, config, table, [(1, 20, t20)])
@@ -318,24 +304,129 @@ def test_online_write_batch_interleaved_newer_writer_commits_after_older(
     assert read_ts == t20
 
 
-def test_online_write_batch_passes_event_timestamp_ms_to_hbase_batch(
+def test_legacy_server_timestamped_row_reads_and_updates_safely(
     store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
 ) -> None:
-    ts = datetime(2024, 1, 1, 12, 30, 0, 250000, tzinfo=timezone.utc)
-    expected_ms = int(ts.timestamp()) * 1000 + 250
+    jan = datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc)
+    dec_prev = datetime(2023, 12, 15, 12, 0, tzinfo=timezone.utc)
+    feb = datetime(2024, 2, 15, 12, 0, tzinfo=timezone.utc)
 
-    _write(store, config, table, [(1, 10, ts)])
+    # Seed a legacy row written before this change (individual feature columns
+    # and default:event_ts, no default:_feast_row column, server ingestion time).
+    table_name = store._table_id(config.project, table)
+    row_key = store._hbase_row_key(
+        _entity_key(1), feature_view_name=table.name, config=config
+    )
+    _FakeHBaseConnector.tables[table_name] = {
+        row_key: {
+            HbaseConstants.get_col_from_feature("trips").encode("utf-8"): ValueProto(
+                int64_val=10
+            ).SerializeToString(),
+            HbaseConstants.get_col_from_feature("rating").encode("utf-8"): ValueProto(
+                double_val=4.5
+            ).SerializeToString(),
+            HbaseConstants.DEFAULT_EVENT_TS.encode("utf-8"): struct.pack(
+                ">L", int(jan.timestamp())
+            ),
+        }
+    }
 
-    assert _FakeHBaseConnector.batch_timestamps == [expected_ms]
+    # Unmodified legacy row still reads normally.
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == jan
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(double_val=4.5),
+    }
+
+    # Older write does not overwrite the legacy row.
+    _write(store, config, table, [(1, 1, dec_prev)])
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == jan
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(double_val=4.5),
+    }
+
+    # Newer write upgrades the row atomically and preserves untouched legacy features.
+    _write(store, config, table, [(1, 25, feb)])
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == feb
+    assert values == {
+        "trips": ValueProto(int64_val=25),
+        "rating": ValueProto(double_val=4.5),
+    }
 
 
-def test_hbase_connector_batch_forwards_timestamp() -> None:
+def test_legacy_row_interleaved_writers_keep_newer_event(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    jan = datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc)
+    feb = datetime(2024, 2, 15, 12, 0, tzinfo=timezone.utc)
+    mar = datetime(2024, 3, 15, 12, 0, tzinfo=timezone.utc)
+
+    table_name = store._table_id(config.project, table)
+    row_key = store._hbase_row_key(
+        _entity_key(1), feature_view_name=table.name, config=config
+    )
+    _FakeHBaseConnector.tables[table_name] = {
+        row_key: {
+            HbaseConstants.get_col_from_feature("trips").encode("utf-8"): ValueProto(
+                int64_val=10
+            ).SerializeToString(),
+            HbaseConstants.DEFAULT_EVENT_TS.encode("utf-8"): struct.pack(
+                ">L", int(jan.timestamp())
+            ),
+        }
+    }
+
+    # Both workers read the legacy row; the March writer wins check_and_put
+    # first, so the February writer retries, sees March, and backs off.
+    _FakeHBaseConnector.on_before_check_and_put = lambda: _write(
+        store, config, table, [(1, 30, mar)]
+    )
+    _write(store, config, table, [(1, 20, feb)])
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips"]
+    )
+    assert read_ts == mar
+    assert values == {"trips": ValueProto(int64_val=30)}
+
+
+def test_hbase_connector_check_and_put_calls_thrift_client() -> None:
     mock_conn = MagicMock()
+    mock_conn.table.return_value.name = b"test_project:driver_stats"
+    mock_conn.client.checkAndPut.return_value = True
     mock_pool = MagicMock()
     mock_pool.connection.return_value.__enter__.return_value = mock_conn
 
     connector = HBaseConnector(pool=mock_pool)
-    connector.batch("test_project:driver_stats", timestamp=1704112200000)
+    ok = connector.check_and_put(
+        "test_project:driver_stats",
+        b"row1",
+        b"default:_feast_row",
+        None,
+        b'{"event_ts":10,"features":{}}',
+    )
 
+    assert ok is True
     mock_conn.table.assert_called_once_with("test_project:driver_stats")
-    mock_conn.table.return_value.batch.assert_called_once_with(timestamp=1704112200000)
+    mock_conn.client.checkAndPut.assert_called_once_with(
+        b"test_project:driver_stats",
+        b"row1",
+        b"default:_feast_row",
+        None,
+        Mutation(
+            isDelete=False,
+            column=b"default:_feast_row",
+            value=b'{"event_ts":10,"features":{}}',
+        ),
+        {},
+    )
