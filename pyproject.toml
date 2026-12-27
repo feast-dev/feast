@@ -326,6 +326,10 @@ conflicts = [
         { extra = "flink" },
         { extra = "docs" },
     ],
+    [
+        { extra = "flink" },
+        { extra = "hf_datasets" },
+    ],
 ]
 
 # Pixi configuration
