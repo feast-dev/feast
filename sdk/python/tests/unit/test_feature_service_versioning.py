@@ -204,6 +204,26 @@ def test_string_ref_unknown_version_raises():
         service.resolve_pending_refs("proj", registry)
 
 
+def test_resolve_pending_refs_can_retry_after_missing_version():
+    service = FeatureService(
+        name="svc",
+        features=[
+            _build_feature_view(version="v1"),
+            "driver_stats@v2:conv_rate",
+            "driver_stats@v3:acc_rate",
+        ],
+    )
+    versions = {("driver_stats", 2): _build_feature_view(version="v2")}
+
+    with pytest.raises(FeastObjectNotFoundException):
+        service.resolve_pending_refs("proj", _MockRegistry(by_version=versions))
+    assert [p.version_tag for p in service.feature_view_projections] == [1]
+
+    versions[("driver_stats", 3)] = _build_feature_view(version="v3")
+    service.resolve_pending_refs("proj", _MockRegistry(by_version=versions))
+    assert [p.version_tag for p in service.to_proto().spec.features] == [1, 2, 3]
+
+
 def test_resolve_pending_refs_is_noop_without_refs():
     fv = _build_feature_view(version="latest")
     service = FeatureService(name="svc", features=[fv])
