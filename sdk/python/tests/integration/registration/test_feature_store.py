@@ -16,7 +16,7 @@ from tempfile import mkstemp
 
 import pandas as pd
 import pytest
-from pytest_lazyfixture import lazy_fixture
+from pytest_lazy_fixtures import lf
 
 from feast import FileSource
 from feast.data_format import AvroFormat
@@ -37,9 +37,9 @@ from tests.utils.data_source_test_creator import prep_file_source
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
+@pytest.mark.parametrize("dataframe_source", [lf("simple_dataset_1")])
 def test_feature_view_inference_success(test_feature_store, dataframe_source):
     with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
         entity = Entity(name="id", join_keys=["id_join_key"])

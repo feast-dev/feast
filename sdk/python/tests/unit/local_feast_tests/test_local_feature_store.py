@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pandas as pd
 import pytest
-from pytest_lazyfixture import lazy_fixture
+from pytest_lazy_fixtures import lf
 
 from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
@@ -49,7 +49,7 @@ from tests.utils.data_source_test_creator import prep_file_source
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_entity(test_feature_store):
     entity = Entity(
@@ -77,7 +77,7 @@ def test_apply_entity(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_feature_view(test_feature_store):
     # Create Feature Views
@@ -213,7 +213,7 @@ def test_apply_feature_view(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_feature_view_with_inline_batch_source(
     test_feature_store, simple_dataset_1
@@ -252,7 +252,7 @@ def test_apply_feature_view_with_inline_batch_source_from_repo() -> None:
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_feature_view_with_inline_stream_source(
     test_feature_store, simple_dataset_1
@@ -306,7 +306,7 @@ def test_apply_feature_view_with_inline_stream_source_from_repo() -> None:
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_entities_and_feature_views(test_feature_store):
     assert isinstance(test_feature_store, FeatureStore)
@@ -367,7 +367,7 @@ def test_apply_entities_and_feature_views(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_dummy_entity_and_feature_view_columns(test_feature_store):
     assert isinstance(test_feature_store, FeatureStore)
@@ -430,7 +430,7 @@ def test_apply_dummy_entity_and_feature_view_columns(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_permissions(test_feature_store):
     assert isinstance(test_feature_store, FeatureStore)
@@ -460,7 +460,7 @@ def test_apply_permissions(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_delete_saved_dataset(test_feature_store):
     """Test that a saved dataset can be deleted using objects_to_delete with partial=False."""
@@ -526,7 +526,7 @@ def _deletion_source_dataframe():
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_delete_feature_view(test_feature_store):
     """Test the delete_feature_view lifecycle documented in registry.md.
@@ -557,7 +557,7 @@ def test_delete_feature_view(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_delete_feature_view_raises_when_missing(test_feature_store):
     """Deleting a feature view that was never registered raises, as documented."""
@@ -571,7 +571,7 @@ def test_delete_feature_view_raises_when_missing(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_delete_feature_view(test_feature_store):
     """Test that a feature view can be deleted using objects_to_delete with partial=False.
@@ -603,9 +603,9 @@ def test_apply_delete_feature_view(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
+@pytest.mark.parametrize("dataframe_source", [lf("simple_dataset_1")])
 def test_reapply_feature_view(test_feature_store, dataframe_source):
     with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
         e = Entity(name="id", join_keys=["id_join_key"])
@@ -673,9 +673,9 @@ def test_reapply_feature_view(test_feature_store, dataframe_source):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
+@pytest.mark.parametrize("dataframe_source", [lf("simple_dataset_1")])
 def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
     test_feature_store, dataframe_source
 ):
@@ -768,7 +768,7 @@ def test_apply_conflicting_feature_view_names(feature_store_with_local_registry)
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_stream_feature_view(test_feature_store, simple_dataset_1) -> None:
     """Test that a stream feature view is correctly applied."""
@@ -831,7 +831,7 @@ def test_apply_stream_feature_view(test_feature_store, simple_dataset_1) -> None
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_stream_feature_view_udf(test_feature_store, simple_dataset_1) -> None:
     """Test that a stream feature view with a udf is correctly applied."""
@@ -900,7 +900,7 @@ def test_apply_stream_feature_view_udf(test_feature_store, simple_dataset_1) -> 
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_batch_source(test_feature_store, simple_dataset_1) -> None:
     """Test that a batch source is applied correctly."""
@@ -939,7 +939,7 @@ def test_apply_batch_source(test_feature_store, simple_dataset_1) -> None:
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_stream_source(test_feature_store, simple_dataset_1) -> None:
     """Test that a stream source is applied correctly."""
@@ -1375,7 +1375,7 @@ def test_teardown_only_deletes_current_project_in_shared_registry(
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_refreshes_registry_cache_sync_mode(test_feature_store):
     """Test that apply() refreshes registry cache when cache_mode is 'sync' (default)"""
@@ -1395,7 +1395,7 @@ def test_apply_refreshes_registry_cache_sync_mode(test_feature_store):
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_apply_skips_refresh_registry_cache_thread_mode(test_feature_store):
     """Test that apply() skips registry refresh when cache_mode is 'thread'"""

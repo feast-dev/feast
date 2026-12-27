@@ -24,7 +24,7 @@ import grpc_testing
 import pandas as pd
 import pyarrow.fs as fs
 import pytest
-from pytest_lazyfixture import lazy_fixture
+from pytest_lazy_fixtures import lf
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 from testcontainers.core.waiting_utils import wait_for_logs
@@ -423,18 +423,18 @@ def mock_remote_registry():
 
 
 all_fixtures = [
-    lazy_fixture("local_registry"),
+    lf("local_registry"),
     pytest.param(
-        lazy_fixture("pg_registry"),
+        lf("pg_registry"),
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry"),
+        lf("mysql_registry"),
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
-    lazy_fixture("sqlite_registry"),
+    lf("sqlite_registry"),
     pytest.param(
-        lazy_fixture("mock_remote_registry"),
+        lf("mock_remote_registry"),
         marks=pytest.mark.rbac_remote_integration_test,
     ),
 ]
@@ -442,14 +442,14 @@ all_fixtures = [
 if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
     all_fixtures.extend(
         [
-            lazy_fixture("s3_registry"),
-            lazy_fixture("gcs_registry"),
+            lf("s3_registry"),
+            lf("gcs_registry"),
             pytest.param(
-                lazy_fixture("hdfs_registry"),
+                lf("hdfs_registry"),
                 marks=pytest.mark.xdist_group(name="hdfs_registry"),
             ),
             pytest.param(
-                lazy_fixture("snowflake_registry"),
+                lf("snowflake_registry"),
                 marks=pytest.mark.xdist_group(name="snowflake_registry"),
             ),
         ]
@@ -457,29 +457,29 @@ if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
 else:
     all_fixtures.append(
         pytest.param(
-            lazy_fixture("minio_registry"),
+            lf("minio_registry"),
             marks=pytest.mark.xdist_group(name="minio_registry"),
         )
     )
 
 sql_fixtures = [
     pytest.param(
-        lazy_fixture("pg_registry"), marks=pytest.mark.xdist_group(name="pg_registry")
+        lf("pg_registry"), marks=pytest.mark.xdist_group(name="pg_registry")
     ),
     pytest.param(
-        lazy_fixture("mysql_registry"),
+        lf("mysql_registry"),
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
-    lazy_fixture("sqlite_registry"),
+    lf("sqlite_registry"),
 ]
 
 async_sql_fixtures = [
     pytest.param(
-        lazy_fixture("pg_registry_async"),
+        lf("pg_registry_async"),
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry_async"),
+        lf("mysql_registry_async"),
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
 ]
@@ -664,11 +664,11 @@ def test_apply_feature_view_success(test_registry: BaseRegistry):
     "test_registry",
     [
         pytest.param(
-            lazy_fixture("mysql_registry"),
+            lf("mysql_registry"),
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
         pytest.param(
-            lazy_fixture("mysql_registry_async"),
+            lf("mysql_registry_async"),
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
     ],
@@ -724,7 +724,7 @@ def test_apply_feature_view_large_proto_roundtrip_mysql(test_registry: BaseRegis
     "test_registry",
     [
         pytest.param(
-            lazy_fixture("mysql_registry"),
+            lf("mysql_registry"),
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
     ],
@@ -936,10 +936,10 @@ def test_apply_on_demand_feature_view_success(test_registry: BaseRegistry):
 @pytest.mark.parametrize(
     "test_registry",
     [
-        lazy_fixture("local_registry"),
-        lazy_fixture("sqlite_registry"),
+        lf("local_registry"),
+        lf("sqlite_registry"),
         pytest.param(
-            lazy_fixture("mock_remote_registry"),
+            lf("mock_remote_registry"),
             marks=pytest.mark.rbac_remote_integration_test,
         ),
     ],
@@ -1108,7 +1108,7 @@ def test_apply_data_source_with_timestamps(test_registry):
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "test_registry",
-    [lazy_fixture("local_registry")],
+    [lf("local_registry")],
 )
 def test_apply_data_source_cross_project_isolation(test_registry):
     """Test that apply_data_source uses project-scoped filtering.
@@ -1169,7 +1169,7 @@ def test_apply_data_source_cross_project_isolation(test_registry):
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "test_registry",
-    [lazy_fixture("local_registry")],
+    [lf("local_registry")],
 )
 def test_delete_data_source_project_scoped(test_registry):
     """Test that delete_data_source only removes the source from the given project.
@@ -2204,13 +2204,13 @@ def mysql_registry_purge_feast_metadata(mysql_server):
 
 
 purge_feast_metadata_fixtures = [
-    lazy_fixture("local_registry_purge_feast_metadata"),
+    lf("local_registry_purge_feast_metadata"),
     pytest.param(
-        lazy_fixture("pg_registry_purge_feast_metadata"),
+        lf("pg_registry_purge_feast_metadata"),
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry_purge_feast_metadata"),
+        lf("mysql_registry_purge_feast_metadata"),
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
 ]
