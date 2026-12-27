@@ -8,6 +8,7 @@ import ray
 
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig
 from feast.aggregation import Aggregation
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.infra.compute_engines.dag.context import ColumnInfo
 from feast.infra.compute_engines.dag.model import DAGFormat
 from feast.infra.compute_engines.dag.node import DAGNode
@@ -21,7 +22,6 @@ from feast.infra.compute_engines.ray.nodes import (
     RayReadNode,
     RayTransformationNode,
     RayWriteNode,
-    _tile_and_window_entity_group,
 )
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.infra.ray_initializer import (
@@ -347,7 +347,7 @@ def test_ray_tiled_aggregation_inactive_entity_matches_whole_frame(
     # Reference: tile the whole frame in one pass (its own min/max already spans
     # every entity, so no explicit hop_range is needed).
     reference = _by_entity(
-        _tile_and_window_entity_group(
+        tile_and_window(
             data.copy(),
             aggregations=[agg],
             group_by_keys=["driver_id"],
@@ -427,7 +427,7 @@ def test_ray_tiled_aggregation_ignores_null_key_rows_for_hop_range(
     # Reference: the whole-frame pass drops the null-key row before deriving the
     # hop range, so entity 1 keeps its in-window value.
     reference = _by_entity(
-        _tile_and_window_entity_group(
+        tile_and_window(
             data.copy(),
             aggregations=[agg],
             group_by_keys=["driver_id"],
