@@ -14,6 +14,7 @@ from feast import Entity, FeatureView, Field, FileSource, RepoConfig, ValueType
 from feast.infra.offline_stores.dask import (
     DaskOfflineStore,
     DaskOfflineStoreConfig,
+    _append_locks,
     _write_parquet,
 )
 from feast.types import Int64
@@ -52,10 +53,24 @@ def path(tmp_path: Path) -> Path:
 
 
 def test_concurrent_appends_keep_every_row(path: Path) -> None:
+    link = path.with_name("link.parquet")
+    link.symlink_to(path)
+
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda driver_id: _append(path, driver_id), range(1, 101)))
+        list(pool.map(_append, [path, link] * 50, range(1, 101)))
 
     assert _driver_ids(path) == list(range(101))
+
+
+def test_append_does_not_wait_for_another_file(path: Path) -> None:
+    other = path.with_name("other.parquet")
+    pq.write_table(_table(0), other)
+    _append(other, 1)
+
+    with _append_locks[str(other.resolve())], ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(_append, path, 1).result(timeout=30)
+
+    assert _driver_ids(path) == [0, 1]
 
 
 def test_failed_append_keeps_the_file(

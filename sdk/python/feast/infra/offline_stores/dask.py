@@ -91,8 +91,8 @@ class DaskOfflineStoreConfig(FeastConfigBaseModel):
     """ Offline store type selector"""
 
 
-# An append rewrites the whole file, so only one thread at a time may do it.
-_append_lock = threading.Lock()
+# An append rewrites the whole file, so only one thread at a time may do it per file.
+_append_locks: Dict[str, threading.Lock] = {}
 
 
 def _write_parquet(table: pyarrow.Table, path: str, filesystem: Any) -> None:
@@ -732,7 +732,7 @@ class DaskOfflineStore(OfflineStore):
         filesystem, path = FileSource.create_filesystem_and_path(
             str(absolute_path), file_options.s3_endpoint_override
         )
-        with _append_lock:
+        with _append_locks.setdefault(os.path.realpath(path), threading.Lock()):
             prev_table = pyarrow.parquet.read_table(
                 path, filesystem=filesystem, memory_map=True
             )
