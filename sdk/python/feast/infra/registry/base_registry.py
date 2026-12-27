@@ -1270,16 +1270,18 @@ class BaseRegistry(ABC):
                     on_demand_feature_view.feature_transformation,
                     SubstraitTransformation,
                 ):
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = on_demand_feature_view.feature_transformation.substrait_plan
+                    # MessageToDict already provides the Substrait plan as a
+                    # base64 string. Keep that serialized value unchanged.
+                    pass
                 else:
-                    odfv_dict["spec"]["featureTransformation"]["userDefinedFunction"][
-                        "body"
-                    ] = None
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = None
+                    feature_transformation = odfv_dict["spec"].get(
+                        "featureTransformation", {}
+                    )
+                    user_defined_function = feature_transformation.get(
+                        "userDefinedFunction"
+                    )
+                    if user_defined_function is not None:
+                        user_defined_function["body"] = None
                 registry_dict["onDemandFeatureViews"].append(odfv_dict)
         for stream_feature_view in sorted(
             self.list_stream_feature_views(project=project),
