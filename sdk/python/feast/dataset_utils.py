@@ -176,7 +176,7 @@ def build_entity_df_from_inline(
     elif end_date:
         entity_df["event_timestamp"] = pd.to_datetime(end_date)
     else:
-        entity_df["event_timestamp"] = pd.Timestamp.now()
+        entity_df["event_timestamp"] = pd.Timestamp.now(tz="UTC")
 
     if extra_columns:
         for col_line in extra_columns.strip().split("\n"):

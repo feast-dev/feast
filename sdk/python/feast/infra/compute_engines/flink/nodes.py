@@ -10,6 +10,7 @@ import pyarrow as pa
 
 from feast import BatchFeatureView, FeatureView, StreamFeatureView
 from feast.aggregation import Aggregation, aggregation_specs_to_agg_ops
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.data_source import DataSource
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
 from feast.infra.compute_engines.dag.model import DAGFormat
@@ -679,12 +680,6 @@ class FlinkAggregationNode(DAGNode):
         distributed). This is the default windowing mode; ``native`` opts into the
         distributed Flink SQL cutoff aggregation instead.
         """
-        from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
-        from feast.aggregation.tiling.tile_subtraction import (
-            convert_cumulative_to_windowed,
-            deduplicate_keep_latest,
-        )
-
         if not self.timestamp_col:
             raise ValueError(
                 f"Flink node '{self.name}' requires a timestamp column for "
@@ -699,74 +694,31 @@ class FlinkAggregationNode(DAGNode):
                 )
 
         timestamp_col = self.timestamp_col
-        hop_size = self.hop_size or timedelta(minutes=5)
         input_pdf = flink_table_to_pandas(input_value.data)
 
+        final_pdf = tile_and_window(
+            input_pdf,
+            aggregations=self.aggregations,
+            group_by_keys=self.group_keys,
+            timestamp_col=timestamp_col,
+            hop_size=self.hop_size,
+            created_timestamp_col=self.created_timestamp_col,
+        )
+
+        # Report the full output schema in metadata (one feature per aggregation,
+        # grouped by window), even if a window produced no rows this run.
         window_to_aggs: Dict[timedelta, List[Aggregation]] = {}
         for agg in self.aggregations:
             if agg.time_window is not None:
                 window_to_aggs.setdefault(agg.time_window, []).append(agg)
-
-        feature_columns: List[str] = []
-        windowed_pdfs: List[pd.DataFrame] = []
-        for window_size, window_aggs in window_to_aggs.items():
-            feature_columns.extend(
-                agg.resolved_name(window_size) for agg in window_aggs
-            )
-            tiles_pdf = apply_sawtooth_window_tiling(
-                df=input_pdf,
-                aggregations=window_aggs,
-                group_by_keys=self.group_keys,
-                timestamp_col=timestamp_col,
-                window_size=window_size,
-                hop_size=hop_size,
-            )
-            if tiles_pdf.empty:
-                continue
-            windowed_pdf = convert_cumulative_to_windowed(
-                tiles_df=tiles_pdf,
-                entity_keys=self.group_keys,
-                timestamp_col=timestamp_col,
-                window_size=window_size,
-                aggregations=window_aggs,
-            )
-            if not windowed_pdf.empty:
-                windowed_pdfs.append(windowed_pdf)
-
+        feature_columns = [
+            agg.resolved_name(window_size)
+            for window_size, window_aggs in window_to_aggs.items()
+            for agg in window_aggs
+        ]
         output_columns = [*self.group_keys, timestamp_col, *feature_columns]
         if self.created_timestamp_col:
             output_columns.append(self.created_timestamp_col)
-
-        if not windowed_pdfs:
-            final_pdf = pd.DataFrame(columns=output_columns)
-        else:
-            final_pdf = windowed_pdfs[0]
-            join_keys = self.group_keys + [timestamp_col]
-            for pdf in windowed_pdfs[1:]:
-                final_pdf = pd.merge(
-                    final_pdf, pdf, on=join_keys, how="outer", suffixes=("", "_dup")
-                )
-                final_pdf = final_pdf.loc[:, ~final_pdf.columns.str.endswith("_dup")]
-
-            if timestamp_col in final_pdf.columns and not final_pdf.empty:
-                final_pdf = deduplicate_keep_latest(
-                    final_pdf, self.group_keys, timestamp_col
-                )
-
-            # Tiling drops the created timestamp; add back the latest per group.
-            if (
-                self.created_timestamp_col
-                and self.created_timestamp_col in input_pdf.columns
-                and not final_pdf.empty
-            ):
-                latest_created = (
-                    input_pdf.groupby(self.group_keys)[self.created_timestamp_col]
-                    .max()
-                    .reset_index()
-                )
-                final_pdf = final_pdf.merge(
-                    latest_created, on=self.group_keys, how="left"
-                )
 
         flink_table = pandas_to_flink_table(self.table_env, final_pdf, self.split_num)
         return DAGValue(
