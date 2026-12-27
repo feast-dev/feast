@@ -463,9 +463,7 @@ else:
     )
 
 sql_fixtures = [
-    pytest.param(
-        lf("pg_registry"), marks=pytest.mark.xdist_group(name="pg_registry")
-    ),
+    pytest.param(lf("pg_registry"), marks=pytest.mark.xdist_group(name="pg_registry")),
     pytest.param(
         lf("mysql_registry"),
         marks=pytest.mark.xdist_group(name="mysql_registry"),
