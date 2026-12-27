@@ -212,9 +212,11 @@ The client supports multiple token source modes. The SDK resolves tokens in the 
 1. **Intra-communication token** — internal server-to-server calls (via `INTRA_COMMUNICATION_BASE64` env var)
 2. **`token`** — a static JWT string provided directly in the configuration
 3. **`token_env_var`** — the name of an environment variable containing the JWT
-4. **`client_secret`** — fetches a token from the OIDC provider using client credentials or ROPC flow (requires `auth_discovery_url` and `client_id`)
-5. **`FEAST_OIDC_TOKEN`** — default fallback environment variable
-6. **Kubernetes service account token** — read from `/var/run/secrets/kubernetes.io/serviceaccount/token` when running inside a pod
+4. **`token_file`** — path to a file containing the JWT, re-read on every request
+5. **`token_provider`** — a `Callable[[], str]` invoked on every request (set programmatically)
+6. **`client_secret`** — fetches a token from the OIDC provider using client credentials or ROPC flow (requires `auth_discovery_url` and `client_id`)
+7. **`FEAST_OIDC_TOKEN`** — default fallback environment variable
+8. **Kubernetes service account token** — read from `/var/run/secrets/kubernetes.io/serviceaccount/token` when running inside a pod
 
 {% hint style="warning" %}
 The intra-communication token is signed with the value of `INTRA_COMMUNICATION_BASE64`, and a server trusts it only when the signature matches its own value. Every Feast server that calls another must use the same value, and it must be a private random string (32 bytes or more) kept in a Kubernetes Secret. Leave the variable unset to turn off server-to-server calls.
@@ -234,6 +236,30 @@ project: my-project
 auth:
   type: oidc
 ```
+
+**Refreshable token sources** (for projected credentials, sidecar-written tokens, or long-lived clients):
+
+`token_file` is read on every request, so token rotation is picked up without rebuilding the client or `FeatureStore`:
+```yaml
+project: my-project
+auth:
+  type: oidc
+  token_file: /var/run/secrets/tokens/oidc-token
+```
+
+For tokens minted in process, set `token_provider` to a callable that returns the current bearer token. It is invoked on every request and is excluded from serialization:
+```python
+from feast import FeatureStore
+from feast.permissions.auth_model import OidcClientAuthConfig
+
+auth_config = OidcClientAuthConfig(
+    type="oidc",
+    token_provider=lambda: my_provider_sdk.get_access_token(),
+)
+store = FeatureStore(repo_path=".", auth=auth_config)
+```
+
+`token`, `token_env_var`, `token_file`, `token_provider`, and the client-credentials fields are mutually exclusive.
 
 **Client credentials / ROPC flow** (existing behavior, unchanged):
 ```yaml
