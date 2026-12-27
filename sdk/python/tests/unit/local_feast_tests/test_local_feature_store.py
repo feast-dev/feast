@@ -737,7 +737,7 @@ def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_materialize_odfv_with_source_field_mapping(test_feature_store, tmp_path):
     """The source file names its columns differently from the feature view."""
@@ -1569,7 +1569,7 @@ async def test_update_online_store_success():
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [lf("feature_store_with_local_registry")],
 )
 def test_plan_after_apply_with_entityless_views(test_feature_store, simple_dataset_1):
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
