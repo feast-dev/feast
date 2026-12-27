@@ -1,4 +1,5 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -195,3 +196,52 @@ def test_unparseable_text_event_ts_is_replaced(store_and_view):
     _write(store, config, view, trips=2, ts=now - timedelta(hours=1))
 
     assert _read(store, config, view) == 2
+
+
+def test_concurrent_reads_and_writes_use_the_right_rows(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+
+    def write_and_read(i: int) -> Optional[int]:
+        driver_id = i % 50
+        if i % 5 == 0:
+            _write(store, config, view, driver_id, now, driver_id)
+        return _read(store, config, view, driver_id)
+
+    for driver_id in range(50):
+        _write(store, config, view, driver_id, now, driver_id)
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        trips = list(pool.map(write_and_read, range(4000)))
+
+    assert trips == [i % 50 for i in range(4000)]
+
+
+def test_reads_and_writes_wait_for_the_connection(store_and_view):
+    store, config, view = store_and_view
+    conn = store._get_conn(config)
+    now = datetime.now(tz=timezone.utc)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        with store._transaction_lock:
+            calls = [
+                pool.submit(_read, store, config, view),
+                pool.submit(_write, store, config, view, 10, now),
+                pool.submit(store._check_table_has_value_num, conn, "table"),
+            ]
+            time.sleep(0.5)
+            assert [call.done() for call in calls] == [False, False, False]
+        for call in calls:
+            call.result(timeout=5)
+
+
+def test_progress_callback_can_read_the_store(store_and_view):
+    store, config, view = store_and_view
+    now = datetime.now(tz=timezone.utc)
+    row = (_entity_key(1), {"trips": ValueProto(int64_val=10)}, now, None)
+    seen = []
+
+    store.online_write_batch(
+        config, view, [row], lambda _: seen.append(_read(store, config, view))
+    )
+
+    assert seen == [10]
