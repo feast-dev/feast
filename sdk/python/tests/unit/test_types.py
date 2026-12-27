@@ -5,6 +5,7 @@ from feast.field import Field
 from feast.types import (
     Array,
     Bool,
+    Bytes,
     Decimal,
     Float32,
     Float64,
@@ -12,6 +13,7 @@ from feast.types import (
     Int64,
     Set,
     String,
+    Struct,
     TimeUuid,
     Uuid,
     from_feast_to_pyarrow_type,
@@ -113,6 +115,19 @@ def test_nested_from_value_type_roundtrip():
     ):
         ft = from_value_type(vt)
         assert ft.to_value_type() == vt
+
+
+@pytest.mark.parametrize(
+    "dtype, expected",
+    [
+        (Bytes, pyarrow.binary()),
+        (Array(Bytes), pyarrow.list_(pyarrow.binary())),
+        (Set(Bytes), pyarrow.list_(pyarrow.binary())),
+        (Struct({"payload": Bytes}), pyarrow.struct([("payload", pyarrow.binary())])),
+    ],
+)
+def test_bytes_pyarrow_conversion(dtype, expected):
+    assert from_feast_to_pyarrow_type(dtype) == expected
 
 
 def test_nested_pyarrow_conversion():
