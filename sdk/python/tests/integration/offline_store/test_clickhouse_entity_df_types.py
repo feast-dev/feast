@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 pytest.importorskip("clickhouse_connect")
 pytest.importorskip("testcontainers.clickhouse")
 
-from feast import Entity, FeatureView, Field  # noqa: E402
+from feast import Entity, FeatureStore, FeatureView, Field  # noqa: E402
 from feast.infra.offline_stores.contrib.clickhouse_offline_store.clickhouse import (  # noqa: E402
     ClickhouseOfflineStore,
     df_to_clickhouse_table,
@@ -23,7 +24,7 @@ from feast.infra.offline_stores.contrib.clickhouse_offline_store.tests.data_sour
 )
 from feast.infra.utils.clickhouse.connection_utils import get_client  # noqa: E402
 from feast.repo_config import RepoConfig  # noqa: E402
-from feast.types import Float64, Int64, String  # noqa: E402
+from feast.types import Array, Float64, Int64, String  # noqa: E402
 from feast.value_type import ValueType  # noqa: E402
 
 
@@ -150,3 +151,108 @@ def test_entity_df_upload_with_unsigned_date_decimal_and_arrow_string_columns(
 
     for table in (user_table, driver_table):
         client.command(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.integration
+def test_missing_non_nullable_features_return_null(clickhouse_container) -> None:  # noqa: F811
+    config = RepoConfig(
+        project="test_missing_features",
+        registry="test_registry",
+        provider="local",
+        offline_store=_make_offline_store_config(clickhouse_container),
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    source = ClickhouseSource(
+        name="stats",
+        query="""
+            SELECT toInt64(1) AS driver_id, toDateTime('2025-01-01', 'UTC') AS ts,
+                   toFloat64(0) AS score, '' AS label, [toInt64(7)] AS ids
+        """,
+        timestamp_field="ts",
+    )
+    view = FeatureView(
+        name="stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        source=source,
+        schema=[
+            Field(name="driver_id", dtype=Int64),
+            Field(name="score", dtype=Float64),
+            Field(name="label", dtype=String),
+            Field(name="ids", dtype=Array(Int64)),
+        ],
+    )
+    registry = MagicMock()
+    registry.list_on_demand_feature_views.return_value = []
+    job = ClickhouseOfflineStore.get_historical_features(
+        config=config,
+        feature_views=[view],
+        feature_refs=["stats:score", "stats:label", "stats:ids"],
+        entity_df=pd.DataFrame(
+            {
+                "driver_id": [1, 2, 1],
+                "event_timestamp": pd.to_datetime(
+                    ["2025-01-01", "2025-01-02", "2025-01-03"], utc=True
+                ),
+            }
+        ),
+        registry=registry,
+        project=config.project,
+    )
+
+    for result in (job.to_df(), job.to_arrow().to_pandas()):
+        rows = result.sort_values("event_timestamp")
+        assert len(rows) == 3
+        assert rows["score"].iloc[0] == 0.0
+        assert rows["label"].iloc[0] == ""
+        assert list(rows["ids"].iloc[0]) == [7]
+        # The second driver is absent and the first driver's feature has expired.
+        assert rows[["score", "label"]].iloc[1:].isna().all().all()
+
+
+@pytest.mark.integration
+def test_historical_features_with_inferred_complex_types(
+    clickhouse_container,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    store = FeatureStore(
+        config=RepoConfig(
+            project="test_inferred_complex_types",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            offline_store=_make_offline_store_config(clickhouse_container),
+        )
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    view = FeatureView(
+        name="stats",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        source=ClickhouseSource(
+            name="stats",
+            query="""
+                SELECT toInt64(1) AS driver_id, toDateTime('2025-01-01', 'UTC') AS ts,
+                       toFloat64(3) AS score, [toFloat32(0.5)] AS embedding,
+                       map('region', 'west') AS attrs
+            """,
+            timestamp_field="ts",
+        ),
+        online=False,
+    )
+    store.apply([driver, view])
+
+    job = store.get_historical_features(
+        features=["stats:score", "stats:embedding", "stats:attrs"],
+        entity_df=pd.DataFrame(
+            {
+                "driver_id": [1, 2],
+                "event_timestamp": pd.to_datetime(["2025-01-01"] * 2, utc=True),
+            }
+        ),
+    )
+    result = job.to_arrow().sort_by("driver_id")
+    assert result["driver_id"].to_pylist() == [1, 2]
+    assert result["embedding"].to_pylist() == [[0.5], []]
+    assert result["attrs"].to_pylist() == [[("region", "west")], []]
+    assert result["score"].to_pylist() == [3.0, None]
