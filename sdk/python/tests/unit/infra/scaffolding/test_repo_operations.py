@@ -177,6 +177,15 @@ def test_feastignore_with_stars2():
         )
 
 
+def _assert_local_on_demand_feature_views(repo_contents):
+    assert sorted(view.name for view in repo_contents.on_demand_feature_views) == [
+        "transformed_conv_rate",
+        "transformed_conv_rate_fresh",
+        "transformed_conv_rate_on_write",
+        "transformed_conv_rate_python",
+    ]
+
+
 def test_parse_repo():
     "Test to ensure that the repo is parsed correctly"
     runner = CliRunner()
@@ -191,7 +200,7 @@ def test_parse_repo():
 
         assert len(repo_contents.data_sources) == 5
         assert len(repo_contents.feature_views) == 2
-        assert len(repo_contents.on_demand_feature_views) == 2
+        _assert_local_on_demand_feature_views(repo_contents)
         assert len(repo_contents.stream_feature_views) == 0
         assert len(repo_contents.entities) == 2
         assert len(repo_contents.feature_services) == 3
@@ -218,7 +227,7 @@ def test_parse_repo_with_future_annotations():
 
         assert len(repo_contents.data_sources) == 5
         assert len(repo_contents.feature_views) == 2
-        assert len(repo_contents.on_demand_feature_views) == 2
+        _assert_local_on_demand_feature_views(repo_contents)
         assert len(repo_contents.stream_feature_views) == 0
         assert len(repo_contents.entities) == 2
         assert len(repo_contents.feature_services) == 3

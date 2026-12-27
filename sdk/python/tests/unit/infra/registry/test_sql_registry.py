@@ -53,6 +53,7 @@ from feast.protos.feast.core.Transformation_pb2 import (
     UserDefinedFunctionV2,
 )
 from feast.stream_feature_view import StreamFeatureView
+from feast.transformation.substrait_transformation import SubstraitTransformation
 from feast.types import Float32
 from feast.value_type import ValueType
 
@@ -794,6 +795,44 @@ class TestSchemaMode:
                 path="sqlite:///dummy.db",
                 schema_mode="bogus",
             )
+
+
+@pytest.mark.parametrize("mode", ["python", "pandas", "substrait"])
+def test_registry_dump_on_demand_transformation(sqlite_registry, mode):
+    def increment(inputs):
+        return {"out": inputs["value"] + 1}
+
+    view = OnDemandFeatureView(
+        name="increment",
+        input_schema=[Field(name="value", dtype=Float32)],
+        schema=[Field(name="out", dtype=Float32)],
+        mode=mode,
+        udf=increment,
+        udf_string="def increment(inputs): return {'out': inputs['value'] + 1}",
+        feature_transformation=(
+            SubstraitTransformation(substrait_plan=b"plan", udf=increment)
+            if mode == "substrait"
+            else None
+        ),
+    )
+    sqlite_registry.apply_feature_view(view, "test_project")
+
+    dumped = sqlite_registry.to_dict("test_project")
+    (entry,) = dumped["onDemandFeatureViews"]
+    spec = entry["spec"]
+    assert spec["name"] == view.name
+    transformation = spec["featureTransformation"]
+    if mode == "substrait":
+        assert set(transformation) == {"substraitTransformation"}
+        assert transformation["substraitTransformation"]["substraitPlan"] == "cGxhbg=="
+    else:
+        assert set(transformation) == {"userDefinedFunction"}
+        udf = transformation["userDefinedFunction"]
+        assert udf["bodyText"] == view.udf_string
+        if mode == "pandas":
+            assert udf["body"] == spec["userDefinedFunction"]["body"] == view.udf_string
+        else:
+            assert udf["body"] is None
 
 
 @pytest.mark.parametrize("kind", ["batch", "stream", "on_demand"])

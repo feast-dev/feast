@@ -56,7 +56,6 @@ from feast.protos.feast.core.StreamFeatureView_pb2 import (
 from feast.saved_dataset import SavedDataset, ValidationReference
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.pandas_transformation import PandasTransformation
-from feast.transformation.substrait_transformation import SubstraitTransformation
 
 
 class BaseRegistry(ABC):
@@ -1254,32 +1253,16 @@ class BaseRegistry(ABC):
                 "We will be deprecating the usage of spec.userDefinedFunction in a future release please upgrade cautiously.",
                 DeprecationWarning,
             )
-            if on_demand_feature_view.feature_transformation:
-                if isinstance(
-                    on_demand_feature_view.feature_transformation, PandasTransformation
-                ):
-                    if "userDefinedFunction" not in odfv_dict["spec"]:
-                        odfv_dict["spec"]["userDefinedFunction"] = {}
-                    odfv_dict["spec"]["userDefinedFunction"]["body"] = (
-                        on_demand_feature_view.feature_transformation.udf_string
-                    )
-                    odfv_dict["spec"]["featureTransformation"]["userDefinedFunction"][
-                        "body"
-                    ] = on_demand_feature_view.feature_transformation.udf_string
-                elif isinstance(
-                    on_demand_feature_view.feature_transformation,
-                    SubstraitTransformation,
-                ):
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = on_demand_feature_view.feature_transformation.substrait_plan
-                else:
-                    odfv_dict["spec"]["featureTransformation"]["userDefinedFunction"][
-                        "body"
-                    ] = None
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = None
+            transformation = on_demand_feature_view.feature_transformation
+            if transformation:
+                spec = odfv_dict["spec"]
+                udf = spec.get("featureTransformation", {}).get("userDefinedFunction")
+                if udf is not None:
+                    body = None
+                    if isinstance(transformation, PandasTransformation):
+                        body = transformation.udf_string
+                        spec.setdefault("userDefinedFunction", {})["body"] = body
+                    udf["body"] = body
                 registry_dict["onDemandFeatureViews"].append(odfv_dict)
         for stream_feature_view in sorted(
             self.list_stream_feature_views(project=project),
