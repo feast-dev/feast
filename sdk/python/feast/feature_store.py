@@ -2006,9 +2006,7 @@ class FeatureStore:
 
         entities = self.list_entities()
 
-        # Computed before teardown_infra: building infra objects can open
-        # connections (a SqliteTable creates its database file), which must not
-        # happen once the provider has removed them.
+        # Compute the remaining records while the provider resources still exist.
         remaining_infra = self._infra_remaining_after_teardown(tables)
 
         self._get_provider().teardown_infra(self.project, tables, entities)  # type: ignore[arg-type]
@@ -2041,6 +2039,13 @@ class FeatureStore:
                 torn_down_views.stream_feature_views.append(table.to_proto())
             else:
                 torn_down_views.feature_views.append(table.to_proto())
+        if self._should_use_plan():
+            views = self.registry.list_on_demand_feature_views(
+                self.project, skip_udf=True
+            )
+            torn_down_views.on_demand_feature_views.extend(
+                view.to_proto() for view in views if view.write_to_online_store
+            )
         torn_down = [
             infra_object.to_infra_object_proto()
             for infra_object in self._get_provider()

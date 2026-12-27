@@ -17,11 +17,13 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import closing, nullcontext
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import (
     Any,
     Callable,
+    ContextManager,
     Dict,
     List,
     Literal,
@@ -538,7 +540,7 @@ class SqliteOnlineStore(OnlineStore):
         # transformed features, so they need a table just like regular feature views.
         for odfv_proto in desired_registry_proto.on_demand_feature_views:
             if odfv_proto.spec.write_to_online_store:
-                odfv = OnDemandFeatureView.from_proto(odfv_proto)
+                odfv = OnDemandFeatureView.from_proto(odfv_proto, skip_udf=True)
                 infra_objects.append(
                     SqliteTable(
                         path=self._get_db_path(config),
@@ -1027,14 +1029,30 @@ class SqliteTable(InfraObject):
     """
 
     path: str
-    conn: sqlite3.Connection
     _include_value_num: bool
 
     def __init__(self, path: str, name: str, include_value_num: bool = False):
         super().__init__(name)
         self.path = path
-        self.conn = _initialize_conn(path)
+        self._conn: Optional[sqlite3.Connection] = None
         self._include_value_num = include_value_num
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self._conn = _initialize_conn(self.path)
+        return self._conn
+
+    @conn.setter
+    def conn(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def _ddl_connection(self) -> ContextManager[sqlite3.Connection]:
+        # Explicit connections and temporary databases must survive between calls.
+        if self._conn is not None or self.path in ("", ":memory:"):
+            return nullcontext(self.conn)
+        # A connection owned by this operation must not keep the file locked.
+        return closing(_initialize_conn(self.path))
 
     def to_infra_object_proto(self) -> InfraObjectProto:
         sqlite_table_proto = self.to_proto()
@@ -1064,16 +1082,20 @@ class SqliteTable(InfraObject):
         )
 
     def update(self):
+        with self._ddl_connection() as conn:
+            self._update(conn)
+
+    def _update(self, conn: sqlite3.Connection) -> None:
         if sys.version_info[0:2] == (3, 10):
             try:
                 import sqlite_vec  # noqa: F401
 
-                self.conn.enable_load_extension(True)
-                sqlite_vec.load(self.conn)
+                conn.enable_load_extension(True)
+                sqlite_vec.load(conn)
             except ModuleNotFoundError:
                 logging.warning("Cannot use sqlite_vec for vector search")
         value_num_col = "value_num REAL," if self._include_value_num else ""
-        self.conn.execute(
+        conn.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {self.name} (
                 entity_key BLOB,
@@ -1088,17 +1110,16 @@ class SqliteTable(InfraObject):
             )
             """
         )
-        self.conn.execute(
+        conn.execute(
             f"CREATE INDEX IF NOT EXISTS {self.name}_ek ON {self.name} (entity_key);"
         )
-        _alter_table_add_column_if_missing(self.conn, self.name, "value_text", "TEXT")
+        _alter_table_add_column_if_missing(conn, self.name, "value_text", "TEXT")
         if self._include_value_num:
-            _alter_table_add_column_if_missing(
-                self.conn, self.name, "value_num", "REAL"
-            )
+            _alter_table_add_column_if_missing(conn, self.name, "value_num", "REAL")
 
     def teardown(self):
-        self.conn.execute(f"DROP TABLE IF EXISTS {self.name}")
+        with self._ddl_connection() as conn:
+            conn.execute(f"DROP TABLE IF EXISTS {self.name}")
 
 
 def _get_vector_field(table: FeatureView) -> str:

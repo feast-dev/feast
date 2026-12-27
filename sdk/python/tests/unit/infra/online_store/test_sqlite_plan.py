@@ -7,6 +7,7 @@ from feast.data_source import KafkaSource
 from feast.entity import Entity
 from feast.feature_view import FeatureView
 from feast.field import Field
+from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.dask import DaskOfflineStoreConfig
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
@@ -56,6 +57,21 @@ def _stream_feature_view(name: str) -> StreamFeatureView:
             ),
         ),
     )
+
+
+def test_plan_and_restore_sqlite_infra_without_opening_database(tmp_path):
+    db_path = tmp_path / "online_store.db"
+    config = _repo_config()
+    config.online_store.path = str(db_path)
+    registry_proto = RegistryProto()
+    registry_proto.feature_views.append(_feature_view("stats").to_proto())
+
+    planned = Infra(SqliteOnlineStore().plan(config, registry_proto))
+    restored = Infra.from_proto(planned.to_proto())
+
+    assert [table.name for table in restored.infra_objects] == ["test_project_stats"]
+    assert restored.infra_objects[0].to_proto().path == str(db_path)
+    assert not db_path.exists()
 
 
 class TestSqliteOnlineStorePlanWithStreamFeatureViews:
@@ -133,6 +149,19 @@ class TestSqliteOnlineStorePlanWithOnDemandFeatureViews:
             "test_project_odfv_on_write",
             "test_project_source_view",
         ]
+
+    def test_plan_does_not_require_the_transformation(self):
+        registry_proto = RegistryProto()
+        written = _on_demand_feature_view(
+            "written", _feature_view("source"), write_to_online_store=True
+        ).to_proto()
+        written.spec.ClearField("feature_transformation")
+        written.spec.ClearField("user_defined_function")
+        registry_proto.on_demand_feature_views.append(written)
+
+        tables = SqliteOnlineStore().plan(_repo_config(), registry_proto)
+
+        assert [table.name for table in tables] == ["test_project_written"]
 
     def test_plan_skips_on_demand_feature_views_without_writes(self):
         config = _repo_config()

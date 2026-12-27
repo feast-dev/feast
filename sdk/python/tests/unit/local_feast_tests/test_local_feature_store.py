@@ -1106,13 +1106,15 @@ def _sqlite_store_config(
     )
 
 
-def _plan_and_apply(store: FeatureStore, entity: Entity, feature_views) -> None:
+def _plan_and_apply(
+    store: FeatureStore, entity: Entity, feature_views, on_demand_feature_views=()
+) -> None:
     """Applies like `feast apply` does: plan against the registry, then apply the diffs."""
     repo_contents = RepoContents(
         projects=[Project(name=store.project)],
         data_sources=[fv.batch_source for fv in feature_views],
         feature_views=list(feature_views),
-        on_demand_feature_views=[],
+        on_demand_feature_views=list(on_demand_feature_views),
         stream_feature_views=[],
         label_views=[],
         entities=[entity],
@@ -1133,6 +1135,40 @@ def _driver_stats_view(tmp_path, entity: Entity, name: str) -> FeatureView:
             timestamp_field="event_timestamp",
         ),
     )
+
+
+def test_apply_after_teardown_recreates_write_enabled_odfv_table(tmp_path):
+    config = _sqlite_store_config(tmp_path, "odfv_reapply")
+    path = tmp_path / "online_store.db"
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    stats = _driver_stats_view(tmp_path, driver, "stats")
+
+    def copy_rate(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"copied_rate": inputs["conv_rate"].astype("float32")})
+
+    written = OnDemandFeatureView(
+        name="written_rate",
+        entities=[driver],
+        sources=[stats],
+        schema=[Field(name="copied_rate", dtype=Float32)],
+        feature_transformation=PandasTransformation(
+            udf=copy_rate, udf_string="copy_rate"
+        ),
+        write_to_online_store=True,
+    )
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, driver, [stats], [written])
+    assert "odfv_reapply_written_rate" in _sqlite_tables(path)
+    store.teardown()
+    assert not path.exists()
+
+    store = FeatureStore(config=config)
+    _plan_and_apply(store, driver, [stats], [written])
+    tables = _sqlite_tables(path)
+    assert "odfv_reapply_stats" in tables
+    assert "odfv_reapply_written_rate" in tables
+    store.teardown()
 
 
 def test_apply_after_teardown_recreates_online_store_tables(tmp_path):
