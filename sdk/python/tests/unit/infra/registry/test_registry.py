@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -272,6 +272,52 @@ def test_skip_refresh_if_lock_held(registry):
         # Since the lock was already held, refresh should NOT be called
         mock_refresh.assert_not_called()
     registry._refresh_lock.release()
+
+
+def test_thread_cache_exit_handler_without_refresh_thread():
+    """Exit handler should not fail when thread refresh timer was never created."""
+    with patch("atexit.register"):
+        registry = TestCachingRegistry(
+            project="test_example",
+            cache_ttl_seconds=0,
+            cache_mode="thread",
+        )
+    registry._exit_handler()
+
+
+def test_thread_refresh_does_not_reschedule_after_shutdown(registry):
+    """A running refresh must not schedule another timer after shutdown."""
+    registry.cache_mode = "thread"
+
+    old_timer = Mock()
+    registry.registry_refresh_thread = old_timer
+
+    with patch.object(registry, "refresh", side_effect=registry._exit_handler):
+        with patch(
+            "feast.infra.registry.caching_registry.threading.Timer"
+        ) as mock_timer:
+            registry._start_thread_async_refresh(10)
+
+    old_timer.cancel.assert_called_once()
+    mock_timer.assert_not_called()
+
+
+def test_thread_refresh_schedules_next_timer_normally(registry):
+    """A successful background refresh schedules the next timer."""
+    registry.cache_mode = "thread"
+
+    next_timer = Mock()
+
+    with patch.object(registry, "refresh"):
+        with patch(
+            "feast.infra.registry.caching_registry.threading.Timer",
+            return_value=next_timer,
+        ) as mock_timer:
+            registry._start_thread_async_refresh(10)
+
+    mock_timer.assert_called_once()
+    next_timer.start.assert_called_once()
+    assert registry._shutdown is False
 
 
 def test_cache_mode_none_skips_initial_load():

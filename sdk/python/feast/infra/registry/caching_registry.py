@@ -33,6 +33,8 @@ class CachingRegistry(BaseRegistry):
         self.cache_mode = cache_mode
         self.cached_registry_proto = RegistryProto()
         self._refresh_lock = Lock()
+        self._timer_lock = Lock()
+        self._shutdown = False
         self.cached_registry_proto_ttl = timedelta(
             seconds=cache_ttl_seconds if cache_ttl_seconds is not None else 0
         )
@@ -573,11 +575,21 @@ class CachingRegistry(BaseRegistry):
         self.refresh()
         if cache_ttl_seconds <= 0:
             return
-        self.registry_refresh_thread = threading.Timer(
-            cache_ttl_seconds, self._start_thread_async_refresh, [cache_ttl_seconds]
-        )
-        self.registry_refresh_thread.daemon = True
-        self.registry_refresh_thread.start()
+
+        with self._timer_lock:
+            if self._shutdown:
+                return
+
+            self.registry_refresh_thread = threading.Timer(
+                cache_ttl_seconds,
+                self._start_thread_async_refresh,
+                [cache_ttl_seconds],
+            )
+            self.registry_refresh_thread.daemon = True
+            self.registry_refresh_thread.start()
 
     def _exit_handler(self):
-        self.registry_refresh_thread.cancel()
+        with self._timer_lock:
+            self._shutdown = True
+            if hasattr(self, "registry_refresh_thread"):
+                self.registry_refresh_thread.cancel()
