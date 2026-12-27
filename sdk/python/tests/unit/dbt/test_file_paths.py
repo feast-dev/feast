@@ -298,7 +298,7 @@ def test_python_apis_reject_invalid_templates(api: str, template: str) -> None:
         assert "must not be empty" in str(error.value)
 
 
-@pytest.mark.parametrize("backend", ["bigquery", "snowflake"])
+@pytest.mark.parametrize("backend", ["bigquery", "snowflake", "athena"])
 @pytest.mark.parametrize("template", ["", "/data/{model}.parquet"])
 @pytest.mark.parametrize("api", ["mapper", "generator", "wrapper"])
 def test_non_file_python_apis_reject_explicit_template(
@@ -322,6 +322,7 @@ def test_non_file_python_apis_reject_explicit_template(
         ("file", "data/{model", "data/{model"),
         ("bigquery", "/data/{model}.parquet", "only supported for file data sources"),
         ("snowflake", "/data/{model}.parquet", "only supported for file data sources"),
+        ("athena", "/data/{model}.parquet", "only supported for file data sources"),
         (None, "/data/{model}.parquet", "only supported for file data sources"),
     ],
 )
@@ -354,7 +355,7 @@ def test_cli_rejects_invalid_template_before_filtering_or_writing(
         assert not output.exists()
 
 
-@pytest.mark.parametrize("backend", ["bigquery", "snowflake"])
+@pytest.mark.parametrize("backend", ["bigquery", "snowflake", "athena"])
 def test_omitted_template_preserves_other_backends(
     model: DbtModel, backend: str
 ) -> None:
@@ -371,6 +372,10 @@ def test_omitted_template_preserves_other_backends(
             == generated_source.table
             == "warehouse.analytics.physical_stats"
         )
+    elif backend == "athena":
+        assert source.data_source == generated_source.data_source == "warehouse"
+        assert source.database == generated_source.database == "analytics"
+        assert source.table == generated_source.table == "physical_stats"
     else:
         assert source.database == generated_source.database == "warehouse"
         assert source.schema == generated_source.schema == "analytics"

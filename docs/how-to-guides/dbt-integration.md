@@ -4,7 +4,7 @@
 **Alpha Feature**: The dbt integration is currently in early development and subject to change.
 
 **Current Limitations**:
-- Supported data sources: BigQuery, Snowflake, and File-based sources only
+- Supported data sources: BigQuery, Snowflake, Athena, and File-based sources only
 - Manual entity column specification required
 
 Breaking changes may occur in future releases.
@@ -267,7 +267,7 @@ feast dbt import -m <manifest_path> -e <entity_column> [OPTIONS]
 |--------|-------------|---------|
 | `--manifest-path`, `-m` | Path to dbt's `manifest.json` file | (required) |
 | `--entity-column`, `-e` | Entity column name (can be specified multiple times) | (required) |
-| `--data-source-type`, `-d` | Data source type: `bigquery`, `snowflake`, `file` | `bigquery` |
+| `--data-source-type`, `-d` | Data source type: `bigquery`, `snowflake`, `athena`, `file` | `bigquery` |
 | `--file-path-template` | File source path; `{model}` expands to the dbt model name | `/data/{model}.parquet` |
 | `--tag` | Filter models by dbt tag | None |
 | `--model` | Import a specific model (can be specified multiple times) | None |
@@ -336,6 +336,29 @@ SnowflakeSource(
     ...
 )
 ```
+
+### Athena
+
+```bash
+feast dbt import -m manifest.json -e user_id -d athena -o features.py
+```
+
+Generates `AthenaSource` with data source, database, and table. In dbt-athena, `database` is
+the Athena data source (catalog) and `schema` is the Athena database:
+```python
+AthenaSource(
+    data_source="awsdatacatalog",
+    database="my_schema",
+    table="table_name",
+    ...
+)
+```
+
+{% hint style="warning" %}
+When Feast queries an Athena table, it uses the `data_source` and `database` from the
+`offline_store` section of `feature_store.yaml`, not the ones set on the `AthenaSource`.
+Import models that live in that same catalog and database.
+{% endhint %}
 
 ### File
 

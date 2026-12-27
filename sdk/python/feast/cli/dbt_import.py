@@ -38,7 +38,7 @@ def dbt_cmd():
 @click.option(
     "--data-source-type",
     "-d",
-    type=click.Choice(["bigquery", "snowflake", "file"]),
+    type=click.Choice(["bigquery", "snowflake", "athena", "file"]),
     default="bigquery",
     show_default=True,
     help="Type of data source to create",

@@ -214,7 +214,7 @@ class DbtToFeastMapper:
         )
 
     Args:
-        data_source_type: Type of data source ('bigquery', 'snowflake', 'file')
+        data_source_type: Type of data source ('bigquery', 'snowflake', 'athena', 'file')
         timestamp_field: Default timestamp field name
         ttl_days: Default TTL in days for feature views
         file_path_template: Optional file source path, with {model} replaced by the model name
@@ -256,7 +256,8 @@ class DbtToFeastMapper:
             created_timestamp_column: Column for created timestamp (dedup)
 
         Returns:
-            A Feast DataSource (BigQuerySource, SnowflakeSource, or FileSource)
+            A Feast DataSource (BigQuerySource, SnowflakeSource, AthenaSource,
+            or FileSource)
 
         Raises:
             ValueError: If data_source_type is not supported
@@ -294,6 +295,24 @@ class DbtToFeastMapper:
                 tags=tags,
             )
 
+        elif self.data_source_type == "athena":
+            from feast.infra.offline_stores.contrib.athena_offline_store.athena_source import (
+                AthenaSource,
+            )
+
+            # dbt-athena's database is the Athena catalog and its schema is the
+            # Athena database.
+            return AthenaSource(
+                name=f"{model.name}_source",
+                data_source=model.database,
+                database=model.schema,
+                table=model.alias,
+                timestamp_field=ts_field,
+                created_timestamp_column=created_timestamp_column or "",
+                description=model.description,
+                tags=tags,
+            )
+
         elif self.data_source_type == "file":
             from feast.infra.offline_stores.file_source import FileSource
 
@@ -309,7 +328,7 @@ class DbtToFeastMapper:
         else:
             raise ValueError(
                 f"Unsupported data_source_type: {self.data_source_type}. "
-                f"Supported types: bigquery, snowflake, file"
+                f"Supported types: bigquery, snowflake, athena, file"
             )
 
     def create_entity(
