@@ -658,10 +658,12 @@ class MilvusOnlineStore(OnlineStore):
 
         composite_key_name = _get_composite_key_name(table)
 
+        # None means every feature of the view, as in the other online stores.
+        # Online tiling, for example, passes None.
+        if requested_features is None:
+            requested_features = [f.name for f in table.features]
         output_fields = (
-            [composite_key_name]
-            + (requested_features if requested_features else [])
-            + ["created_ts", "event_ts"]
+            [composite_key_name] + list(requested_features) + ["created_ts", "event_ts"]
         )
         assert all(
             field in [f["name"] for f in collection["fields"]]
@@ -730,7 +732,7 @@ class MilvusOnlineStore(OnlineStore):
                             ),
                             column_types.get(key_to_use),
                         )
-                results_dict[key] = (res_ts, res if res else None)
+                results_dict[key] = (res_ts, res) if res else (None, None)
 
         # Map the results back into a list matching the original order of composite_keys.
         result_list = [

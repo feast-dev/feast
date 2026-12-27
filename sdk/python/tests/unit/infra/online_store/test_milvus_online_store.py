@@ -1910,3 +1910,47 @@ def test_schema_mismatch_on_an_existing_collection(
             [],
             partial=False,
         )
+
+
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        (None, {"trips_today": 3.0, "city": "Paris"}),
+        (["city"], {"city": "Paris"}),
+        ([], None),
+    ],
+)
+def test_online_read_requested_features(
+    tmp_path: Path,
+    requested: Optional[List[str]],
+    expected: Optional[Dict[str, Any]],
+) -> None:
+    config = _lite_config(tmp_path)
+    fv = _scalar_feature_view()
+    store = MilvusOnlineStore()
+    store.update(config, [], [fv], [], [], partial=False)
+    _write_rows(
+        store,
+        config,
+        fv,
+        {
+            1: {
+                "trips_today": ValueProto(float_val=3.0),
+                "city": ValueProto(string_val="Paris"),
+            }
+        },
+    )
+
+    results = store.online_read(config, fv, [_entity_key(1), _entity_key(2)], requested)
+
+    assert results[1] == (None, None)
+    if expected is None:
+        assert results[0] == (None, None)
+    else:
+        ts, values = results[0]
+        assert ts is not None and values is not None
+        decoded = {
+            name: value.string_val if name == "city" else value.float_val
+            for name, value in values.items()
+        }
+        assert decoded == expected
