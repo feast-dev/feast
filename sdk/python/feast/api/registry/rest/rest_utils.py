@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Query
 from google.protobuf.json_format import MessageToDict
@@ -400,22 +400,29 @@ def create_grpc_sorting_params(
     )
 
 
-def _sort_value(item: Dict, sort_by: str) -> str:
+def _sort_key(value: Any) -> Tuple[int, float, str]:
+    """Order numbers by value and everything else as text, before the numbers."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (1, float(value), "")
+    return (0, 0.0, str(value))
+
+
+def _sort_value(item: Dict, sort_by: str) -> Tuple[int, float, str]:
     """Look up ``sort_by`` in a registry object as returned by ``MessageToDict``.
 
     Fields like ``name`` sit under ``spec`` (or ``meta``) in camelCase there,
     while the per-project endpoints sort the Python objects by attribute.
     """
     if sort_by in item:
-        return str(item[sort_by])
+        return _sort_key(item[sort_by])
     head, *rest = sort_by.split("_")
     camel = head + "".join(word.capitalize() for word in rest)
     for section in ("spec", "meta"):
         nested = item.get(section) or {}
         for key in (sort_by, camel):
             if key in nested:
-                return str(nested[key])
-    return ""
+                return _sort_key(nested[key])
+    return _sort_key("")
 
 
 def paginate_and_sort(
