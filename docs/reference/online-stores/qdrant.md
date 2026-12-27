@@ -55,7 +55,7 @@ To compare this set of functionality against other online stores, please see the
 
 ## Collection names
 
-Feast keeps each feature view in a collection named `{project}_{feature_view}`, so projects that share a Qdrant server do not share data.
+Feast keeps each feature view in a collection named `{project}.{feature_view}`, so projects that share a Qdrant server do not share data.
 
 Earlier versions of Feast named the collection after the feature view alone. After upgrading, run `feast apply` to create the new collections, then materialize again. Data that was pushed or written directly to the online store has to be written again. Feast does not read or delete the old collections, and `feast teardown` only removes the new ones. Once every project that used an old collection has moved over, delete it in Qdrant.
 

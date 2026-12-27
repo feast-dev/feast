@@ -877,7 +877,7 @@ def test_update_creates_only_missing_collections() -> None:
     )
     mock_client = MagicMock()
     mock_client.collection_exists.side_effect = lambda collection_name: (
-        collection_name == "test_project_documents"
+        collection_name == "test_project.documents"
     )
 
     with patch.object(store, "_get_client", return_value=mock_client):
@@ -887,7 +887,7 @@ def test_update_creates_only_missing_collections() -> None:
         call.kwargs["collection_name"]
         for call in mock_client.create_collection.call_args_list
     ]
-    assert created == ["test_project_new_documents"]
+    assert created == ["test_project.new_documents"]
 
 
 def test_online_read_returns_rows_in_entity_key_order() -> None:
@@ -933,7 +933,7 @@ def test_online_read_returns_rows_in_entity_key_order() -> None:
     assert features["text_field"].string_val == "hello"
     assert set(features) == {"text_field", "embedding"}
     scroll_kwargs = mock_client.scroll.call_args.kwargs
-    assert scroll_kwargs["collection_name"] == "test_project_documents"
+    assert scroll_kwargs["collection_name"] == "test_project.documents"
 
 
 def test_online_write_batch_uses_stable_point_ids_and_latest_rows() -> None:
@@ -1036,16 +1036,18 @@ def test_update_adds_payload_indexes_to_existing_collections() -> None:
 
     mock_client.create_collection.assert_not_called()
     mock_client.create_payload_index.assert_called_once_with(
-        collection_name="test_project_documents",
+        collection_name="test_project.documents",
         field_name="features.text_field",
         field_schema=models.PayloadSchemaType.KEYWORD,
     )
 
 
-def _make_shared_server_configs():
-    """Two projects with a feature view of the same name, for one Qdrant server."""
+def _make_project(project: str, view: str = "documents"):
+    """A project's config and its only feature view."""
+    config = _make_repo_config()
+    config.project = project
     table = FeatureView(
-        name="documents",
+        name=view,
         entities=[Entity(name="item_id", join_keys=["item_id"])],
         schema=[
             Field(
@@ -1058,9 +1060,7 @@ def _make_shared_server_configs():
         ],
         source=FileSource(path="fake.parquet", timestamp_field="event_timestamp"),
     )
-    team_a, team_b = _make_repo_config(), _make_repo_config()
-    team_a.project, team_b.project = "team_a", "team_b"
-    return team_a, team_b, table
+    return config, table
 
 
 def _write_document(store, config, table, text: str) -> None:
@@ -1090,31 +1090,42 @@ def _read_documents(store, config, table) -> tuple:
 
 
 @pytest.mark.parametrize("removal", ["teardown", "update"])
-def test_projects_on_one_server_do_not_share_data(removal: str) -> None:
-    team_a, team_b, table = _make_shared_server_configs()
+@pytest.mark.parametrize(
+    "project_a, project_b",
+    [
+        (("team_a", "documents"), ("team_b", "documents")),
+        # Both would be a_b_c if the names were joined with an underscore.
+        (("a_b", "c"), ("a", "b_c")),
+    ],
+)
+def test_projects_on_one_server_do_not_share_data(
+    project_a, project_b, removal: str
+) -> None:
+    config_a, table_a = _make_project(*project_a)
+    config_b, table_b = _make_project(*project_b)
     store = QdrantOnlineStore()
 
     with patch.object(store, "_get_client", return_value=QdrantClient(":memory:")):
-        store.update(team_a, [], [table], [], [], partial=False)
-        store.update(team_b, [], [table], [], [], partial=False)
-        _write_document(store, team_a, table, "from team_a")
-        team_a_documents = _read_documents(store, team_a, table)
-        assert team_a_documents[0] == "from team_a"
-        assert team_a_documents[1] > 0
-        assert team_a_documents[2] == ["from team_a"]
-        assert _read_documents(store, team_b, table) == (None, 0, [])
+        store.update(config_a, [], [table_a], [], [], partial=False)
+        store.update(config_b, [], [table_b], [], [], partial=False)
+        _write_document(store, config_a, table_a, "from project a")
+        documents_a = _read_documents(store, config_a, table_a)
+        assert documents_a[0] == "from project a"
+        assert documents_a[1] > 0
+        assert documents_a[2] == ["from project a"]
+        assert _read_documents(store, config_b, table_b) == (None, 0, [])
 
-        _write_document(store, team_b, table, "from team_b")
+        _write_document(store, config_b, table_b, "from project b")
         if removal == "teardown":
-            store.teardown(team_b, [table], [])
+            store.teardown(config_b, [table_b], [])
         else:
-            store.update(team_b, [table], [], [], [], partial=False)
+            store.update(config_b, [table_b], [], [], [], partial=False)
 
-        assert _read_documents(store, team_a, table) == team_a_documents
+        assert _read_documents(store, config_a, table_a) == documents_a
 
 
 def test_update_warns_about_collection_named_without_project(caplog) -> None:
-    team_a, _, table = _make_shared_server_configs()
+    team_a, table = _make_project("team_a")
     store = QdrantOnlineStore()
     client = QdrantClient(":memory:")
     client.create_collection(
@@ -1131,4 +1142,4 @@ def test_update_warns_about_collection_named_without_project(caplog) -> None:
         assert "no longer reads" not in caplog.text
 
     assert client.collection_exists("documents")
-    assert client.collection_exists("team_a_documents")
+    assert client.collection_exists("team_a.documents")

@@ -20,7 +20,6 @@ from feast.infra.key_encoding_utils import (
     deserialize_entity_key,
     serialize_entity_key,
 )
-from feast.infra.online_stores.helpers import compute_table_id
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.online_stores.vector_store import VectorStoreConfig
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
@@ -198,10 +197,12 @@ def _dense_features(table: FeatureView) -> List[str]:
 def _collection_name(config: RepoConfig, table: FeatureView) -> str:
     """The collection holding ``table`` in ``config.project``.
 
-    Scoped by project like the other online stores' tables, so projects that share a
-    Qdrant deployment and a feature view name don't read or delete each other's data.
+    Scoped by project, so projects that share a Qdrant deployment don't read or delete
+    each other's data. Project names can't contain a dot, so the first one always ends
+    the project. With an underscore, project ``a_b`` with view ``c`` and project ``a``
+    with view ``b_c`` would share a collection.
     """
-    return compute_table_id(config.project, table)
+    return f"{config.project}.{table.name}"
 
 
 def _point_id(entity_key_payload: str, feature_name: str) -> str:
