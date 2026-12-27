@@ -2,6 +2,7 @@ import logging
 from typing import TYPE_CHECKING, Dict, List, Optional, Union, cast
 
 from feast import FeatureView
+from feast.data_source import DataSource
 from feast.infra.common.materialization_job import MaterializationTask
 from feast.infra.common.retrieval_task import HistoricalRetrievalTask
 from feast.infra.compute_engines.algorithms.topo import topological_sort
@@ -49,9 +50,12 @@ class RayFeatureBuilder(FeatureBuilder):
 
     def build_source_node(self, view):
         """Build the source node for reading feature data."""
-        data_source = getattr(view, "batch_source", None) or getattr(
-            view, "source", None
+        data_source = cast(
+            Optional[DataSource],
+            getattr(view, "batch_source", None) or getattr(view, "source", None),
         )
+        if data_source is None:
+            raise ValueError(f"Feature view '{view.name}' does not have a data source")
         start_time = self.task.start_time
         end_time = self.task.end_time
         column_info = self.get_column_info(view)

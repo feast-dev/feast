@@ -1403,16 +1403,15 @@ class SnowflakeRegistry(BaseRegistry):
 
     def _infer_fv_classes(self, feature_view):
         if isinstance(feature_view, LabelView):
-            python_class, proto_class = LabelView, LabelViewProto
+            return LabelView, LabelViewProto
         elif isinstance(feature_view, StreamFeatureView):
-            python_class, proto_class = StreamFeatureView, StreamFeatureViewProto
+            return StreamFeatureView, StreamFeatureViewProto
         elif isinstance(feature_view, FeatureView):
-            python_class, proto_class = FeatureView, FeatureViewProto
+            return FeatureView, FeatureViewProto
         elif isinstance(feature_view, OnDemandFeatureView):
-            python_class, proto_class = OnDemandFeatureView, OnDemandFeatureViewProto
+            return OnDemandFeatureView, OnDemandFeatureViewProto
         else:
             raise ValueError(f"Unexpected feature view type: {type(feature_view)}")
-        return python_class, proto_class
 
     def _infer_fv_table(self, feature_view) -> str:
         if isinstance(feature_view, LabelView):

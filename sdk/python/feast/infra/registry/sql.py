@@ -977,7 +977,7 @@ class SqlRegistry(CachingRegistry):
 
     def _sync_feast_metadata_to_projects_table(self):
         feast_metadata_projects: dict = {}
-        projects_set: set = []
+        projects_set: set = set()
         with self.read_engine.begin() as conn:
             stmt = select(feast_metadata).where(
                 feast_metadata.c.metadata_key == FeastMetadataKeys.PROJECT_UUID.value
@@ -993,7 +993,7 @@ class SqlRegistry(CachingRegistry):
                 stmt = select(projects)
                 rows = conn.execute(stmt).all()
                 for row in rows:
-                    projects_set.append(row._mapping["project_id"])
+                    projects_set.add(row._mapping["project_id"])
 
             # Find object in feast_metadata_projects but not in projects
             projects_to_sync = set(feast_metadata_projects.keys()) - set(projects_set)
@@ -1017,10 +1017,10 @@ class SqlRegistry(CachingRegistry):
             if self.purge_feast_metadata:
                 with self.write_engine.begin() as conn:
                     for project_name in feast_metadata_projects:
-                        stmt = delete(feast_metadata).where(
+                        delete_stmt = delete(feast_metadata).where(
                             feast_metadata.c.project_id == project_name
                         )
-                        conn.execute(stmt)
+                        conn.execute(delete_stmt)
 
     def teardown(self):
         existing = set(sa_inspect(self.write_engine).get_table_names())
@@ -2186,16 +2186,15 @@ class SqlRegistry(CachingRegistry):
 
     def _infer_fv_classes(self, feature_view):
         if isinstance(feature_view, LabelView):
-            python_class, proto_class = LabelView, LabelViewProto
+            return LabelView, LabelViewProto
         elif isinstance(feature_view, StreamFeatureView):
-            python_class, proto_class = StreamFeatureView, StreamFeatureViewProto
+            return StreamFeatureView, StreamFeatureViewProto
         elif isinstance(feature_view, FeatureView):
-            python_class, proto_class = FeatureView, FeatureViewProto
+            return FeatureView, FeatureViewProto
         elif isinstance(feature_view, OnDemandFeatureView):
-            python_class, proto_class = OnDemandFeatureView, OnDemandFeatureViewProto
+            return OnDemandFeatureView, OnDemandFeatureViewProto
         else:
             raise ValueError(f"Unexpected feature view type: {type(feature_view)}")
-        return python_class, proto_class
 
     def _infer_fv_type_string(self, feature_view) -> str:
         from feast.labeling.label_view import LabelView

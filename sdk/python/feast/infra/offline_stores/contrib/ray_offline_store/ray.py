@@ -435,8 +435,11 @@ class RayResourceManager:
         self.config = config or RayOfflineStoreConfig()
 
         if not ray.is_initialized():
-            self.cluster_resources = {"CPU": 4, "memory": 8 * 1024**3}
-            self.available_memory = 8 * 1024**3
+            self.cluster_resources: Dict[str, float] = {
+                "CPU": 4,
+                "memory": 8 * 1024**3,
+            }
+            self.available_memory: float = 8 * 1024**3
             self.available_cpus = 4
             self.available_gpus = 0
             self.num_nodes = 1

@@ -44,10 +44,9 @@ class KubernetesMaterializer:
         for mini_batch in self.process_path(self.paths[self.worker_index]):
             table: pa.Table = pa.Table.from_batches([mini_batch])
 
-            if self.feature_view.batch_source.field_mapping is not None:
-                table = _run_pyarrow_field_mapping(
-                    table, self.feature_view.batch_source.field_mapping
-                )
+            batch_source = self.feature_view.batch_source
+            if batch_source is not None and batch_source.field_mapping is not None:
+                table = _run_pyarrow_field_mapping(table, batch_source.field_mapping)
             join_key_to_value_type = {
                 entity.name: entity.dtype.to_value_type()
                 for entity in self.feature_view.entity_columns
