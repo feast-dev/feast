@@ -145,8 +145,19 @@ class VersionedOnlineReadNotSupported(FeastError):
     def __init__(self, store_name: str, version: int):
         super().__init__(
             f"Versioned feature reads (@v{version}) are not yet supported by {store_name}. "
-            f"Currently only SQLite, PostgreSQL, MySQL, FAISS, Redis, and DynamoDB support version-qualified feature references. "
+            f"Currently only SQLite, PostgreSQL, MySQL, FAISS, Redis, DynamoDB, Milvus, and Hazelcast support version-qualified feature references. "
         )
+
+
+class SequenceReadNotSupported(FeastError):
+    def __init__(self, feature_view_names: List[str]):
+        super().__init__(
+            "sequence_length > 1 needs feature views with online_config "
+            f"mode='sequence', but these do not use it: {', '.join(feature_view_names)}."
+        )
+
+    def http_status_code(self) -> int:
+        return HttpStatusCode.HTTP_422_UNPROCESSABLE_ENTITY
 
 
 class FeatureViewPinConflict(FeastError):

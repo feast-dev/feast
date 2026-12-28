@@ -9,6 +9,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional
 
+import pandas as pd
+
 
 class ChangeOperation(str, Enum):
     INSERT = "insert"
@@ -133,6 +135,9 @@ class KeyedRows:
         for column in key_columns:
             if column not in row:
                 raise ValueError(f"Missing primary key column '{column}'")
+            value = row[column]
+            if pd.api.types.is_scalar(value) and pd.isna(value):
+                raise ValueError(f"Null key column '{column}'")
         return tuple(row[column] for column in key_columns)
 
     def apply(self, changes: ChangeSet) -> None:

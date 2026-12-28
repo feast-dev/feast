@@ -60,14 +60,14 @@ jobs:
         run: make install-python-dependencies-ci
       - name: Run Chronon unit tests
         run: |
-          uv run pytest -c sdk/python/pytest.ini \
+          uv run --no-sync pytest -c sdk/python/pytest.ini \
             sdk/python/tests/unit/infra/online_stores/chronon_online_store \
             sdk/python/tests/unit/infra/offline_stores/contrib/chronon_offline_store \
             sdk/python/tests/unit/examples/test_chronon_demo.py \
             sdk/python/tests/unit/infra/scripts/test_chronon_local_service_script.py
       - name: Run Chronon stub integration tests
         run: |
-          uv run pytest -c sdk/python/pytest.ini \
+          uv run --no-sync pytest -c sdk/python/pytest.ini \
             sdk/python/tests/integration/online_store/test_chronon_online_store.py \
             sdk/python/tests/integration/offline_store/test_chronon_offline_store.py \
             --integration
@@ -126,7 +126,7 @@ jobs:
         env:
           CHRONON_SERVICE_URL: http://127.0.0.1:9000
         run: |
-          uv run pytest -c sdk/python/pytest.ini \
+          uv run --no-sync pytest -c sdk/python/pytest.ini \
             sdk/python/tests/integration/online_store/test_chronon_online_store_real_service.py \
             --integration
       - name: Stop live Chronon service

@@ -14,6 +14,7 @@ import {
   EuiLink,
 } from "@elastic/eui";
 import { useNavigate, useParams } from "react-router-dom";
+import { assetTypeBadgeLabel, getCatalogFields } from "./catalogFields";
 
 const STORAGE_TYPE_CONFIG: Record<
   string,
@@ -107,6 +108,7 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
   const namespace = spec.namespace || "";
   const collection = spec.collection || "";
   const description = spec.description || "";
+  const catalog = getCatalogFields(dataset);
   const createdTimestamp = meta.createdTimestamp || meta.created_timestamp;
   const storagePath = extractStoragePath(dataset);
   const storageType = detectStorageType(dataset);
@@ -180,8 +182,12 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
           </EuiText>
         )}
 
-        {/* Namespace / Collection badges */}
-        {(namespace || collection) && (
+        {/* Catalog / organization badges */}
+        {(namespace ||
+          collection ||
+          catalog.assetType ||
+          catalog.format ||
+          catalog.labels.length > 0) && (
           <>
             <EuiSpacer size="s" />
             <EuiFlexGroup gutterSize="xs" responsive={false} wrap>
@@ -195,6 +201,23 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
                   <EuiBadge color="accent">{collection}</EuiBadge>
                 </EuiFlexItem>
               )}
+              {catalog.assetType && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="hollow">
+                    {assetTypeBadgeLabel(catalog.assetType)}
+                  </EuiBadge>
+                </EuiFlexItem>
+              )}
+              {catalog.format && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="default">{catalog.format}</EuiBadge>
+                </EuiFlexItem>
+              )}
+              {catalog.labels.slice(0, 3).map((label) => (
+                <EuiFlexItem grow={false} key={label}>
+                  <EuiBadge color="warning">{label}</EuiBadge>
+                </EuiFlexItem>
+              ))}
             </EuiFlexGroup>
           </>
         )}

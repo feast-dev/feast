@@ -193,7 +193,7 @@ def test_trino_compute_engine_materialize(driver_entity, trino_source):
         ],
         [],
     ]
-    mock_client.get_cursor.return_value = mock_cursor
+    mock_client.new_cursor.return_value = mock_cursor
 
     repo_config = MagicMock()
     repo_config.batch_engine = TrinoComputeEngineConfig(

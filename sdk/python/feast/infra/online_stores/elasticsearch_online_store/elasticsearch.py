@@ -57,6 +57,10 @@ class ElasticSearchOnlineStoreConfig(FeastConfigBaseModel, VectorStoreConfig):
 
 logger = logging.getLogger(__name__)
 
+# Elasticsearch rejects searches with more than 10,000 hits by default
+# (index.max_result_window).
+_MAX_READ_BATCH_SIZE = 10000
+
 
 class ElasticsearchFilterTranslator(FilterTranslator):
     """Translates Feast filters into Elasticsearch Query DSL clauses."""
@@ -262,44 +266,53 @@ class ElasticSearchOnlineStore(OnlineStore):
         else:
             includes.append("*")
 
-        body = {
-            "_source": {"includes": includes, "excludes": ["*.vector_value"]},
-            "query": {
-                "bool": {"filter": [{"terms": {"entity_key": encoded_entity_keys}}]}
-            },
-        }
+        # An entity can have several documents (one per event timestamp), and
+        # hits come back in index order, not request order. Collapse on the
+        # entity key to keep only its latest document, then line the rows up
+        # with the requested keys.
+        unique_keys = list(dict.fromkeys(encoded_entity_keys))
+        rows: Dict[str, Tuple[datetime, Optional[Dict[str, ValueProto]]]] = {}
+        for i in range(0, len(unique_keys), _MAX_READ_BATCH_SIZE):
+            batch_keys = unique_keys[i : i + _MAX_READ_BATCH_SIZE]
+            body = {
+                "_source": {"includes": includes, "excludes": ["*.vector_value"]},
+                "query": {"bool": {"filter": [{"terms": {"entity_key": batch_keys}}]}},
+                "collapse": {"field": "entity_key"},
+                "sort": [{"timestamp": {"order": "desc"}}],
+                "size": len(batch_keys),
+            }
 
-        response = self._get_client(config).search(index=table.name, body=body)
+            response = self._get_client(config).search(index=table.name, body=body)
 
-        results = []
+            for hit in response["hits"]["hits"]:
+                source = hit["_source"]
+                timestamp = datetime.fromisoformat(source["timestamp"])
 
-        for hit in response["hits"]["hits"]:
-            source = hit["_source"]
-            timestamp = source.get("timestamp")
-            timestamp = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%S")
+                features: Dict[str, ValueProto] = {}
 
-            features: Dict[str, ValueProto] = {}
+                fields_to_extract = (
+                    requested_features if requested_features else source.keys()
+                )
 
-            fields_to_extract = (
-                requested_features if requested_features else source.keys()
-            )
+                for feature_name in fields_to_extract:
+                    if feature_name in ("timestamp", "created_ts", "entity_key"):
+                        continue
+                    feature_obj = source.get(feature_name)
+                    if not feature_obj or "feature_value" not in feature_obj:
+                        continue
+                    try:
+                        features[feature_name] = _to_value_proto(feature_obj)
+                    except Exception as e:
+                        raise ValueError(
+                            f"Failed to parse feature '{feature_name}' from hit: {e}"
+                        )
 
-            for feature_name in fields_to_extract:
-                if feature_name in ("timestamp", "created_ts", "entity_key"):
-                    continue
-                feature_obj = source.get(feature_name)
-                if not feature_obj or "feature_value" not in feature_obj:
-                    continue
-                try:
-                    features[feature_name] = _to_value_proto(feature_obj)
-                except Exception as e:
-                    raise ValueError(
-                        f"Failed to parse feature '{feature_name}' from hit: {e}"
-                    )
+                rows[source["entity_key"]] = (
+                    timestamp,
+                    features if features else None,
+                )
 
-            results.append((timestamp, features if features else None))
-
-        return results
+        return [rows.get(key, (None, None)) for key in encoded_entity_keys]
 
     def create_index(self, config: RepoConfig, table: FeatureView):
         """

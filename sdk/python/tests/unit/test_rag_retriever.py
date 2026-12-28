@@ -454,3 +454,60 @@ def test_generate_answer(rag_retriever):
         rag_retriever.generator_model.generate.assert_called_once()
         call_args = rag_retriever.generator_model.generate.call_args[1]
         assert call_args["max_new_tokens"] == 100
+
+
+def test_retrieve_with_missing_id_field_and_embeddings(rag_retriever):
+    """Test retrieve() falls back to -1 IDs and zero embeddings when omitted."""
+    retriever = FeastRAGRetriever(
+        question_encoder_tokenizer=MockTokenizer(),
+        question_encoder=MockModel(),
+        generator_tokenizer=MockTokenizer(),
+        generator_model=MockModel(),
+        feast_repo_path=str(rag_retriever.feast_repo_path),
+        feature_view=rag_retriever.feature_view,
+        features=rag_retriever.features,
+        search_type="text",
+        config=rag_retriever.config,
+        index=FeastIndex(),
+        text_field=rag_retriever.text_field,
+    )
+
+    mock_response = MagicMock()
+    mock_response.to_dict.return_value = {
+        "content": ["doc1 content", "doc2 content"],
+    }
+    retriever.vector_store.query = Mock(return_value=mock_response)
+
+    question_hidden_states = np.zeros((1, 8, 8))
+    doc_embeds, doc_ids, doc_dicts = retriever.retrieve(
+        question_hidden_states=question_hidden_states, n_docs=2, query="test query"
+    )
+
+    assert doc_embeds.shape == (1, 2, 8)
+    assert np.all(doc_embeds == 0)
+    assert doc_ids.tolist() == [[-1, -1]]
+    assert doc_dicts[0]["text"] == ["doc1 content", "doc2 content"]
+    assert doc_dicts[0]["id"] == [-1, -1]
+
+
+def test_retrieve_with_partial_null_embeddings(rag_retriever):
+    """Test retrieve() preserves valid vectors and pads null embedding items per row."""
+    valid_vec = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+    mock_response = MagicMock()
+    mock_response.to_dict.return_value = {
+        "content": ["doc1 content", "doc2 content"],
+        "item_id": [1, 2],
+        "Embeddings": [valid_vec, None],
+    }
+    rag_retriever.vector_store.query = Mock(return_value=mock_response)
+
+    question_hidden_states = np.zeros((1, 8, 8))
+    doc_embeds, doc_ids, doc_dicts = rag_retriever.retrieve(
+        question_hidden_states=question_hidden_states, n_docs=2, query="test query"
+    )
+
+    assert doc_embeds.shape == (1, 2, 8)
+    assert np.allclose(doc_embeds[0, 0], np.asarray(valid_vec, dtype=np.float32))
+    assert np.all(doc_embeds[0, 1] == 0)
+    assert doc_ids.tolist() == [[1, 2]]
+    assert doc_dicts[0]["text"] == ["doc1 content", "doc2 content"]

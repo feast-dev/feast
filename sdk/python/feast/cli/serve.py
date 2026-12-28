@@ -1,5 +1,7 @@
 import logging
 import multiprocessing
+import signal
+from typing import List
 
 import click
 
@@ -278,6 +280,7 @@ def serve_registry_command(
         for p in servers:
             logging.info(f"Starting {p.name}")
             p.start()
+        _terminate_on_sigterm(servers)
         for p in servers:
             p.join()
     else:
@@ -291,6 +294,15 @@ def serve_registry_command(
                 rest_api=rest_api,
                 host=host,
             )
+
+
+def _terminate_on_sigterm(processes: List[multiprocessing.Process]) -> None:
+    def _handle_sigterm(signum, frame):
+        logging.info("SIGTERM received, stopping the registry servers.")
+        for p in processes:
+            p.terminate()
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
 
 def _serve_grpc_registry(

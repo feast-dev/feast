@@ -26,6 +26,10 @@ import useResourceQuery, {
   featureViewListPath,
   dataSourceListPath,
 } from "../../queries/useResourceQuery";
+import {
+  projectScopedFilePlaceholder,
+  projectScopedPathHelp,
+} from "./catalogFields";
 
 export interface RegisterDatasetPayload {
   name: string;
@@ -41,6 +45,10 @@ export interface RegisterDatasetPayload {
   namespace?: string;
   collection?: string;
   description?: string;
+  asset_type?: string;
+  format?: string;
+  labels?: string[];
+  display_name?: string;
 }
 
 interface RegisterDatasetModalProps {
@@ -65,9 +73,9 @@ const ALL_STORAGE_TYPES: StorageTypeDefinition[] = [
     value: "file",
     label: "File (Parquet / CSV)",
     description: "Local or remote file path (S3, GCS, HDFS)",
-    placeholder: "s3://my-bucket/datasets/training_v1.parquet",
+    placeholder: "s3://my-bucket/{project}/datasets/training_v1.parquet",
     helpText:
-      "Path to the data file accessible by the Feast server (e.g. s3://bucket/path/data.parquet, gs://bucket/data.csv).",
+      "Path to the data file accessible by the Feast server (e.g. s3://bucket/{project}/path/data.parquet).",
     sourceTypeMatch: ["BATCH_FILE"],
   },
   {
@@ -98,7 +106,7 @@ const ALL_STORAGE_TYPES: StorageTypeDefinition[] = [
     value: "spark",
     label: "Spark",
     description: "Apache Spark table or path",
-    placeholder: "s3://bucket/path/ or catalog.database.table",
+    placeholder: "s3://bucket/{project}/path/ or catalog.database.table",
     helpText:
       "Spark path or catalog table reference (the data will be read via Spark).",
     sourceTypeMatch: ["BATCH_SPARK"],
@@ -280,6 +288,10 @@ const RegisterDatasetModal = ({
   const [namespace, setNamespace] = useState("");
   const [collection, setCollection] = useState("");
   const [description, setDescription] = useState("");
+  const [assetType, setAssetType] = useState("");
+  const [catalogFormat, setCatalogFormat] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [labelsInput, setLabelsInput] = useState<EuiComboBoxOptionOption[]>([]);
   const [storagePath, setStoragePath] = useState("");
   const [storageType, setStorageType] = useState("file");
   const [storageFileFormat, setStorageFileFormat] = useState("parquet");
@@ -295,10 +307,27 @@ const RegisterDatasetModal = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState(false);
 
-  // Get current storage type config
-  const currentStorageConfig =
+  // Get current storage type config (project-scoped placeholders for file/object paths)
+  const baseStorageConfig =
     ALL_STORAGE_TYPES.find((st) => st.value === storageType) ||
     ALL_STORAGE_TYPES[0];
+  const currentStorageConfig =
+    storageType === "file" || storageType === "spark"
+      ? {
+          ...baseStorageConfig,
+          placeholder:
+            storageType === "file"
+              ? projectScopedFilePlaceholder(projectName)
+              : baseStorageConfig.placeholder.replace(
+                  "{project}",
+                  projectName || "{project}",
+                ),
+          helpText: `${baseStorageConfig.helpText.replace(
+            "{project}",
+            projectName || "{project}",
+          )} ${projectScopedPathHelp(projectName)}`,
+        }
+      : baseStorageConfig;
 
   // Build suggestions from live data
   const featureOptions: EuiComboBoxOptionOption[] = (featureViewsRaw || [])
@@ -384,6 +413,10 @@ const RegisterDatasetModal = ({
       namespace: namespace.trim() || undefined,
       collection: collection.trim() || undefined,
       description: description.trim() || undefined,
+      asset_type: assetType.trim() || undefined,
+      format: catalogFormat.trim() || undefined,
+      display_name: displayName.trim() || undefined,
+      labels: labelsInput.map((o) => o.label).filter(Boolean),
     };
     await onSubmit(payload);
   };
@@ -514,6 +547,88 @@ const RegisterDatasetModal = ({
               value={collection}
               onChange={(e) => setCollection(e.target.value)}
               placeholder="e.g. training"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiSpacer size="s" />
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Asset Type"
+            helpText="Catalog kind. Leave empty for classic retrieval, or set table for open-table assets."
+          >
+            <EuiSuperSelect
+              options={[
+                {
+                  value: "",
+                  inputDisplay: "(default)",
+                  dropdownDisplay: <span>(default / unset)</span>,
+                },
+                {
+                  value: "table",
+                  inputDisplay: "table",
+                  dropdownDisplay: <strong>table</strong>,
+                },
+                {
+                  value: "feature_retrieval",
+                  inputDisplay: "feature_retrieval",
+                  dropdownDisplay: <strong>feature_retrieval</strong>,
+                },
+                {
+                  value: "volume",
+                  inputDisplay: "volume",
+                  dropdownDisplay: <strong>volume</strong>,
+                },
+              ]}
+              valueOfSelected={assetType}
+              onChange={setAssetType}
+              fullWidth
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Format"
+            helpText="Storage/table format (e.g. iceberg, parquet, delta)."
+          >
+            <EuiFieldText
+              value={catalogFormat}
+              onChange={(e) => setCatalogFormat(e.target.value)}
+              placeholder="e.g. iceberg"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Display Name"
+            helpText="Optional human-readable name when the registry name is a scoped id."
+          >
+            <EuiFieldText
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="e.g. Customer gold table"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Labels"
+            helpText="Catalog labels for filtering (press Enter to add)."
+          >
+            <EuiComboBox
+              selectedOptions={labelsInput}
+              onChange={setLabelsInput}
+              onCreateOption={(val) =>
+                setLabelsInput([...labelsInput, { label: val }])
+              }
+              placeholder="e.g. gold, pii"
+              noSuggestions
             />
           </EuiFormRow>
         </EuiFlexItem>

@@ -110,6 +110,9 @@ class TestTrinoToPaValueType:
     def test_timestamp(self) -> None:
         assert trino_to_pa_value_type("timestamp") == pa.timestamp("us")
         assert trino_to_pa_value_type("timestamp(3)") == pa.timestamp("us")
+        assert trino_to_pa_value_type("timestamp(3) with time zone") == pa.timestamp(
+            "us", tz="UTC"
+        )
 
     def test_decimal_bare(self) -> None:
         assert trino_to_pa_value_type("decimal") == pa.decimal128(38, 0)

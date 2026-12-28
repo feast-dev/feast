@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import time
 import warnings
 from abc import ABC
@@ -22,6 +23,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -89,8 +91,20 @@ def _extract_retrieval_metadata(job: "RetrievalJob") -> tuple:
     return [], 0
 
 
+def _is_missing_value(value: Any) -> bool:
+    """Return True for the values pandas uses to mark a missing entry."""
+    if value is None or value is pd.NaT or value is pd.NA:
+        return True
+    return isinstance(value, float) and math.isnan(value)
+
+
 class RetrievalJob(ABC):
     """A RetrievalJob manages the execution of a query to retrieve data from the offline store."""
+
+    # Columns that were fetched only as inputs to the requested on demand feature
+    # views. They are dropped from the result once the transformations have run,
+    # so that only the requested features are returned.
+    _unrequested_odfv_input_columns: FrozenSet[str] = frozenset()
 
     def to_df(
         self,
@@ -245,6 +259,14 @@ class RetrievalJob(ABC):
                             col, transformed_arrow[col]
                         )
 
+            unrequested_columns = [
+                col
+                for col in features_table.column_names
+                if col in self._unrequested_odfv_input_columns
+            ]
+            if unrequested_columns:
+                features_table = features_table.drop_columns(unrequested_columns)
+
         if validation_reference:
             if not flags_helper.is_test():
                 warnings.warn(
@@ -288,8 +310,16 @@ class RetrievalJob(ABC):
         df = self.to_df(timeout=timeout)
         tensor_dict = {}
         for column in df.columns:
-            values = df[column].fillna(default_value).tolist()
-            first_non_null = next((v for v in values if v is not None), None)
+            # Infer the feature type from the retrieved values, not from the
+            # substituted ones: default_value stands in for a missing value and
+            # says nothing about the feature's actual type.
+            raw_values = df[column].tolist()
+            first_non_null = next(
+                (v for v in raw_values if not _is_missing_value(v)), default_value
+            )
+            # Replace missing entries directly rather than with fillna, which
+            # leaves pd.NA in nullable columns such as Float64 and Int64.
+            values = [default_value if _is_missing_value(v) else v for v in raw_values]
             if isinstance(first_non_null, (int, float, bool)):
                 tensor_dict[column] = torch.tensor(values, device=device)
             else:

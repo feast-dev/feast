@@ -8,8 +8,9 @@ import {
 } from "@elastic/eui";
 
 import { FeatureServiceIcon } from "../../graphics/FeatureServiceIcon";
-import { useMatchExact } from "../../hooks/useMatchSubpath";
+import { useMatchExact, useMatchSubpath } from "../../hooks/useMatchSubpath";
 import FeatureServiceOverviewTab from "./FeatureServiceOverviewTab";
+import FeatureServiceConsistencyTab from "./FeatureServiceConsistencyTab";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import FeatureServiceFormModal, {
   FeatureServiceFormData,
@@ -33,8 +34,12 @@ const FeatureServiceInstance = () => {
 
   const { customNavigationTabs } = useFeatureServiceCustomTabs(navigate);
   const CustomTabRoutes = useFeatureServiceCustomTabRoutes();
+  const isConsistencySelected = useMatchSubpath("consistency");
 
   const { data } = useLoadFeatureService(featureServiceName || "");
+  // Consistency is measured by replaying serving logs, so the tab is only
+  // meaningful when the feature service has logging configured.
+  const hasLogging = Boolean(data?.spec?.loggingConfig);
   const deleteFeatureService = useDeleteFeatureService();
   const applyFeatureService = useApplyFeatureService();
 
@@ -136,12 +141,27 @@ const FeatureServiceInstance = () => {
               navigate("");
             },
           },
+          ...(hasLogging
+            ? [
+                {
+                  label: "Consistency",
+                  isSelected: isConsistencySelected,
+                  onClick: () => {
+                    navigate("consistency");
+                  },
+                },
+              ]
+            : []),
           ...customNavigationTabs,
         ]}
       />
       <EuiPageTemplate.Section>
         <Routes>
           <Route path="/" element={<FeatureServiceOverviewTab />} />
+          <Route
+            path="consistency"
+            element={<FeatureServiceConsistencyTab />}
+          />
           {CustomTabRoutes}
         </Routes>
       </EuiPageTemplate.Section>

@@ -7,4 +7,5 @@ resources:
 - v1_featurestore_mcp.yaml
 - v1_featurestore_mcpserver.yaml
 - v1_featurestore_materialization_openlineage.yaml
+- v1_featurestore_python_packages.yaml
 #+kubebuilder:scaffold:manifestskustomizesamples

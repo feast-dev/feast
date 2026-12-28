@@ -178,40 +178,33 @@ class CouchbaseOnlineStore(OnlineStore):
 
         collection = self._get_conn(config, scope_name, collection_name)
 
+        feature_names = (
+            [field.name for field in table.features]
+            if requested_features is None
+            else requested_features
+        )
         result: List[Tuple[Optional[datetime], Optional[Dict[str, Any]]]] = []
         for entity_key in entity_keys:
             entity_key_str = serialize_entity_key(
                 entity_key,
                 entity_key_serialization_version=config.entity_key_serialization_version,
             ).hex()
-            try:
-                features = {}
-                for feature_name in requested_features or []:
-                    document_id = _document_id(
-                        project, table, entity_key_str, feature_name
-                    )
-
-                    # Fetch metadata and value (base64-encoded binary)
+            features = {}
+            event_ts = None
+            for feature_name in feature_names:
+                document_id = _document_id(project, table, entity_key_str, feature_name)
+                try:
                     doc = collection.get(document_id)
-                    content = doc.content_as[dict]  # Get the document content as a dict
-                    event_ts_str = content["metadata"]["event_ts"]
+                except DocumentNotFoundException:
+                    continue
 
-                    # Convert event_ts from string (ISO format) to datetime object
-                    event_ts = datetime.fromisoformat(event_ts_str)
+                content = doc.content_as[dict]
+                event_ts = datetime.fromisoformat(content["metadata"]["event_ts"])
+                value = ValueProto()
+                value.ParseFromString(base64.b64decode(content["value"]))
+                features[feature_name] = value
 
-                    base64_value = content["value"]
-
-                    # Decode base64 back to Protobuf binary and then to ValueProto
-                    binary_data = base64.b64decode(base64_value)
-                    value = ValueProto()
-                    value.ParseFromString(binary_data)  # Parse protobuf data
-
-                    # Add the decoded value to the features dictionary
-                    features[feature_name] = value
-
-                result.append((event_ts, features))
-            except DocumentNotFoundException:
-                result.append((None, None))
+            result.append((event_ts, features) if features else (None, None))
 
         return result
 

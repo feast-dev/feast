@@ -22,7 +22,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from feast import Entity, utils
 from feast.batch_feature_view import BatchFeatureView
-from feast.errors import VersionedOnlineReadNotSupported
+from feast.errors import SequenceReadNotSupported, VersionedOnlineReadNotSupported
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.filter_models import ComparisonFilter, CompoundFilter
@@ -155,6 +155,57 @@ class OnlineStore(ABC):
             f"Online store {self.__class__.__name__} does not support online append async"
         )
 
+    def online_read_sequence(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        entity_keys: List[EntityKeyProto],
+        requested_features: Optional[List[str]] = None,
+        limit: int = 10,
+        offset: int = 0,
+        order: str = "desc",
+    ) -> List[List[Tuple[datetime, Dict[str, ValueProto]]]]:
+        """
+        Reads a page of appended events for each entity key, ordered by event time.
+
+        Only works for feature views with online_config mode="sequence".
+
+        Args:
+            config: The config for the current feature store.
+            table: The feature view whose events should be read.
+            entity_keys: The entity keys to read events for.
+            requested_features: The features to return. Defaults to all features.
+            limit: The maximum number of events to return per entity key.
+            offset: The number of events to skip per entity key.
+            order: "desc" for newest first, "asc" for oldest first.
+
+        Returns:
+            A list of the same length as entity_keys. Each item is a list of
+            (event timestamp, feature values) tuples, empty if there are no events.
+        """
+        raise NotImplementedError(
+            f"Online store {self.__class__.__name__} does not support online read sequence"
+        )
+
+    async def online_read_sequence_async(
+        self,
+        config: RepoConfig,
+        table: FeatureView,
+        entity_keys: List[EntityKeyProto],
+        requested_features: Optional[List[str]] = None,
+        limit: int = 10,
+        offset: int = 0,
+        order: str = "desc",
+    ) -> List[List[Tuple[datetime, Dict[str, ValueProto]]]]:
+        """
+        Reads a page of appended events for each entity key asynchronously.
+
+        See online_read_sequence for the arguments and return value.
+        """
+        raise NotImplementedError(
+            f"Online store {self.__class__.__name__} does not support online read sequence async"
+        )
+
     @abstractmethod
     def online_read(
         self,
@@ -216,6 +267,9 @@ class OnlineStore(ABC):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         if isinstance(entity_rows, list):
             columnar: Dict[str, List[Any]] = {k: [] for k in entity_rows[0].keys()}
@@ -249,6 +303,9 @@ class OnlineStore(ABC):
 
         # Check for versioned reads on unsupported stores
         self._check_versioned_read_support(grouped_refs)
+        latest_refs, sequence_refs = self._split_sequence_refs(
+            grouped_refs, sequence_length, sequence_offset, sequence_order
+        )
         _track_read = False
         try:
             from feast.metrics import _config as _metrics_config
@@ -266,6 +323,7 @@ class OnlineStore(ABC):
             isinstance(features, FeatureService)
             and getattr(features, "precompute_online", False)
             and not requested_on_demand_feature_views
+            and not sequence_refs
         )
 
         precomputed_ok = False
@@ -304,14 +362,38 @@ class OnlineStore(ABC):
                 )
 
         if not precomputed_ok:
-            self._read_features_per_fv(
+            # Route tiled views to the base tile path before any backend-specific
+            # batching, which reads ordinary entity keys rather than hop tiles.
+            tiled_refs, plain_refs = self._split_tiled_refs(latest_refs)
+            self._read_tiled_features_per_fv(
                 config,
-                grouped_refs,
+                tiled_refs,
                 join_key_values,
                 entity_name_to_join_key_map,
                 online_features_response,
                 full_feature_names,
                 include_feature_view_version_metadata,
+            )
+            self._read_features_per_fv(
+                config,
+                plain_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+            self._read_sequence_features_per_fv(
+                config,
+                sequence_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+                sequence_length,
+                sequence_offset,
+                sequence_order,
             )
 
         if _track_read:
@@ -337,6 +419,11 @@ class OnlineStore(ABC):
                 if name not in odfv_output_names
             }
 
+        if sequence_length > 1:
+            requested_result_row_names = requested_result_row_names | {
+                name + utils.SEQUENCE_TIMESTAMPS_SUFFIX
+                for name in requested_result_row_names
+            }
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names
         )
@@ -376,6 +463,10 @@ class OnlineStore(ABC):
                 "feast.infra.online_stores.milvus_online_store.milvus",
                 "MilvusOnlineStore",
             ),
+            (
+                "feast.infra.online_stores.hazelcast_online_store.hazelcast_online_store",
+                "HazelcastOnlineStore",
+            ),
         ):
             try:
                 import importlib
@@ -385,6 +476,77 @@ class OnlineStore(ABC):
             except Exception:
                 pass
         return isinstance(self, tuple(supported_types))
+
+    @staticmethod
+    def _split_tiled_refs(grouped_refs: List) -> Tuple[List, List]:
+        """Split grouped refs into (tiled, non-tiled).
+
+        Tiled views are served from hop tiles keyed on entity-and-hop, so they
+        must be routed to the base tile path *before* any backend-specific
+        batching (which reads ordinary entity keys). Keeping this split in the
+        base class means stores that override :meth:`_read_features_per_fv` /
+        :meth:`_read_features_per_fv_async` never receive tiled views and cannot
+        read their tiles as ordinary keys.
+        """
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        tiled: List = []
+        non_tiled: List = []
+        for ref in grouped_refs:
+            (tiled if is_tiled_feature_view(ref[0]) else non_tiled).append(ref)
+        return tiled, non_tiled
+
+    def _read_tiled_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Serve tiled feature views by merging stored hop tiles at request time.
+
+        Always runs on the base class (never overridden), so backends that batch
+        ordinary reads do not bypass the tile path. A tiling-enabled view may
+        instead have been populated by materialize(), which writes finalized
+        windows under the ordinary entity key rather than hop tiles; for any
+        entity the tile path cannot serve, fall back to a normal read so that
+        materialized data stays readable.
+        """
+        from feast.aggregation.tiling.serving import read_tiled_feature_view
+
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
+            read_rows = read_tiled_feature_view(
+                self, config, table, requested_features, entity_key_protos
+            )
+            missing = [i for i, (_, values) in enumerate(read_rows) if not values]
+            if missing:
+                fallback = self.online_read(
+                    config=config,
+                    table=table,
+                    entity_keys=entity_key_protos,
+                    requested_features=requested_features,
+                )
+                for i in missing:
+                    read_rows[i] = fallback[i]
+
+            utils._populate_response_from_feature_data(
+                requested_features,
+                read_rows,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+            )
 
     def _read_features_per_fv(
         self,
@@ -396,10 +558,12 @@ class OnlineStore(ABC):
         full_feature_names: bool,
         include_feature_view_version_metadata: bool,
     ) -> None:
-        """Read features one feature-view at a time (generic path).
+        """Read non-tiled features one feature-view at a time (generic path).
 
         Subclasses may override to batch reads more efficiently (e.g. Redis
-        pipeline).
+        pipeline). Tiled views are served separately by
+        :meth:`_read_tiled_features_per_fv` before this runs, so overrides never
+        receive tiled views.
         """
         for table, requested_features in grouped_refs:
             table_entity_values, idxs, output_len = utils._get_unique_entities(
@@ -425,6 +589,66 @@ class OnlineStore(ABC):
                 include_feature_view_version_metadata,
             )
 
+    async def _read_tiled_features_per_fv_async(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Async version of :meth:`_read_tiled_features_per_fv`.
+
+        Always runs on the base class so stores that override
+        :meth:`_read_features_per_fv_async` to batch ordinary reads do not
+        bypass the tile path.
+        """
+        from feast.aggregation.tiling.serving import read_tiled_feature_view_async
+
+        async def query_table(table, requested_features):
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
+            read_rows = await read_tiled_feature_view_async(
+                self, config, table, requested_features, entity_key_protos
+            )
+            missing = [i for i, (_, values) in enumerate(read_rows) if not values]
+            if missing:
+                fallback = await self.online_read_async(
+                    config=config,
+                    table=table,
+                    entity_keys=entity_key_protos,
+                    requested_features=requested_features,
+                )
+                for i in missing:
+                    read_rows[i] = fallback[i]
+            return idxs, read_rows, output_len
+
+        all_responses = await asyncio.gather(
+            *[
+                query_table(table, requested_features)
+                for table, requested_features in grouped_refs
+            ]
+        )
+
+        for (idxs, read_rows, output_len), (table, requested_features) in zip(
+            all_responses, grouped_refs
+        ):
+            utils._populate_response_from_feature_data(
+                requested_features,
+                read_rows,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+            )
+
     async def _read_features_per_fv_async(
         self,
         config: RepoConfig,
@@ -437,8 +661,10 @@ class OnlineStore(ABC):
     ) -> None:
         """Async version of :meth:`_read_features_per_fv`.
 
-        Reads all feature views concurrently via ``asyncio.gather``.
-        Subclasses may override to batch reads more efficiently.
+        Reads all (non-tiled) feature views concurrently via ``asyncio.gather``.
+        Subclasses may override to batch reads more efficiently. Tiled views are
+        served separately by :meth:`_read_tiled_features_per_fv_async` before
+        this runs, so overrides never receive tiled views.
         """
 
         async def query_table(table, requested_features):
@@ -446,6 +672,7 @@ class OnlineStore(ABC):
                 table, join_key_values, entity_name_to_join_key_map
             )
             entity_key_protos = utils._get_entity_key_protos(table_entity_values)
+
             read_rows = await self.online_read_async(
                 config=config,
                 table=table,
@@ -473,6 +700,136 @@ class OnlineStore(ABC):
                 table,
                 output_len,
                 include_feature_view_version_metadata,
+            )
+
+    @staticmethod
+    def _split_sequence_refs(
+        grouped_refs: List,
+        sequence_length: int,
+        sequence_offset: int,
+        sequence_order: str,
+    ) -> Tuple[List, List]:
+        """Check the sequence arguments, then split grouped_refs into
+        latest-mode and sequence-mode feature views.
+
+        Latest-mode views ignore the sequence arguments, so one request can mix
+        both. A sequence_length above 1 with no sequence-mode view raises.
+        """
+        if sequence_length < 0:
+            raise ValueError("sequence_length must not be negative.")
+        if sequence_offset < 0:
+            raise ValueError("sequence_offset must not be negative.")
+        if sequence_order not in ("desc", "asc"):
+            raise ValueError("sequence_order must be either 'desc' or 'asc'.")
+
+        latest_refs, sequence_refs = [], []
+        for table, requested_features in grouped_refs:
+            online_config = getattr(table, "online_config", None)
+            if online_config is not None and online_config.mode == "sequence":
+                sequence_refs.append((table, requested_features))
+            else:
+                latest_refs.append((table, requested_features))
+
+        if sequence_length > 1 and latest_refs and not sequence_refs:
+            raise SequenceReadNotSupported([table.name for table, _ in latest_refs])
+        return latest_refs, sequence_refs
+
+    def _read_sequence_features_per_fv(
+        self,
+        config: RepoConfig,
+        sequence_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+        sequence_length: int,
+        sequence_offset: int,
+        sequence_order: str,
+    ) -> None:
+        """Read sequence-mode feature views with online_read_sequence.
+
+        A sequence_length of 0 or 1 returns one value per feature, read from
+        the event at sequence_offset. Above 1, each value is a list of events.
+        """
+        for table, requested_features in sequence_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            sequences = self.online_read_sequence(
+                config=config,
+                table=table,
+                entity_keys=utils._get_entity_key_protos(table_entity_values),
+                requested_features=requested_features,
+                limit=max(sequence_length, 1),
+                offset=sequence_offset,
+                order=sequence_order,
+            )
+            utils._populate_response_from_sequence_data(
+                requested_features,
+                sequences,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+                as_lists=sequence_length > 1,
+            )
+
+    async def _read_sequence_features_per_fv_async(
+        self,
+        config: RepoConfig,
+        sequence_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+        sequence_length: int,
+        sequence_offset: int,
+        sequence_order: str,
+    ) -> None:
+        """Async version of :meth:`_read_sequence_features_per_fv`.
+
+        Reads all feature views concurrently via ``asyncio.gather``.
+        """
+
+        async def query_table(table, requested_features):
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            sequences = await self.online_read_sequence_async(
+                config=config,
+                table=table,
+                entity_keys=utils._get_entity_key_protos(table_entity_values),
+                requested_features=requested_features,
+                limit=max(sequence_length, 1),
+                offset=sequence_offset,
+                order=sequence_order,
+            )
+            return idxs, sequences, output_len
+
+        all_responses = await asyncio.gather(
+            *[
+                query_table(table, requested_features)
+                for table, requested_features in sequence_refs
+            ]
+        )
+
+        for (idxs, sequences, output_len), (table, requested_features) in zip(
+            all_responses, sequence_refs
+        ):
+            utils._populate_response_from_sequence_data(
+                requested_features,
+                sequences,
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+                as_lists=sequence_length > 1,
             )
 
     async def read_precomputed_vectors_async(
@@ -509,6 +866,9 @@ class OnlineStore(ABC):
         project: str,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
+        sequence_length: int = 1,
+        sequence_offset: int = 0,
+        sequence_order: str = "desc",
     ) -> OnlineResponse:
         if isinstance(entity_rows, list):
             columnar: Dict[str, List[Any]] = {k: [] for k in entity_rows[0].keys()}
@@ -542,6 +902,9 @@ class OnlineStore(ABC):
 
         # Check for versioned reads on unsupported stores
         self._check_versioned_read_support(grouped_refs)
+        latest_refs, sequence_refs = self._split_sequence_refs(
+            grouped_refs, sequence_length, sequence_offset, sequence_order
+        )
 
         _track_read = False
         try:
@@ -560,6 +923,7 @@ class OnlineStore(ABC):
             isinstance(features, FeatureService)
             and getattr(features, "precompute_online", False)
             and not requested_on_demand_feature_views
+            and not sequence_refs
         )
 
         precomputed_ok = False
@@ -598,14 +962,38 @@ class OnlineStore(ABC):
                 )
 
         if not precomputed_ok:
-            await self._read_features_per_fv_async(
+            # Route tiled views to the base tile path before any backend-specific
+            # batching, which reads ordinary entity keys rather than hop tiles.
+            tiled_refs, plain_refs = self._split_tiled_refs(latest_refs)
+            await self._read_tiled_features_per_fv_async(
                 config,
-                grouped_refs,
+                tiled_refs,
                 join_key_values,
                 entity_name_to_join_key_map,
                 online_features_response,
                 full_feature_names,
                 include_feature_view_version_metadata,
+            )
+            await self._read_features_per_fv_async(
+                config,
+                plain_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+            )
+            await self._read_sequence_features_per_fv_async(
+                config,
+                sequence_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
+                sequence_length,
+                sequence_offset,
+                sequence_order,
             )
 
         if _track_read:
@@ -631,6 +1019,11 @@ class OnlineStore(ABC):
                 if name not in odfv_output_names
             }
 
+        if sequence_length > 1:
+            requested_result_row_names = requested_result_row_names | {
+                name + utils.SEQUENCE_TIMESTAMPS_SUFFIX
+                for name in requested_result_row_names
+            }
         utils._drop_unneeded_columns(
             online_features_response, requested_result_row_names
         )

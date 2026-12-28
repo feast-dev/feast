@@ -344,7 +344,7 @@ class TestTiktokenSelection:
             ("medium", "Recently watched: " + "an eight part nature series, " * 20),
             ("low", "Device: living room television. Time: Sunday evening."),
         ]
-        selection = priority_select(sections, TokenBudget.of(64))
+        selection = priority_select(sections, TokenBudget.of(64, "cl100k_base"))
         assert selection.is_complete is False
         assert selection.budget.count_tokens(selection.render()) <= 64
         assert selection.contents[0] == sections[0][1]

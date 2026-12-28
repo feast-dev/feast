@@ -6,6 +6,7 @@ from datetime import time as dt_time
 from typing import (
     Any,
     Dict,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -33,7 +34,11 @@ from feast.infra.offline_stores import offline_utils
 from feast.infra.offline_stores.contrib.trino_offline_store.connectors.upload import (
     upload_pandas_dataframe_to_trino,
 )
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import Trino
+from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+    DEFAULT_BATCH_SIZE,
+    Trino,
+    stream_trino_arrow_batches,
+)
 from feast.infra.offline_stores.contrib.trino_offline_store.trino_source import (
     SavedDatasetTrinoStorage,
     TrinoSource,
@@ -248,17 +253,49 @@ class TrinoRetrievalJob(RetrievalJob):
         self._drop_temp_table()
 
     def _to_df_internal(self, timeout: Optional[int] = None) -> pd.DataFrame:
-        """Return dataset as Pandas DataFrame synchronously including on demand transforms"""
-        try:
-            results = self._client.execute_query(query_text=self._query)
-            self.pyarrow_schema = results.pyarrow_schema
-            return results.to_dataframe()
-        finally:
-            self._drop_temp_table()
+        """Return dataset as Pandas DataFrame synchronously"""
+        return self._to_arrow_internal(timeout=timeout).to_pandas()
 
     def _to_arrow_internal(self, timeout: Optional[int] = None) -> pyarrow.Table:
-        """Return payrrow dataset as synchronously including on demand transforms"""
-        return pyarrow.Table.from_pandas(self._to_df_internal(timeout=timeout))
+        """Return dataset as a pyarrow Table synchronously, fetching rows from Trino in batches"""
+        return self._stream(DEFAULT_BATCH_SIZE).read_all()
+
+    def _stream(self, batch_size: int) -> pyarrow.RecordBatchReader:
+        # The temp table is dropped only after the query reading it is finished or cancelled.
+        return stream_trino_arrow_batches(
+            self._client, self._query, batch_size, on_close=self._drop_temp_table
+        )
+
+    def to_arrow_reader(
+        self, batch_size: int = DEFAULT_BATCH_SIZE
+    ) -> pyarrow.RecordBatchReader:
+        """
+        Stream the dataset as record batches of up to ``batch_size`` rows.
+
+        Only one batch is held in memory at a time, so results larger than memory can be processed.
+        The query runs before this returns, so query errors are raised here.
+        Jobs with on demand feature views fall back to ``to_arrow``, since those transforms are
+        applied to the full result. Dataset validation isn't applied, and offline store metrics
+        aren't recorded for streamed results.
+        """
+        if self.on_demand_feature_views:
+            return self.to_arrow().to_reader(max_chunksize=batch_size)
+        return self._stream(batch_size)
+
+    def to_arrow_batches(
+        self, batch_size: int = DEFAULT_BATCH_SIZE
+    ) -> Iterator[pyarrow.Table]:
+        """Stream the dataset as pyarrow Tables of up to ``batch_size`` rows; see ``to_arrow_reader``."""
+        return (
+            pyarrow.Table.from_batches([batch])
+            for batch in self.to_arrow_reader(batch_size)
+        )
+
+    def to_pandas_batches(
+        self, batch_size: int = DEFAULT_BATCH_SIZE
+    ) -> Iterator[pd.DataFrame]:
+        """Stream the dataset as pandas DataFrames of up to ``batch_size`` rows; see ``to_arrow_reader``."""
+        return (batch.to_pandas() for batch in self.to_arrow_reader(batch_size))
 
     def to_sql(self) -> str:
         """Returns the SQL query that will be executed in Trino to build the historical feature table"""

@@ -21,7 +21,13 @@ READ_COMMANDS = {
     )
     for action in ("list", "describe")
 }
-SUPPORTED_COMMANDS = READ_COMMANDS | {"commands", "version", "plan", "apply"}
+SUPPORTED_COMMANDS = READ_COMMANDS | {
+    "commands",
+    "version",
+    "plan",
+    "apply",
+    "monitor consistency",
+}
 DESTRUCTIVE_COMMANDS = {"delete", "teardown", "projects delete"}
 WRITE_COMMANDS = DESTRUCTIVE_COMMANDS | {
     "apply",
@@ -51,6 +57,7 @@ SERVER_COMMANDS = {
 OTHER_READ_COMMANDS = {
     "configuration",
     "endpoint",
+    "monitor consistency",
     "registry-dump",
     "get-online-features",
     "get-historical-features",

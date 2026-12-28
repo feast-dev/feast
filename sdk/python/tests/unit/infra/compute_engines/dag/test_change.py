@@ -1,5 +1,6 @@
 import math
 
+import pandas as pd
 import pytest
 
 from feast.infra.compute_engines.dag.change import (
@@ -37,6 +38,16 @@ def test_keyed_rows_rejects_empty_missing_and_duplicate_primary_keys():
         KeyedRows.from_rows([{"value": 10}], ("id",))
     with pytest.raises(ValueError, match="Duplicate primary key"):
         KeyedRows.from_rows([{"id": 1}, {"id": 1}], ("id",))
+
+
+@pytest.mark.parametrize("value", [None, float("nan"), pd.NA, pd.NaT])
+def test_keyed_rows_rejects_null_primary_keys_on_seed_and_changes(value):
+    with pytest.raises(ValueError, match="Null key"):
+        KeyedRows.from_rows([{"id": value}], ("id",))
+    state = KeyedRows.from_rows([{"id": 1}], ("id",))
+    with pytest.raises(ValueError, match="Null key"):
+        state.apply(ChangeSet("source", (ChangeRecord.insert({"id": value}),)))
+    assert state.rows == {(1,): {"id": 1}}
 
 
 def test_keyed_rows_apply_key_changing_update_atomically():

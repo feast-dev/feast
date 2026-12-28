@@ -27,9 +27,10 @@ class TokenBudget:
 
     Attributes:
         max_tokens: Size of the allowance. Zero admits only empty content.
-        tokenizer: The tokenizer doing the counting. A name is accepted too
-            and resolved at construction; :meth:`of` types that properly and
-            can forbid the fallback to the estimate.
+        tokenizer: The tokenizer doing the counting, by default the
+            character estimate. A name is accepted too and resolved at
+            construction; :meth:`of` types that properly and can forbid the
+            fallback to the estimate.
         consumed: Tokens already spent.
     """
 
@@ -56,7 +57,7 @@ class TokenBudget:
     def of(
         cls,
         max_tokens: int,
-        tokenizer: TokenizerSpec = TokenizerName.CL100K_BASE,
+        tokenizer: TokenizerSpec = TokenizerName.APPROXIMATE,
         *,
         consumed: int = 0,
         fallback: bool = True,
@@ -92,8 +93,8 @@ class TokenBudget:
     def is_approximate(self) -> bool:
         """Whether counts are estimated rather than exact.
 
-        True when the requested tokenizer could not be loaded and the budget
-        fell back to counting characters.
+        True for the default estimate, and when the requested tokenizer could
+        not be loaded and the budget fell back to counting characters.
         """
         return isinstance(self.tokenizer, ApproximateTokenizer)
 

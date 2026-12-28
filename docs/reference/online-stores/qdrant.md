@@ -49,6 +49,7 @@ The full set of configuration options is available in [QdrantOnlineStoreConfig](
 | collocated by entity key                                  | no       |
 | retrieve_online_documents_v2 (vector search)              | yes      |
 | hybrid text search (`query_string`)                       | yes (opt-in) |
+| metadata filtering (`filters`)                            | yes      |
 
 To compare this set of functionality against other online stores, please see the full [functionality matrix](overview.md#functionality-matrix).
 
@@ -56,7 +57,7 @@ To compare this set of functionality against other online stores, please see the
 
 Qdrant stores one point per feature. `retrieve_online_documents_v2` runs dense vector search on the embedding feature, then joins sibling feature points by `entity_key` so the response includes every requested feature in a single `Dict[str, ValueProto]`.
 
-Metadata filtering through the `filters` argument is not yet supported by Feast's Qdrant online store. Leave it unset or pass `None`; supplying a filter raises `NotImplementedError`.
+Each point's ID comes from its entity key and feature name, so a new write of a feature replaces the point that held its old value. When one write holds several rows for an entity, Feast keeps the row with the latest event timestamp. Earlier versions of Feast gave each write new point IDs, so their collections can hold old values. To remove them, run `feast teardown` and `feast apply`, then materialize again.
 
 {% code title="python" %}
 
@@ -108,6 +109,60 @@ results = store.retrieve_online_documents_v2(
 {% endcode %}
 
 Hybrid queries use Qdrant's Query API with reciprocal rank fusion (RRF) over dense and sparse vectors.
+
+## Metadata filtering
+
+Pass `filters` to `retrieve_online_documents_v2` to return only the documents whose features match. A filter key is the name of a feature or a join key in the feature view schema. Filters apply to dense, text, and hybrid search.
+
+{% code title="python" %}
+
+```python
+from feast.filter_models import ComparisonFilter, CompoundFilter
+
+results = store.retrieve_online_documents_v2(
+    features=["documents:embedding", "documents:text_field"],
+    query=[0.1, 0.2, 0.3],
+    top_k=5,
+    filters=CompoundFilter(
+        type="and",
+        filters=[
+            ComparisonFilter(type="eq", key="category", value="news"),
+            ComparisonFilter(type="gte", key="year", value=2024),
+        ],
+    ),
+)
+```
+
+{% endcode %}
+
+Feast writes each entity's join key and feature values to the `features` payload of the points that hold a dense or sparse vector. Feast translates filters to [Qdrant filtering conditions](https://qdrant.tech/documentation/concepts/filtering/). You can filter on these types:
+
+| Feature type | Filter value | Operators |
+| :-- | :-- | :-- |
+| `String`, `Uuid`, `TimeUuid` | `str`, or `uuid.UUID` for UUIDs | `eq`, `ne`, `in`, `nin` |
+| `Int32`, `Int64` | `int` | all |
+| `UnixTimestamp` | `datetime` or Unix seconds as `int` | all |
+| `Float32`, `Float64` | `int` or `float` | all |
+| `Bool` | `bool` | `eq`, `ne`, `in`, `nin` |
+| An `Array` or `Set` of one of these types | a value of the element type | the operators of the element type |
+
+A filter on an `Array` or `Set` feature matches when any element matches. A naive `datetime` is read as UTC. Feast compares a `Float32` filter value at `Float32` precision, so `eq` matches the value that was written. A filter value of another type raises `ValueError`, and so does a key that is not in the schema. A join key needs a field in the schema for its type. `ne` and `nin` also match documents that have no value for the key.
+
+Feast adds the filter payload when it writes features. A write that changes only some features of an entity also updates the filter payload on that entity's vector points. Materialize again to filter data that was written by an earlier version of Feast.
+
+Set `payload_indexes` to the features and join keys you filter on most. At `feast apply`, Feast creates a [payload index](https://qdrant.tech/documentation/concepts/indexing/#payload-index) for each one in every feature view that has it, with the index type that matches the field type. A payload index keeps filtered search fast on large collections.
+
+{% code title="feature_store.yaml" %}
+
+```yaml
+online_store:
+    type: qdrant
+    host: localhost
+    port: 6333
+    payload_indexes: [category, year]
+```
+
+{% endcode %}
 
 ## Retrieving online document vectors (v1)
 

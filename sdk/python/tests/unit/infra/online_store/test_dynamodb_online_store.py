@@ -1,7 +1,7 @@
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from unittest.mock import patch
 
@@ -492,6 +492,41 @@ def test_write_batch_non_duplicates(repo_config, dynamodb_online_store):
     returned_items = response.get("Items", None)
     assert returned_items is not None
     assert len(returned_items) == len(data)
+
+
+@mock_dynamodb
+def test_online_write_batch_keeps_latest_row_per_entity(
+    repo_config, dynamodb_online_store
+):
+    db_table_name = f"{TABLE_NAME}_latest_row_per_entity"
+    create_test_table(PROJECT, db_table_name, REGION)
+    entity_key = EntityKeyProto(
+        join_keys=["customer"], entity_values=[ValueProto(string_val="1")]
+    )
+    newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    # The older row comes last in the batch.
+    data = [
+        (entity_key, {"trips": ValueProto(int64_val=20)}, newer, None),
+        (entity_key, {"trips": ValueProto(int64_val=1)}, older, None),
+    ]
+    progress_calls = []
+
+    dynamodb_online_store.online_write_batch(
+        config=repo_config,
+        table=MockFeatureView(name=db_table_name),
+        data=data,
+        progress=progress_calls.append,
+    )
+
+    [(event_ts, features)] = dynamodb_online_store.online_read(
+        config=repo_config,
+        table=MockFeatureView(name=db_table_name),
+        entity_keys=[entity_key],
+    )
+    assert features["trips"].int64_val == 20
+    assert event_ts == newer
+    assert sum(progress_calls) == len(data)
 
 
 @mock_dynamodb

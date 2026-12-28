@@ -19,6 +19,7 @@ import EuiCustomLink from "../../components/EuiCustomLink";
 import DatasetFeaturesTable from "./DatasetFeaturesTable";
 import DatasetJoinKeysTable from "./DatasetJoinKeysTable";
 import useLoadDataset from "./useLoadDataset";
+import { assetTypeBadgeLabel, getCatalogFields } from "./catalogFields";
 
 function extractStorageInfo(data: any): { type: string; path: string } {
   const storage = data?.spec?.storage;
@@ -100,6 +101,7 @@ const DatasetOverviewTab = () => {
   const namespace = data.spec?.namespace || "";
   const collection = data.spec?.collection || "";
   const description = data.spec?.description || "";
+  const catalog = getCatalogFields(data);
   const dataSources: string[] = data.spec?.dataSources || [];
   const createdTs = data.meta?.createdTimestamp || data.meta?.created_timestamp;
   const minEventTs =
@@ -107,11 +109,12 @@ const DatasetOverviewTab = () => {
   const maxEventTs =
     data.meta?.maxEventTimestamp || data.meta?.max_event_timestamp;
 
-  // Determine provenance: if min/max event timestamps exist, the dataset
-  // was likely created via SDK (persist), otherwise it was linked manually.
-  const provenance = minEventTs
-    ? "Created (feature retrieval)"
-    : "Linked (existing data)";
+  // Prefer catalog asset_type when set; fall back to event-timestamp heuristic.
+  const provenance = catalog.assetType
+    ? assetTypeBadgeLabel(catalog.assetType)
+    : minEventTs
+      ? "Created (feature retrieval)"
+      : "Linked (existing data)";
 
   return (
     <EuiFlexGroup gutterSize="l">
@@ -196,6 +199,74 @@ const DatasetOverviewTab = () => {
                 <EuiDescriptionListTitle>Collection</EuiDescriptionListTitle>
                 <EuiDescriptionListDescription>
                   <EuiBadge color="accent">{collection}</EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.displayName && (
+              <>
+                <EuiDescriptionListTitle>Display Name</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  {catalog.displayName}
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.uuid && (
+              <>
+                <EuiDescriptionListTitle>UUID</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiText size="xs">
+                    <code>{catalog.uuid}</code>
+                  </EuiText>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.assetType && (
+              <>
+                <EuiDescriptionListTitle>Asset Type</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="hollow">
+                    {assetTypeBadgeLabel(catalog.assetType)}
+                  </EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.format && (
+              <>
+                <EuiDescriptionListTitle>Format</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="default">{catalog.format}</EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.labels.length > 0 && (
+              <>
+                <EuiDescriptionListTitle>Labels</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiFlexGroup gutterSize="xs" wrap responsive={false}>
+                    {catalog.labels.map((label) => (
+                      <EuiFlexItem grow={false} key={label}>
+                        <EuiBadge color="warning">{label}</EuiBadge>
+                      </EuiFlexItem>
+                    ))}
+                  </EuiFlexGroup>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.metadataLocation && (
+              <>
+                <EuiDescriptionListTitle>
+                  Metadata Location
+                </EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiText size="xs">
+                    <code>{catalog.metadataLocation}</code>
+                  </EuiText>
                 </EuiDescriptionListDescription>
               </>
             )}

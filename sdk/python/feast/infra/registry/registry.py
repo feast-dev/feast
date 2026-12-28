@@ -735,14 +735,15 @@ class Registry(BaseRegistry):
             existing_proto.spec.batch_source.CopyFrom(
                 updated_fv.batch_source.to_proto()
             )
-        if (
-            hasattr(existing_proto.spec, "stream_source")
-            and hasattr(updated_fv, "stream_source")
-            and updated_fv.stream_source
+        if hasattr(existing_proto.spec, "stream_source") and hasattr(
+            updated_fv, "stream_source"
         ):
-            existing_proto.spec.stream_source.CopyFrom(
-                updated_fv.stream_source.to_proto()
-            )
+            if updated_fv.stream_source:
+                existing_proto.spec.stream_source.CopyFrom(
+                    updated_fv.stream_source.to_proto()
+                )
+            else:
+                existing_proto.spec.ClearField("stream_source")
         # LabelViewSpec has a single optional `source` field instead
         if isinstance(updated_fv, LabelView):
             source_proto = serialize_data_source(updated_fv.source)
@@ -1415,6 +1416,8 @@ class Registry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         registry_proto = self._get_registry_proto(
             project=project, allow_cache=allow_cache
@@ -1425,6 +1428,8 @@ class Registry(BaseRegistry):
             tags,
             namespace=namespace,
             collection=collection,
+            asset_type=asset_type,
+            format=format,
         )
 
     @_synchronized_mutation
@@ -1686,7 +1691,11 @@ class Registry(BaseRegistry):
             for fv in self.cached_registry_proto.stream_feature_views
             if fv.spec.project == project
         }
-        lvs = {lv.spec.name: lv for lv in self.cached_registry_proto.label_views}
+        lvs = {
+            lv.spec.name: lv
+            for lv in self.cached_registry_proto.label_views
+            if lv.spec.project == project
+        }
         return {**odfvs, **fvs, **sfv, **lvs}
 
     def get_permission(

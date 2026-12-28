@@ -239,6 +239,7 @@ class RemoteOfflineStore(OfflineStore):
 
         feature_view_names = [fv.name for fv in feature_views]
         name_aliases = [fv.projection.name_alias for fv in feature_views]
+        join_key_maps = [fv.projection.join_key_map for fv in feature_views]
 
         api_parameters = {
             "feature_view_names": feature_view_names,
@@ -246,6 +247,7 @@ class RemoteOfflineStore(OfflineStore):
             "project": project,
             "full_feature_names": full_feature_names,
             "name_aliases": name_aliases,
+            "join_key_maps": join_key_maps,
         }
 
         # Extract and serialize start_date/end_date for remote transmission

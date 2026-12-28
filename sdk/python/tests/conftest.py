@@ -162,6 +162,41 @@ def pytest_configure(config):
         "markers",
         "ray_offline_stores_only: mark tests that currently only work with Ray offline store",
     )
+    _start_shared_keycloak(config)
+
+
+SHARED_KEYCLOAK_ENV = "FEAST_SHARED_KEYCLOAK"
+_shared_keycloak_container = None
+
+
+def _start_shared_keycloak(config: pytest.Config) -> None:
+    global _shared_keycloak_container
+    if os.environ.get(SHARED_KEYCLOAK_ENV) != "1" or hasattr(config, "workerinput"):
+        return
+    from tests.utils.auth_permissions_util import (
+        SHARED_KEYCLOAK_URL_ENV,
+        start_keycloak_container,
+    )
+
+    _shared_keycloak_container = start_keycloak_container()
+    os.environ[SHARED_KEYCLOAK_URL_ENV] = _shared_keycloak_container.get_url()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _shared_keycloak_container
+    if _shared_keycloak_container is None:
+        return
+    from tests.utils.auth_permissions_util import SHARED_KEYCLOAK_URL_ENV
+
+    os.environ.pop(SHARED_KEYCLOAK_URL_ENV, None)
+    try:
+        _shared_keycloak_container.stop()
+    except Exception as e:
+        logging.getLogger(__name__).warning(
+            f"Failed to stop the shared Keycloak container: {e}"
+        )
+    finally:
+        _shared_keycloak_container = None
 
 
 def pytest_addoption(parser):

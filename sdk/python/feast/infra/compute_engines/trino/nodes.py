@@ -16,7 +16,7 @@ import pandas as pd
 from trino.exceptions import TrinoQueryError
 
 from feast import BatchFeatureView, FeatureView, StreamFeatureView
-from feast.aggregation import Aggregation
+from feast.aggregation import Aggregation, resolve_shared_time_window
 from feast.data_source import DataSource
 from feast.infra.compute_engines.dag.context import ColumnInfo, ExecutionContext
 from feast.infra.compute_engines.dag.model import DAGFormat
@@ -27,7 +27,6 @@ from feast.infra.compute_engines.trino.utils import (
     _has_unquoted_semicolon,
     _trino_sql_literal,
     quote_identifier,
-    stream_trino_arrow_batches,
     unique_ordered,
     write_arrow_batches_to_online_store,
 )
@@ -38,7 +37,10 @@ from feast.infra.compute_engines.utils import (
 from feast.infra.offline_stores.contrib.trino_offline_store.connectors.upload import (
     upload_pandas_dataframe_to_trino,
 )
-from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import Trino
+from feast.infra.offline_stores.contrib.trino_offline_store.trino_queries import (
+    Trino,
+    stream_trino_arrow_batches,
+)
 from feast.infra.offline_stores.offline_utils import get_temp_entity_table_name
 
 logger = logging.getLogger(__name__)
@@ -351,7 +353,7 @@ class TrinoAggregationNode(DAGNode):
         has_time_windows = any(agg.time_window for agg in self.aggregations)
 
         if has_time_windows:
-            time_window = self.aggregations[0].time_window
+            time_window = resolve_shared_time_window(self.aggregations, engine="Trino")
             assert time_window is not None
             window_sec = int(time_window.total_seconds())
 

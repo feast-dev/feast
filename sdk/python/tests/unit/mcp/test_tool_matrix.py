@@ -544,7 +544,7 @@ REGISTRY_CASES = [
         args={"query": "driver", "project": "demo"},
         method="GET",
         path="/api/v1/search",
-        params={"query": "driver", "project": "demo"},
+        params={"query": "driver", "projects": "demo"},
     ),
     ToolCase(
         id="get_lineage:complete",
@@ -563,7 +563,20 @@ REGISTRY_CASES = [
             "object_name": "driver_hourly_stats",
         },
         method="GET",
-        path="/api/v1/lineage/objects/feature_view/driver_hourly_stats",
+        path="/api/v1/lineage/objects/featureView/driver_hourly_stats",
+        params={"project": "demo"},
+    ),
+    ToolCase(
+        # The REST server's own camelCase names pass through unchanged.
+        id="get_lineage:object_camel_case",
+        tool="registry_get_lineage",
+        args={
+            "project": "demo",
+            "object_type": "featureService",
+            "object_name": "driver_activity",
+        },
+        method="GET",
+        path="/api/v1/lineage/objects/featureService/driver_activity",
         params={"project": "demo"},
     ),
     ToolCase(

@@ -517,12 +517,20 @@ type FeatureStoreServices struct {
 	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
 	// Disable the 'feast repo initialization' initContainer
 	DisableInitContainers bool `json:"disableInitContainers,omitempty"`
-	// InitImage overrides the image for init containers (feast-init, feast-apply).
+	// InitImage overrides the image for init containers (feast-init, feast-apply, feast-pip-install).
 	// Resolution order: InitImage → FeastProjectDir.Packaged.Image → RELATED_IMAGE_FEATURE_SERVER → DefaultImage.
 	// +optional
 	InitImage *string `json:"initImage,omitempty"`
+	// InitContainerConfigs applies shared env/envFrom to feast-init, feast-apply, and feast-pip-install.
+	// Per-source env still wins on name conflict: feastProjectDir.git.env, server env (feast-apply),
+	// and runtime.pythonPackages.env (feast-pip-install).
+	// +optional
+	InitContainerConfigs *InitContainerConfigs `json:"initContainerConfigs,omitempty"`
 	// Runs feast apply on pod start to populate the registry. Defaults to true. Ignored when DisableInitContainers is true.
 	RunFeastApplyOnInit *bool `json:"runFeastApplyOnInit,omitempty"`
+	// Runtime installs runtime dependencies into FeatureStore pods at startup (see RuntimeConfig).
+	// +optional
+	Runtime *RuntimeConfig `json:"runtime,omitempty"`
 	// Volumes specifies the volumes to mount in the FeatureStore deployment. A corresponding `VolumeMount` should be added to whichever feast service(s) require access to said volume(s).
 	Volumes []corev1.Volume `json:"volumes,omitempty"`
 	// Scaling configures horizontal scaling for the FeatureStore deployment (e.g. HPA autoscaling).
@@ -563,6 +571,41 @@ type FeatureStoreServices struct {
 	// +listMapKey=name
 	// +optional
 	ResourceClaims []corev1.PodResourceClaim `json:"resourceClaims,omitempty" patchStrategy:"merge,retainKeys" patchMergeKey:"name"`
+}
+
+// InitContainerConfigs configures env for FeatureStore init containers
+// (feast-init, feast-apply, feast-pip-install).
+type InitContainerConfigs struct {
+	// Env is environment variables applied to feast-init, feast-apply, and feast-pip-install.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+	// EnvFrom sources environment variables for those init containers.
+	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
+}
+
+// RuntimeConfig configures runtime dependency installation for FeatureStore pods.
+type RuntimeConfig struct {
+	// PythonPackages installs pip packages at pod start onto PYTHONPATH.
+	// +optional
+	PythonPackages *PythonPackagesConfig `json:"pythonPackages,omitempty"`
+}
+
+// PythonPackagesConfig configures pip package installation at FeatureStore pod start.
+type PythonPackagesConfig struct {
+	// Packages is the list of pip requirements to install (PEP 508 / pip requirement strings).
+	// Entries must not start with "-" so they cannot be interpreted as installer options.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^[^-].*$`
+	Packages []string `json:"packages"`
+	// Env is environment variables for the feast-pip-install init container.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+	// EnvFrom sources environment variables for the feast-pip-install init container.
+	// +optional
+	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 }
 
 // ScalingConfig configures horizontal scaling for the FeatureStore deployment.

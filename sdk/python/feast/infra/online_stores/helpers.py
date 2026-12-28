@@ -35,8 +35,13 @@ def _redis_key(
     return b"".join(key)
 
 
-def _redis_key_prefix(entity_keys: List[str]) -> bytes:
-    return serialize_entity_key_prefix(entity_keys)
+def _redis_key_prefix(
+    entity_keys: List[str], entity_key_serialization_version: int = 3
+) -> bytes:
+    return serialize_entity_key_prefix(
+        entity_keys,
+        entity_key_serialization_version=entity_key_serialization_version,
+    )
 
 
 def _mmh3(key: str):

@@ -303,6 +303,38 @@ def test_local_dedup_node_keeps_newest_rows_per_entity():
     assert sorted(result["value"]) == [200, 300, 400]
 
 
+@pytest.mark.parametrize("node_class", [LocalFilterNode, LocalDedupNode])
+def test_local_node_keeps_large_integers_with_nulls_exact(node_class):
+    """Materialization passes the rows through these nodes. An integer column
+    with nulls must not become float64, which rounds values above 2**53."""
+    large = 2**53 + 1
+    table = pa.table(
+        {
+            "entity_id": [1, 2],
+            "value": pa.array([large, None], pa.int64()),
+            "event_timestamp": [now, now],
+        }
+    )
+    context = create_context(node_outputs={"source": ArrowTableValue(table)})
+    node = node_class(
+        name="node",
+        backend=backend,
+        column_info=ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+    )
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+
+    result = node.execute(context).data.sort_by("entity_id")
+
+    assert result.column("value").type == pa.int64()
+    assert result.column("value").to_pylist() == [large, None]
+
+
 def test_local_dedup_node_with_field_mapping_on_join_key():
     """Regression test for materialization failure when a join key has a field mapping.
 

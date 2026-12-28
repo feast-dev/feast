@@ -18,10 +18,10 @@ Feast helps ML platform teams improve productivity, reduce duplication, and ship
 - **[Offline Store](getting-started/components/offline-store.md)**: Manages historical feature extraction for large-scale batch scoring or model training.
 - **[Online Store](getting-started/components/online-store.md)**: Powers low-latency feature serving for real-time production systems.
 - **[Feature Server](reference/feature-servers/README.md)**: REST/gRPC interface for online feature retrieval.
-- **[Batch Materialization Engine](getting-started/components/batch-materialization-engine.md)**: Loads features from offline to online stores.
+- **[Compute Engine](getting-started/components/compute-engine.md)**: Handles materialization and historical feature retrieval.
 - **[Provider](getting-started/components/provider.md)**: Acts as a bridge between Feast and infrastructure.
-- **[Authorization Manager](getting-started/components/authorization-manager.md)**: Controls access to features and resources.
-- **[OpenTelemetry Integration](getting-started/components/opentelemetry.md)**: Adds observability and tracing.
+- **[Authorization Manager](getting-started/components/authz_manager.md)**: Controls access to features and resources.
+- **[OpenTelemetry Integration](getting-started/components/open-telemetry.md)**: Adds observability and tracing.
 
 ## User Interfaces
 - **[CLI](reference/feast-cli-commands.md)**: Command-line interface for managing feature definitions.

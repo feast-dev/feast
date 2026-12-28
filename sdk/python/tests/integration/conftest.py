@@ -1,6 +1,7 @@
 import atexit
 import json
 import logging
+import os
 import random
 import tempfile
 import time
@@ -13,7 +14,10 @@ from testcontainers.minio import MinioContainer
 from testcontainers.mysql import MySqlContainer
 from testcontainers.postgres import PostgresContainer
 
-from tests.utils.auth_permissions_util import setup_permissions_on_keycloak
+from tests.utils.auth_permissions_util import (
+    SHARED_KEYCLOAK_URL_ENV,
+    start_keycloak_container,
+)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -92,6 +96,12 @@ def _cleanup_keycloak():
 def start_keycloak_server():
     global _keycloak_container
 
+    shared_url = os.environ.get(SHARED_KEYCLOAK_URL_ENV)
+    if shared_url:
+        logger.info(f"Using Keycloak started by the main pytest process: {shared_url}")
+        yield shared_url
+        return
+
     existing_url = _get_shared_keycloak_url()
     if existing_url:
         logger.info(f"Reusing existing Keycloak at {existing_url}")
@@ -108,10 +118,7 @@ def start_keycloak_server():
 
     try:
         logger.info("Starting new Keycloak instance")
-        _keycloak_container = KeycloakContainer("quay.io/keycloak/keycloak:24.0.1")
-        _keycloak_container.start()
-
-        setup_permissions_on_keycloak(_keycloak_container.get_client())
+        _keycloak_container = start_keycloak_container()
 
         keycloak_url = _keycloak_container.get_url()
 

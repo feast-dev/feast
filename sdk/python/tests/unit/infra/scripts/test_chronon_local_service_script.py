@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,20 @@ def _script_path() -> Path:
     )
 
 
+def _run_start_script(env: dict, **kwargs) -> subprocess.CompletedProcess:
+    bash = shutil.which("bash")
+    assert bash, "bash not found on PATH"
+    return subprocess.run(
+        [bash, str(_script_path())],
+        env=env,
+        capture_output=True,
+        text=True,
+        close_fds=False,
+        check=False,
+        **kwargs,
+    )
+
+
 def test_start_script_documents_chronon_repo_override():
     script = _script_path().read_text()
 
@@ -25,16 +40,12 @@ def test_start_script_documents_chronon_repo_override():
 
 def test_start_script_can_fail_before_docker_when_repo_missing(tmp_path: Path):
     missing_repo = tmp_path / "missing-chronon"
-    result = subprocess.run(
-        ["bash", str(_script_path())],
+    result = _run_start_script(
         env={
             **os.environ,
             "CHRONON_PREFLIGHT_ONLY": "1",
             "CHRONON_REPO": str(missing_repo),
         },
-        capture_output=True,
-        text=True,
-        check=False,
     )
 
     assert result.returncode == 1
@@ -95,8 +106,7 @@ elif args[:3] == ['exec', 'chronon-main', 'bash']:
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
     state = tmp_path / "docker-state"
-    result = subprocess.run(
-        ["bash", str(_script_path())],
+    result = _run_start_script(
         env={
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -108,10 +118,7 @@ elif args[:3] == ['exec', 'chronon-main', 'bash']:
             "TEST_DOCKER_STATE": str(state),
             "TEST_FAILED_CONTAINER": failed_container,
         },
-        capture_output=True,
-        text=True,
         timeout=15,
-        check=False,
     )
     if failed_container:
         assert result.returncode == 1

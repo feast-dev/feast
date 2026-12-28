@@ -951,6 +951,8 @@ class SnowflakeRegistry(BaseRegistry):
         tags: Optional[dict[str, str]] = None,
         namespace: Optional[str] = None,
         collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         if allow_cache:
             registry_proto = self._refresh_cached_registry_if_necessary()
@@ -960,6 +962,8 @@ class SnowflakeRegistry(BaseRegistry):
                 tags,
                 namespace=namespace,
                 collection=collection,
+                asset_type=asset_type,
+                format=format,
             )
         results = self._list_objects(
             "SAVED_DATASETS",
@@ -973,6 +977,10 @@ class SnowflakeRegistry(BaseRegistry):
             results = [sd for sd in results if sd.namespace == namespace]
         if collection is not None:
             results = [sd for sd in results if sd.collection == collection]
+        if asset_type is not None:
+            results = [sd for sd in results if sd.asset_type == asset_type]
+        if format is not None:
+            results = [sd for sd in results if sd.format == format]
         return results
 
     def list_stream_feature_views(

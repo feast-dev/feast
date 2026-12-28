@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import dill
 import pandas as pd
@@ -11,6 +11,7 @@ from ray.data import Dataset
 
 from feast import BatchFeatureView, FeatureView, StreamFeatureView
 from feast.aggregation import Aggregation
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.data_source import DataSource
 from feast.feature_view_utils import get_transformation_function, has_transformation
 from feast.infra.common.serde import SerializedArtifacts
@@ -358,25 +359,15 @@ class RayAggregationNode(DAGNode):
             return self._execute_standard_aggregation(dataset)
 
     def _execute_tiled_aggregation(self, dataset: Dataset) -> DAGValue:
+        """Execute tiled aggregation, distributed per entity group.
+
+        The cumulative-tile -> windowed -> dedup pipeline is per-entity
+        independent, so it runs in parallel across entities via
+        ``groupby(group_by_keys).map_groups(...)`` rather than converting the
+        entire dataset to pandas on the driver (the previous bottleneck). With
+        no entity keys there is nothing to distribute on, so a single pandas
+        pass over the dataset is used instead.
         """
-        Execute tiled aggregation.
-
-        Flow:
-        1. Convert Ray Dataset → pandas
-        2. Generate cumulative tiles
-        3. Convert to windowed aggregations
-        4. Convert pandas → Ray Dataset
-        """
-        from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
-        from feast.aggregation.tiling.tile_subtraction import (
-            convert_cumulative_to_windowed,
-            deduplicate_keep_latest,
-        )
-
-        ray_wrapper = get_ray_wrapper()
-
-        input_pdf = dataset.to_pandas()
-
         for agg in self.aggregations:
             if agg.time_window is None:
                 raise ValueError(
@@ -384,86 +375,36 @@ class RayAggregationNode(DAGNode):
                     f"Either set time_window for all aggregations or disable tiling by setting enable_tiling=False."
                 )
 
-        # Group aggregations by time window
-        window_to_aggs: Dict[timedelta, List[Aggregation]] = {}
-        for agg in self.aggregations:
-            if agg.time_window:
-                if agg.time_window not in window_to_aggs:
-                    window_to_aggs[agg.time_window] = []
-                window_to_aggs[agg.time_window].append(agg)
-
-        # Process each time window in pandas
-        windowed_pdfs = []
-        for window_size, window_aggs in window_to_aggs.items():
-            # Step 1: Generate cumulative tiles
-            tiles_pdf = apply_sawtooth_window_tiling(
-                df=input_pdf,
-                aggregations=window_aggs,
+        if self.group_by_keys:
+            # Every entity group must tile over the same hop grid as a single
+            # whole-frame pass; otherwise an entity inactive longer than the
+            # window stops tiling at its own last event and dedup keeps a stale
+            # window. Compute the global hop range once, distributed, and share
+            # it across groups.
+            hop_range = self._compute_global_hop_range(dataset)
+            aggregated_dataset = dataset.groupby(self.group_by_keys).map_groups(
+                # Remaining args are supplied at runtime via fn_kwargs below.
+                tile_and_window,  # type: ignore[arg-type]
+                batch_format="pandas",
+                fn_kwargs={
+                    "aggregations": self.aggregations,
+                    "group_by_keys": self.group_by_keys,
+                    "timestamp_col": self.timestamp_col,
+                    "created_timestamp_col": self.created_timestamp_col,
+                    "hop_size": self.hop_size,
+                    "hop_range": hop_range,
+                },
+            )
+        else:
+            ray_wrapper = get_ray_wrapper()
+            final_pdf = tile_and_window(
+                dataset.to_pandas(),
+                aggregations=self.aggregations,
                 group_by_keys=self.group_by_keys,
                 timestamp_col=self.timestamp_col,
-                window_size=window_size,
-                hop_size=self.hop_size or timedelta(minutes=5),
+                created_timestamp_col=self.created_timestamp_col,
+                hop_size=self.hop_size,
             )
-
-            if tiles_pdf.empty:
-                continue
-
-            # Step 2: Convert to windowed aggregations
-            windowed_pdf = convert_cumulative_to_windowed(
-                tiles_df=tiles_pdf,
-                entity_keys=self.group_by_keys,
-                timestamp_col=self.timestamp_col,
-                window_size=window_size,
-                aggregations=window_aggs,
-            )
-
-            if not windowed_pdf.empty:
-                windowed_pdfs.append(windowed_pdf)
-
-        if not windowed_pdfs:
-            # No results, return empty Ray Dataset
-            aggregated_dataset = ray_wrapper.from_pandas(pd.DataFrame())
-        else:
-            # Step 3: Join all windows in pandas (outer merge on entity keys + timestamp)
-            if len(windowed_pdfs) == 1:
-                final_pdf = windowed_pdfs[0]
-            else:
-                final_pdf = windowed_pdfs[0]
-                join_keys = self.group_by_keys + [self.timestamp_col]
-                for pdf in windowed_pdfs[1:]:
-                    final_pdf = pd.merge(
-                        final_pdf,
-                        pdf,
-                        on=join_keys,
-                        how="outer",
-                        suffixes=("", "_dup"),
-                    )
-                    # Drop duplicate columns from merge
-                    final_pdf = final_pdf.loc[
-                        :, ~final_pdf.columns.str.endswith("_dup")
-                    ]
-
-            # Step 4: Deduplicate in pandas (keep latest timestamp per entity)
-            if self.timestamp_col in final_pdf.columns and not final_pdf.empty:
-                final_pdf = deduplicate_keep_latest(
-                    final_pdf, self.group_by_keys, self.timestamp_col
-                )
-
-            # Tiling drops the created timestamp; add back the latest per group.
-            if (
-                self.created_timestamp_col
-                and self.created_timestamp_col in input_pdf.columns
-                and not final_pdf.empty
-            ):
-                latest_created = (
-                    input_pdf.groupby(self.group_by_keys)[self.created_timestamp_col]
-                    .max()
-                    .reset_index()
-                )
-                final_pdf = final_pdf.merge(
-                    latest_created, on=self.group_by_keys, how="left"
-                )
-
             aggregated_dataset = ray_wrapper.from_pandas(final_pdf)
 
         return DAGValue(
@@ -476,6 +417,46 @@ class RayAggregationNode(DAGNode):
                 "tiled": True,
             },
         )
+
+    def _compute_global_hop_range(self, dataset: Dataset) -> Optional[Tuple[int, int]]:
+        """Global ``(first_hop_ms, last_hop_ms)`` across the whole dataset.
+
+        Computed once via Ray's distributed min/max so every entity group tiles
+        over the same hop grid, matching a single whole-frame pass. The hop size
+        must match the one ``_tile_and_window_entity_group`` uses. Returns None
+        when the dataset has no usable timestamps, leaving each group to fall
+        back to its own range.
+
+        The range is taken only over rows with valid grouping keys, matching
+        whole-frame tiling, whose pandas ``groupby`` drops null-key rows before
+        deriving the final hop. Otherwise a later null-key event would advance
+        every valid entity's cutoff and expire values the whole-frame path keeps.
+        """
+        from feast.aggregation.tiling.orchestrator import compute_hop_range
+
+        effective_hop = self.hop_size or timedelta(minutes=5)
+        timestamp_col = self.timestamp_col
+        group_by_keys = self.group_by_keys
+
+        def _valid_key_timestamps(batch: pd.DataFrame) -> pd.DataFrame:
+            if group_by_keys:
+                mask = batch[group_by_keys].notna().all(axis=1)
+                batch = batch.loc[mask]
+            return batch[[timestamp_col]]
+
+        try:
+            eligible = dataset.map_batches(_valid_key_timestamps, batch_format="pandas")
+            min_ts = eligible.min(timestamp_col)
+            max_ts = eligible.max(timestamp_col)
+        except Exception as e:
+            logger.warning(
+                f"Could not compute global hop range for tiling, falling back to "
+                f"per-entity ranges: {e}"
+            )
+            return None
+        if min_ts is None or max_ts is None:
+            return None
+        return compute_hop_range(pd.Series([min_ts, max_ts]), effective_hop)
 
     def _execute_standard_aggregation(self, dataset: Dataset) -> DAGValue:
         """Execute standard aggregation without tiling."""

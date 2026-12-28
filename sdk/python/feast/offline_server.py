@@ -2,7 +2,9 @@ import ast
 import json
 import logging
 import os
+import signal
 import sys
+import threading
 import traceback
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional, Union, cast
@@ -276,7 +278,11 @@ class OfflineServer(fl.FlightServerBase):
                 del self.flights[key]
 
     def get_feature_view_by_name(
-        self, fv_name: str, name_alias: str, project: str
+        self,
+        fv_name: str,
+        name_alias: str,
+        project: str,
+        join_key_map: Optional[Dict[str, str]] = None,
     ) -> FeatureView:
         """
         Retrieves a feature view by name, including all subclasses of FeatureView.
@@ -285,6 +291,8 @@ class OfflineServer(fl.FlightServerBase):
             fv_name: Name of feature view
             name_alias: Alias to be applied to the projection of the registered view
             project: Feast project that this feature view belongs to
+            join_key_map: The join key map of the client's projection. None for
+                clients that do not send it.
 
         Returns:
             Returns either the specified feature view, or raises an exception if
@@ -295,15 +303,14 @@ class OfflineServer(fl.FlightServerBase):
             if name_alias is not None:
                 for fs in self.store.registry.list_feature_services(project=project):
                     for p in fs.feature_view_projections:
-                        if p.name_alias == name_alias:
+                        if p.name == fv_name and p.name_alias == name_alias:
                             logger.debug(
                                 f"Found matching FeatureService {fs.name} with projection {p}"
                             )
                             fv = fv.with_projection(p)
-            return fv
         except FeatureViewNotFoundException:
             try:
-                return self.store.registry.get_stream_feature_view(
+                fv = self.store.registry.get_stream_feature_view(
                     name=fv_name, project=project
                 )
             except Exception as e:
@@ -311,14 +318,27 @@ class OfflineServer(fl.FlightServerBase):
                     f"Cannot find any FeatureView by name {fv_name} in project {project}"
                 )
                 raise e
+        # The alias alone does not say which join key map the client used: a
+        # projection can remap join keys without an alias, and several feature
+        # services can reuse one alias with different maps.
+        if join_key_map is not None:
+            fv = fv.with_join_key_map(join_key_map)
+        return fv
 
     def list_feature_views_by_name(
-        self, feature_view_names: List[str], name_aliases: List[str], project: str
+        self,
+        feature_view_names: List[str],
+        name_aliases: List[str],
+        project: str,
+        join_key_maps: Optional[List[Dict[str, str]]] = None,
     ) -> List[FeatureView]:
         return [
             remove_dummies(
                 self.get_feature_view_by_name(
-                    fv_name=fv_name, name_alias=name_aliases[index], project=project
+                    fv_name=fv_name,
+                    name_alias=name_aliases[index],
+                    project=project,
+                    join_key_map=join_key_maps[index] if join_key_maps else None,
                 )
             )
             for index, fv_name in enumerate(feature_view_names)
@@ -439,6 +459,7 @@ class OfflineServer(fl.FlightServerBase):
             feature_view_names=feature_view_names,
             name_aliases=name_aliases,
             project=project,
+            join_key_maps=command.get("join_key_maps"),
         )
 
         _assert_historical_features_authorized(
@@ -650,6 +671,7 @@ class OfflineServer(fl.FlightServerBase):
             feature_view_names=feature_view_names,
             name_aliases=name_aliases,
             project=project,
+            join_key_maps=command.get("join_key_maps"),
         )
 
         _assert_historical_features_authorized(
@@ -815,6 +837,7 @@ def start_server(
         host=host,
         tls_certificates=tls_certificates,
     )
+    _exit_on_sigterm()
     try:
         logger.info(f"Offline store server serving at: {location}")
         server.serve()
@@ -824,3 +847,14 @@ def start_server(
         server.shutdown()
         logger.info("offline server stopped.")
         sys.exit(0)
+
+
+def _exit_on_sigterm() -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handle_sigterm(signum, frame):
+        logger.info("SIGTERM received, stopping the offline server.")
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)

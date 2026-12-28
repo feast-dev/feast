@@ -9,7 +9,10 @@ from feast.feature_logging import LOG_TIMESTAMP_FIELD, FeatureServiceLoggingSour
 from feast.infra.offline_stores.offline_store import OfflineStore
 from feast.monitoring.dqm_job_manager import DQMJobManager
 from feast.monitoring.metrics_calculator import MetricsCalculator
-from feast.monitoring.monitoring_utils import build_view_aggregate
+from feast.monitoring.monitoring_utils import (
+    build_service_aggregate,
+    build_view_aggregate,
+)
 
 if TYPE_CHECKING:
     from feast.feature_store import FeatureStore
@@ -571,8 +574,8 @@ class MonitoringService:
         """Compute metrics on-the-fly for an arbitrary date range without persisting."""
         start_time = time.time()
         start_dt, end_dt = self._to_date_range(start_date, end_date)
-        effective_start = start_date or (date.today() - timedelta(days=1))
-        effective_end = end_date or date.today()
+        effective_start = start_dt.date()
+        effective_end = end_dt.date()
 
         fv = self._store.registry.get_feature_view(
             name=feature_view_name, project=project
@@ -1340,12 +1343,6 @@ class MonitoringService:
                     if not relevant:
                         continue
 
-                    null_rates = [
-                        m["avg_null_rate"]
-                        for m in relevant
-                        if m.get("avg_null_rate") is not None
-                    ]
-
                     newest_events = [
                         ts
                         for ts in (
@@ -1368,14 +1365,7 @@ class MonitoringService:
                         if newest_events
                         else None,
                         "is_baseline": set_baseline,
-                        "total_feature_views": len(relevant),
-                        "total_features": sum(
-                            m.get("total_features", 0) for m in relevant
-                        ),
-                        "avg_null_rate": (
-                            sum(null_rates) / len(null_rates) if null_rates else 0.0
-                        ),
-                        "max_null_rate": max(null_rates) if null_rates else 0.0,
+                        **build_service_aggregate(relevant),
                     }
                     offline_store.save_monitoring_metrics(
                         config,

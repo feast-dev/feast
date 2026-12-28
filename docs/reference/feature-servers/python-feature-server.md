@@ -197,6 +197,20 @@ curl -X POST \
   }' | jq
 ```
 
+For feature views with `online_config` mode `"sequence"`, set `sequence_length` to get the last N events per entity. Each value is then a list, and a `<feature>__timestamps` column holds the event time of each value in Unix seconds. Every feature of a feature view gets the same timestamps list. In the gRPC response the timestamps are `unix_timestamp_val` values inside a `list_val`, and the Python SDK's `OnlineResponse.to_dict()` returns them as timezone-aware `datetime` objects. `sequence_offset` skips events for paging, and `sequence_order` is `"desc"` (newest first, the default) or `"asc"`. Feature views without sequence mode in the same request return their latest value; a 422 error is returned only when no requested feature view uses sequence mode. The gRPC `GetOnlineFeaturesRequest` has the same three fields.
+
+```
+curl -X POST \
+  "http://localhost:6566/get-online-features" \
+  -d '{
+    "features": ["user_interactions:item_id"],
+    "entities": {"user_id": ["u123"]},
+    "sequence_length": 20,
+    "sequence_offset": 0,
+    "sequence_order": "desc"
+  }' | jq
+```
+
 ### Pushing features to the online and offline stores
 
 The Python feature server also exposes an endpoint for [push sources](../data-sources/push.md). This endpoint allows you to push data to the online and/or offline store.
@@ -685,7 +699,20 @@ The [PyTorch NLP template](https://github.com/feast-dev/feast/tree/main/sdk/pyth
 | /write-to-online-store     | FeatureView                     | Write Online                                          | Write features to the online store                             |
 | /materialize               | FeatureView                     | Write Online                                          | Materialize features within a specified time range             |
 | /materialize-incremental   | FeatureView                     | Write Online                                          | Incrementally materialize features up to a specified timestamp |
+| /update-infra              | FeatureView,Entity              | Create, Describe, Update, Delete                      | Provision online store infrastructure for a remote `feast apply` |
+| /teardown-infra            | Project,FeatureView,Entity      | Delete                                                | Drop online store infrastructure for a remote `feast teardown`   |
 
 ## How to configure Authentication and Authorization ?
+
+Remote `feast apply` requires a Python feature server that supports `/update-infra`.
+The client and server must use the same project; provisioning requests for another project are rejected.
+The provisioning endpoints manage the server's online store; compute-engine infrastructure remains with the client's provider.
+Provisioning follows the registry's rules: a feature view or entity the server does not know yet requires `Create`, and an existing one requires `Describe` and `Update`.
+SQL and remote registries store new objects before `/update-infra` runs, so with them a first apply needs `Describe` and `Update` as well as the `Create` the registry checks.
+Full teardown also requires `Delete` permission on the server's project because some online stores remove shared infrastructure even when the request lists are empty.
+When a remote registry has already removed a deletion target, `/update-infra` requires project-level `Delete` permission to clean up its remaining infrastructure.
+Without that permission, the registry deletion can succeed while infrastructure cleanup fails; grant the cleanup actor project-level `Delete` before running the operation.
+Resource permissions are checked before decoding source implementations. Authorized provisioning requests can load custom data-source classes installed on the server, so grant provisioning permissions only to trusted infrastructure operators.
+Object permissions do not guarantee isolation between feature views that share a physical table in the configured online store.
 
 Please refer the [page](./../../../docs/getting-started/concepts/permission.md) for more details on how to configure authentication and authorization.

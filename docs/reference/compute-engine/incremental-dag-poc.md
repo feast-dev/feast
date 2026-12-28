@@ -96,12 +96,26 @@ only the final join. Nodes and keys on unaffected branches are not recomputed.
 The PoC supports:
 
 - Local Compute Engine physical plans;
-- unique declared primary keys;
+- unique, non-null declared primary keys for each operator; join keys must
+  also be non-null (including NaN and NaT);
 - two-input inner equi-joins;
 - INSERT, UPDATE, and DELETE on either side;
 - updates that change primary or join keys;
 - multiple changes in one atomic micro-batch;
 - downstream propagation through chained joins.
+
+Primary keys identify rows within an operator and may differ from join keys.
+Duplicate primary keys are rejected, while multiple distinct rows may share a
+join key if the resulting output identities remain unique. UPDATE and DELETE
+require a complete before image matching current state; changes are applied in
+order, and a failed micro-batch leaves all node state unchanged. Replaying an
+already applied batch is not idempotent: source offsets and durable replay
+deduplication remain outside this PoC.
+
+Incremental initialization checks node support and join configuration before
+executing the batch seed. A batch-only operator, non-inner join, non-binary
+join, or join with an entity dataframe is rejected instead of silently falling
+back to batch execution.
 
 It intentionally excludes outer or temporal joins, duplicate-key bag
 semantics, incremental aggregations and arbitrary transformations, durable

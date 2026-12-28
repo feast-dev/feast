@@ -65,7 +65,9 @@ service RegistryServer{
   // SavedDataset RPCs
   rpc ApplySavedDataset (ApplySavedDatasetRequest) returns (google.protobuf.Empty) {}
   rpc GetSavedDataset (GetSavedDatasetRequest) returns (feast.core.SavedDataset) {}
+  rpc GetSavedDatasetByUuid (GetSavedDatasetByUuidRequest) returns (feast.core.SavedDataset) {}
   rpc ListSavedDatasets (ListSavedDatasetsRequest) returns (ListSavedDatasetsResponse) {}
+  rpc ListSavedDatasetsByLabel (ListSavedDatasetsByLabelRequest) returns (ListSavedDatasetsResponse) {}
   rpc DeleteSavedDataset (DeleteSavedDatasetRequest) returns (google.protobuf.Empty) {}
 
   // SavedDataset Operation RPCs
@@ -433,6 +435,12 @@ message GetSavedDatasetRequest {
     bool allow_cache = 3;
 }
 
+message GetSavedDatasetByUuidRequest {
+    string uuid = 1;
+    string project = 2;
+    bool allow_cache = 3;
+}
+
 message ListSavedDatasetsRequest {
     string project = 1;
     bool allow_cache = 2;
@@ -443,6 +451,21 @@ message ListSavedDatasetsRequest {
     string namespace = 6;
     // Optional collection filter. Empty string means no filter.
     string collection = 7;
+    // Optional catalog asset type filter (e.g. table, volume, feature_retrieval).
+    // Empty string means no filter.
+    string asset_type = 8;
+    // Optional storage/table format filter (e.g. iceberg, parquet, delta).
+    // Empty string means no filter. "format" is reserved in some generators,
+    // so the field is named storage_format on the wire as field 9.
+    string storage_format = 9;
+}
+
+message ListSavedDatasetsByLabelRequest {
+    string project = 1;
+    string label = 2;
+    bool allow_cache = 3;
+    PaginationParams pagination = 4;
+    SortingParams sorting = 5;
 }
 
 message ListSavedDatasetsResponse {

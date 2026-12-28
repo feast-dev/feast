@@ -217,13 +217,18 @@ For external DB-backed offline stores (BigQuery, Snowflake, Spark, Trino, etc.),
 `persistence.store.type` and a Secret with the matching key. See
 [Offline Stores](../../reference/offline-stores/) in the SDK docs.
 
-> **Important — contrib store drivers require a custom image.**
+> **Important — contrib store drivers are not in the base image.**
 > The published `quay.io/feastdev/feature-server` image ships with `feast[minimal]`
 > (aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry,
 > grpcio, k8s, duckdb, mcp, milvus). Contrib offline stores such as **Trino, Iceberg,
-> Spark, Athena, ClickHouse**, and others are **not** included in the base image. To use
-> them, build a custom feature-server image that adds the required extras. See
-> [Building a custom feature-server image](#building-a-custom-feature-server-image) below.
+> Spark, Athena, ClickHouse**, and others are **not** included. Prefer
+> [`services.runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+> to install pip extras at pod start. Use a
+> [custom feature-server image](#building-a-custom-feature-server-image) when you need a
+> purpose-built runtime (for example Spark) or air-gapped baked-in deps. Spark can also
+> use a Spark base image plus
+> [`runtime.pythonPackages`](#spark-offline-store-without-a-feastspark-custom-image-optional)
+> as an optional alternative to a Feast+Spark custom image.
 
 ### Registry
 
@@ -993,12 +998,205 @@ See [Guide 6 — Batch & Jobs](06-batch-and-jobs.md) for full details.
 
 ---
 
+## Installing packages at pod start (`services.runtime.pythonPackages`)
+
+For most Feast store extras and small Python dependencies, you do **not** need a custom
+image. Set `services.runtime.pythonPackages` on the FeatureStore CR. The operator adds a
+`feast-pip-install` init container that installs the listed pip requirements into a shared
+emptyDir and sets `PYTHONPATH` on FeatureStore containers (and on the standalone OpenLineage
+lineage Deployment when `openlineage.consumer.lineageServer` is configured).
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: sample-python-packages
+spec:
+  feastProject: my_project
+  services:
+    runtime:
+      pythonPackages:
+        packages:
+          - feast[trino]==0.69.0
+          # - openlineage-python>=1.40.0
+          # - ray==2.47.1
+        # Optional: private / disconnected index
+        # env:
+        #   - name: PIP_INDEX_URL
+        #     value: https://pypi.example.com/simple
+        #   - name: UV_INDEX_URL
+        #     value: https://pypi.example.com/simple
+    onlineStore:
+      server: {}
+    offlineStore:
+      server: {}
+      persistence:
+        store:
+          type: trino
+          secretRef:
+            name: feast-offline-store
+```
+
+See the sample CR
+[`v1_featurestore_python_packages.yaml`](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/config/samples/v1_featurestore_python_packages.yaml).
+
+| Use `runtime.pythonPackages` when… | Prefer a custom image when… |
+|------------------------------------|-----------------------------|
+| Installing Feast extras (`feast[trino]`, Ray, OpenLineage client, small libs) | Heavy JVM / Spark-style runtimes that need a purpose-built image |
+| You want to avoid maintaining a per-customer feature-server image | Air-gapped installs that must not pull from PyPI at pod start |
+| Packages are pure Python / wheels compatible with the base image ABI | You also bake the feature repo into the image (`feastProjectDir.packaged`) |
+
+`services.initImage` still applies to `feast-pip-install` (same resolution as other init
+containers). Each pod installs independently, so HA replicas stay consistent.
+
+### Spark offline store without a Feast+Spark custom image (optional)
+
+**Recommended for production:** use a
+[custom feature-server image](#building-a-custom-feature-server-image) that already
+includes Java, Spark/`SPARK_HOME`, and a pinned Feast+PySpark stack—or run materialization
+via a [SparkApplication batch engine](06-batch-and-jobs.md#sparkapplication-batch-engine-optional).
+Those paths keep Spark and Feast versions aligned and avoid installing heavy wheels at every
+pod start.
+
+**Another option** (prototyping / avoiding a Feast-on-Spark rebuild): use a **Spark
+runtime image only where Spark is required**, and install Feast at pod start with
+`runtime.pythonPackages`. The Spark image supplies Java and PySpark for the offline
+(or in-pod Spark compute) path; pip adds Feast into the shared emptyDir.
+
+Who needs Spark / PySpark:
+
+The operator writes one shared `feature_store.yaml` for the pod. If
+`offline_store.type` is `spark`, **every** process that loads that repo config (registry,
+online, offline, `feast apply`) imports `SparkOfflineStore`, which imports **pyspark** at
+module load time. So registry/online need PySpark **importable** even though they do not
+normally start Spark jobs or serve offline queries.
+
+| Component | What it needs |
+|-----------|----------------|
+| Offline server (`type: spark`) | Full Spark runtime (Java + image PySpark) to run queries / sessions |
+| Registry / online (same repo with `offline_store: spark`) | **PySpark importable** (and usually Java if anything constructs a `SparkSession`). Easiest: same Spark image as offline. A feature-server image alone is not enough unless PySpark (matching Python) is on `PYTHONPATH`. |
+| `SparkSource` in feature definitions | Class itself is lighter; still plan for PySpark if apply/registry load a repo whose config uses the Spark offline store |
+| `batchEngine` `spark_application` | Spark runs in separate SparkApplication pods ([Guide 6](06-batch-and-jobs.md#sparkapplication-batch-engine-optional)); FeatureStore registry/online still need PySpark importable if `offline_store` is `spark` |
+| In-process `batchEngine` `spark` + CronJob materialize | Full Spark on the container CronJob execs into (often the first container) |
+
+`runtime.pythonPackages` installs into a **shared** emptyDir with `PYTHONPATH` on every
+container. Wheels must match that Python, so **`initImage` (pip install) and every
+`server.image` should use the same Python version**. Practical approaches:
+
+- Use the Spark image for **all** FeatureStore containers (simplest: PySpark + Java everywhere); or
+- Use feature-server for online/registry only if you also put a matching PySpark on
+  `PYTHONPATH` and keep Python versions aligned with `initImage`; or
+- Prefer a [custom Feast+Spark image](#building-a-custom-feature-server-image) / SparkApplication
+  for production.
+
+Other pitfalls:
+
+1. Install Feast extras for that **Python version**. Prefer `feast[grpcio,k8s]==…` rather than
+   blindly installing `feast[spark]` (may pull a **different PySpark** than the image). Keep
+   the image’s PySpark via `PYTHONPATH` under `$SPARK_HOME/python`.
+2. A Spark base image usually has **no** `feast` CLI on `PATH`. Put
+   `/opt/feast/user-packages/bin` on `PATH` for init containers and any server container that
+   runs the `feast` CLI from that image—via `services.initContainerConfigs.env` and
+   `server.env`. Preserve Java/Spark bins; do not set `PATH` to only the packages `bin`.
+3. Longer cold starts (pip every new pod); ensure package-index egress or set `PIP_INDEX_URL` /
+   `UV_INDEX_URL` on `pythonPackages.env`.
+
+Example (same Spark image on init, offline, online, and registry so PySpark imports succeed
+everywhere the shared `offline_store: spark` config is loaded):
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: spark-python-packages
+spec:
+  feastProject: sparktest
+  feastProjectDir:
+    init:
+      template: spark
+  services:
+    # Official Apache Spark image; mirror / pull-through if Docker Hub rate limits apply.
+    initImage: apache/spark:4.0.1
+    initContainerConfigs:
+      env:
+        - name: PATH
+          # Prepend packages bin; keep image Java/Spark paths
+          value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        - name: HOME
+          value: /tmp
+    runtime:
+      pythonPackages:
+        packages:
+          # Pin to a Feast release that supports the image Python version (3.10 on 4.0.1).
+          # Prefer a lean extra set for this pattern (cold start installs every pod).
+          # feast[minimal] also works (includes grpcio + k8s) but pulls many unused extras.
+          - feast[grpcio,k8s]==0.67.0
+        env:
+          - name: HOME
+            value: /tmp
+    offlineStore:
+      persistence:
+        store:
+          type: spark
+          secretRef:
+            name: feast-spark-offline
+      server:
+        image: apache/spark:4.0.1
+        env:
+          - name: JAVA_HOME
+            value: /opt/java/openjdk
+          - name: SPARK_HOME
+            value: /opt/spark
+          - name: PATH
+            value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          - name: PYTHONPATH
+            # py4j zip name varies by Spark tag — confirm under $SPARK_HOME/python/lib
+            value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+    onlineStore:
+      server:
+        image: apache/spark:4.0.1
+        env:
+          - name: JAVA_HOME
+            value: /opt/java/openjdk
+          - name: SPARK_HOME
+            value: /opt/spark
+          - name: PATH
+            value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          - name: PYTHONPATH
+            value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+    registry:
+      local:
+        server:
+          image: apache/spark:4.0.1
+          grpc: true
+          env:
+            - name: JAVA_HOME
+              value: /opt/java/openjdk
+            - name: SPARK_HOME
+              value: /opt/spark
+            - name: PATH
+              value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            - name: PYTHONPATH
+              value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+```
+
+`JAVA_HOME` / `SPARK_HOME` / PySpark paths above match the published `apache/spark` layout;
+confirm `py4j-*.zip` for your tag. Treat this pattern as an alternative to a baked Feast+Spark
+image, not as the default for production Spark workloads.
+
+---
+
 ## Building a custom feature-server image
 
 The published `quay.io/feastdev/feature-server` image includes a curated subset of Feast
-extras. Contrib store drivers (Trino, Iceberg, Spark, Athena, ClickHouse, etc.) and any
-additional Python packages your feature transformations depend on are **not** included. To
-use them, build a custom image that extends the base image with the packages you need.
+extras. Contrib store drivers and additional Python packages are **not** included. Prefer
+[`services.runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+for light pip extras. Build a custom image when you need a purpose-built runtime (for
+example Spark), air-gapped baked-in dependencies, or packages that cannot be installed
+reliably at pod start. For Spark specifically, a custom image (or SparkApplication) remains
+the recommended path; see
+[Spark without a Feast+Spark custom image](#spark-offline-store-without-a-feastspark-custom-image-optional)
+only if you intentionally want to install Feast onto a Spark base image at pod start.
 
 > **You do not need to clone the Feast repository.** Extend the published base image and
 > install extra packages on top.
@@ -1171,12 +1369,14 @@ feast[aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry, grpcio, 
 The `minimal` extra is defined in the Feast
 [`pyproject.toml`](https://github.com/feast-dev/feast/blob/stable/pyproject.toml).
 
-Extras **not** included in `minimal` (require a custom image):
+Extras **not** included in `minimal` (install via
+[`runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+or a [custom image](#building-a-custom-feature-server-image)):
 
 | Extra | Offline store |
 |-------|---------------|
 | `trino` | [Trino](../../reference/offline-stores/trino.md) |
-| `spark` | [Spark](../../reference/offline-stores/spark.md) |
+| `spark` | [Spark](../../reference/offline-stores/spark.md) (custom image / SparkApplication recommended; [pythonPackages on a Spark image](#spark-offline-store-without-a-feastspark-custom-image-optional) is an optional alternative) |
 | `athena` | [Athena](../../reference/offline-stores/athena.md) |
 | `mssql` | [MSSQL](../../reference/offline-stores/mssql.md) |
 | `clickhouse` | [ClickHouse](../../reference/offline-stores/clickhouse.md) |

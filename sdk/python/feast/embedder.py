@@ -287,6 +287,9 @@ class MultiModalEmbedder(BaseEmbedder):
         if modality == "text":
             return self.text_model.get_sentence_embedding_dimension()
         elif modality == "image":
+            projection_dim = getattr(self.image_model.config, "projection_dim", None)
+            if projection_dim is not None:
+                return projection_dim
             return self.image_model.config.vision_config.hidden_size
         return None
 
@@ -328,6 +331,12 @@ class MultiModalEmbedder(BaseEmbedder):
 
         import numpy as np
         from PIL import Image
+
+        if not inputs:
+            dim = (
+                self.get_embedding_dim("image") if self._image_model is not None else 0
+            )
+            return np.empty((0, dim or 0), dtype=np.float32)
 
         all_embeddings: List["np.ndarray"] = []
         batch_size = self.config.batch_size

@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pyarrow as pa
 
 from feast import Entity, FeatureView, Field, FileSource
@@ -80,3 +82,36 @@ def test_convert_arrow_to_proto_keeps_rows_from_every_chunk_for_odfv():
     rows = _convert_arrow_to_proto(_chunked_table(), passthrough, JOIN_KEYS)
 
     assert [r[0].entity_values[0].int64_val for r in rows] == [1, 2, 3, 4, 5, 6]
+
+
+def test_convert_arrow_to_proto_null_created_timestamp_is_none():
+    driver = Entity(
+        name="driver_id", join_keys=["driver_id"], value_type=ValueType.INT64
+    )
+    feature_view = FeatureView(
+        name="driver_stats",
+        entities=[driver],
+        schema=[
+            Field(name="driver_id", dtype=Int64),
+            Field(name="conv_rate", dtype=Float32),
+        ],
+        source=FileSource(
+            path="unused.parquet",
+            timestamp_field="event_timestamp",
+            created_timestamp_column="created",
+        ),
+    )
+    created = datetime(2023, 11, 14, tzinfo=timezone.utc)
+    table = pa.table(
+        {
+            "driver_id": pa.array([1, 2], pa.int64()),
+            "conv_rate": pa.array([0.1, 0.2], pa.float32()),
+            "event_timestamp": pa.array([created, created], pa.timestamp("us", "UTC")),
+            "created": pa.array([created, None], pa.timestamp("us", "UTC")),
+        }
+    )
+
+    rows = _convert_arrow_to_proto(table, feature_view, JOIN_KEYS)
+
+    assert rows[0][3] == created.replace(tzinfo=None)
+    assert rows[1][3] is None

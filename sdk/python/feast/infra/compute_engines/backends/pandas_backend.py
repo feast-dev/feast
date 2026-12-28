@@ -6,12 +6,24 @@ import pyarrow as pa
 from feast.infra.compute_engines.backends.base import DataFrameBackend
 
 
+def _nullable_integer_dtype(data_type: pa.DataType) -> pd.api.extensions.ExtensionDtype:
+    prefix = "UInt" if pa.types.is_unsigned_integer(data_type) else "Int"
+    return pd.api.types.pandas_dtype(f"{prefix}{data_type.bit_width}")
+
+
 class PandasBackend(DataFrameBackend):
     def columns(self, df):
         return df.columns.tolist()
 
     def from_arrow(self, table):
-        return table.to_pandas()
+        df = table.to_pandas()
+        # to_pandas() turns an integer column that has nulls into float64, which
+        # rounds values above 2**53. Keep such columns as pandas nullable
+        # integers, which to_arrow() turns back into the original Arrow type.
+        for name, column in zip(table.column_names, table.columns):
+            if pa.types.is_integer(column.type) and column.null_count > 0:
+                df[name] = column.to_pandas(types_mapper=_nullable_integer_dtype).array
+        return df
 
     def join(self, left, right, on, how):
         return left.merge(right, on=on, how=how)
