@@ -1618,12 +1618,22 @@ def python_values_to_proto_values(
 ) -> List[ProtoValue]:
     value_type = feature_type
     sample = next(filter(_non_empty_value, values), None)  # first not empty value
+    if isinstance(sample, ProtoValue):
+        # Already converted, e.g. entities and request data from a gRPC
+        # RepeatedValue: keep these values as they are, whatever their type.
+        if feature_type == ValueType.UNKNOWN:
+            value_type = PROTO_VALUE_TO_VALUE_TYPE_MAP.get(
+                sample.WhichOneof("val") or "", ValueType.UNKNOWN
+            )
+        return [
+            value
+            if isinstance(value, ProtoValue)
+            else python_values_to_proto_values([value], value_type)[0]
+            for value in values
+        ]
+
     if sample is not None and feature_type == ValueType.UNKNOWN:
-        if isinstance(sample, ProtoValue):
-            # Already converted, e.g. request data from a gRPC RepeatedValue:
-            # the field it sets names the type, and the values pass through.
-            value_type = _proto_value_to_value_type(sample)
-        elif isinstance(sample, (list, np.ndarray)):
+        if isinstance(sample, (list, np.ndarray)):
             value_type = (
                 feature_type
                 if len(sample) == 0
@@ -2585,6 +2595,10 @@ def convert_scalar_column(
         return series.astype("string")
     elif value_type == ValueType.UNIX_TIMESTAMP:
         return pd.to_datetime(series, unit="s", errors="coerce")
+    elif value_type == ValueType.BYTES:
+        # astype("bytes") goes through a fixed-width NumPy type, which strips trailing
+        # null bytes and turns None into b"None".
+        return series
     elif value_type in (ValueType.JSON, ValueType.STRUCT, ValueType.MAP):
         return series
     else:
