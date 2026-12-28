@@ -589,6 +589,71 @@ class SparkDedupNode(DAGNode):
         )
 
 
+class SparkTileSeedNode(DAGNode):
+    """Seed per-hop IR tiles into the online tile store, distributed by entity.
+
+    Groups the raw (filtered) rows by join key and, on each executor, rebuilds
+    the online store from :class:`SerializedArtifacts` and seeds the ``batch``
+    namespace (overwrite, so re-materialize is idempotent). Passes the input
+    rows through unchanged so any offline aggregation downstream still runs.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        feature_view: Union[BatchFeatureView, StreamFeatureView],
+        group_by_keys: List[str],
+        timestamp_col: str,
+        batch_end_ms: Optional[int] = None,
+        inputs=None,
+    ):
+        super().__init__(name, inputs=inputs)
+        self.feature_view = feature_view
+        self.group_by_keys = group_by_keys
+        self.timestamp_col = timestamp_col
+        self.batch_end_ms = batch_end_ms
+
+    def execute(self, context: ExecutionContext) -> DAGValue:
+        input_df: DataFrame = self.get_single_input_value(context).data
+        # Bind to locals so the applyInPandas closure does not capture self
+        # (and its unpicklable SparkContext).
+        serialized_artifacts = SerializedArtifacts.serialize(
+            feature_view=self.feature_view, repo_config=context.repo_config
+        )
+        entity_keys = list(self.group_by_keys)
+        timestamp_col = self.timestamp_col
+        batch_end_ms = self.batch_end_ms
+        ack_schema = StructType([StructField("seeded", LongType(), True)])
+
+        def seed_group(key: Tuple, pdf: pd.DataFrame) -> pd.DataFrame:
+            from feast.aggregation.tiling.producer import (
+                seed_batch_tiles_for_feature_view,
+            )
+
+            fv, online_store, _, repo_config = serialized_artifacts.unserialize()
+            seed_batch_tiles_for_feature_view(
+                online_store,
+                repo_config,
+                fv,
+                pdf,
+                group_by_keys=entity_keys,
+                timestamp_col=timestamp_col,
+                batch_end_ms=batch_end_ms,
+            )
+            return pd.DataFrame({"seeded": [len(pdf)]})
+
+        # Trigger the seeding action; the tiles are written as a side effect.
+        input_df.groupBy(*entity_keys).applyInPandas(
+            seed_group, schema=ack_schema
+        ).count()
+
+        return DAGValue(
+            data=input_df,
+            format=DAGFormat.SPARK,
+            metadata={"seeded_tiles": True},
+        )
+
+
 class SparkWriteNode(DAGNode):
     def __init__(
         self,
@@ -600,13 +665,21 @@ class SparkWriteNode(DAGNode):
         self.feature_view = feature_view
 
     def execute(self, context: ExecutionContext) -> DAGValue:
+        from feast.aggregation.tiling.metadata import view_seeds_online_tiles
+
         spark_df: DataFrame = self.get_single_input_value(context).data
         serialized_artifacts = SerializedArtifacts.serialize(
             feature_view=self.feature_view, repo_config=context.repo_config
         )
 
+        # A tiled online view already seeded IR tiles (SparkTileSeedNode), so
+        # skip the ordinary online write of finalized windows.
+        write_online = self.feature_view.online and not view_seeds_online_tiles(
+            self.feature_view
+        )
+
         # ✅ 1. Write to online store if online enabled
-        if self.feature_view.online:
+        if write_online:
             spark_df.mapInArrow(
                 lambda x: map_in_arrow(x, serialized_artifacts, mode="online"),
                 spark_df.schema,
@@ -634,7 +707,7 @@ class SparkWriteNode(DAGNode):
             format=DAGFormat.SPARK,
             metadata={
                 "feature_view": self.feature_view.name,
-                "write_to_online": self.feature_view.online,
+                "write_to_online": write_online,
                 "write_to_offline": self.feature_view.offline,
             },
         )

@@ -1078,6 +1078,51 @@ class FlinkValidationNode(DAGNode):
         )
 
 
+class FlinkTileSeedNode(DAGNode):
+    """Seed per-hop IR tiles into the online tile store (driver-side).
+
+    Flink collects the raw (filtered) rows to pandas -- matching this engine's
+    collected tiling path -- seeds the ``batch`` namespace via the driver's
+    online store, and passes the Flink table through so any offline aggregation
+    downstream still runs.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        feature_view: Union[BatchFeatureView, FeatureView, StreamFeatureView],
+        group_by_keys: List[str],
+        timestamp_col: str,
+        batch_end_ms: Optional[int] = None,
+        inputs: Optional[List[DAGNode]] = None,
+    ) -> None:
+        super().__init__(name, inputs=inputs)
+        self.feature_view = feature_view
+        self.group_by_keys = group_by_keys
+        self.timestamp_col = timestamp_col
+        self.batch_end_ms = batch_end_ms
+
+    def execute(self, context: ExecutionContext) -> DAGValue:
+        input_value = self.get_single_input_value(context)
+        input_value.assert_format(DAGFormat.FLINK)
+        input_pdf = flink_table_to_pandas(input_value.data)
+        if input_pdf is not None and not input_pdf.empty:
+            from feast.aggregation.tiling.producer import (
+                seed_batch_tiles_for_feature_view,
+            )
+
+            seed_batch_tiles_for_feature_view(
+                context.online_store,
+                context.repo_config,
+                self.feature_view,
+                input_pdf,
+                group_by_keys=self.group_by_keys,
+                timestamp_col=self.timestamp_col,
+                batch_end_ms=self.batch_end_ms,
+            )
+        return input_value
+
+
 class FlinkOutputNode(DAGNode):
     def __init__(
         self,
@@ -1095,6 +1140,8 @@ class FlinkOutputNode(DAGNode):
         self.write_output = write_output
 
     def execute(self, context: ExecutionContext) -> DAGValue:
+        from feast.aggregation.tiling.metadata import view_seeds_online_tiles
+
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.FLINK)
         output_value = self._drop_internal_columns(input_value)
@@ -1102,9 +1149,15 @@ class FlinkOutputNode(DAGNode):
         if not self.write_output:
             return output_value
 
+        # A tiled online view seeded IR tiles already (FlinkTileSeedNode); skip
+        # the ordinary online write of finalized windows.
+        write_online = self.feature_view.online and not view_seeds_online_tiles(
+            self.feature_view
+        )
+
         columns = _get_columns(output_value)
         batch_size = context.repo_config.materialization_config.online_write_batch_size
-        if self.feature_view.online:
+        if write_online:
             join_key_to_value_type = {
                 entity.name: entity.dtype.to_value_type()
                 for entity in self.feature_view.entity_columns
@@ -1120,7 +1173,7 @@ class FlinkOutputNode(DAGNode):
             if output_arrow.num_rows == 0:
                 continue
 
-            if self.feature_view.online:
+            if write_online:
                 arrow_batches = (
                     [output_arrow]
                     if batch_size is None

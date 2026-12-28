@@ -12,6 +12,7 @@ from feast.infra.compute_engines.spark.nodes import (
     SparkFilterNode,
     SparkJoinNode,
     SparkReadNode,
+    SparkTileSeedNode,
     SparkTransformationNode,
     SparkValidationNode,
     SparkWriteNode,
@@ -24,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 
 class SparkFeatureBuilder(FeatureBuilder):
+    supports_online_tile_seeding = True
+
     def __init__(
         self,
         registry: BaseRegistry,
@@ -34,7 +37,7 @@ class SparkFeatureBuilder(FeatureBuilder):
         self.spark_session = spark_session
 
     def build_source_node(self, view):
-        start_time = self.task.start_time
+        start_time = self._tiling_source_start(view, self.task.start_time)
         end_time = self.task.end_time
         source = view.batch_source
         column_info = self.get_column_info(view)
@@ -117,6 +120,21 @@ class SparkFeatureBuilder(FeatureBuilder):
         udf_string = getattr(view.feature_transformation, "udf_string", "") or ""
         node = SparkTransformationNode(
             udf_name, udf, inputs=input_nodes, udf_string=udf_string
+        )
+        self.nodes.append(node)
+        return node
+
+    def build_tile_seed_node(self, view, input_node):
+        end_time = self.task.end_time
+        node = SparkTileSeedNode(
+            f"{view.name}:seed_tiles",
+            view,
+            group_by_keys=view.entities,
+            timestamp_col=view.batch_source.timestamp_field,
+            batch_end_ms=int(end_time.timestamp() * 1000)
+            if end_time is not None
+            else None,
+            inputs=[input_node],
         )
         self.nodes.append(node)
         return node

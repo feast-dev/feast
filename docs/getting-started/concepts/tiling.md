@@ -264,15 +264,69 @@ compute engines (Spark, Ray, Flink) run the same shared pandas tiling pipeline
 used for streaming, which keeps the materialized windowed values consistent with
 online-served values.
 
-The online tile store (request-time tile merge) is a streaming-only path. A
-batch view writes finalized window values under the ordinary entity key at
-materialization time, so its online writes and reads take the normal ingest and
-read paths, not the tile store. Batch tile production is a planned follow-up.
+#### Combining batch and streaming on one view
 
-**When to Enable:**
-- Batch data sources materialized on a schedule
-- A single definition shared between batch and streaming
-- Online/offline consistency guaranteed by the shared tiling pipeline
+A single tiling-enabled **online** view can be fed from **both** batch and
+streaming at the same time, and Feast serves one correct, up-to-date value that
+combines them:
+
+- **Batch backfill/refresh** — `feast materialize` loads the view from its batch
+  source (e.g. a warehouse table or Parquet files) on whatever schedule you run
+  it. Re-running materialize over the same range is safe; it refreshes rather
+  than double-counts.
+- **Streaming updates** — events arriving via `push` /
+  `write_to_online_store`, or from a continuous Kafka stream (Spark or Flink),
+  keep the most recent part of the window fresh in between materialize runs.
+
+When you call `get_online_features`, Feast returns the aggregation over the full
+time window, using the batch data up to the last materialize and the streaming
+events after it — with no gap and no double-counting at the boundary. The value
+matches what you'd get by recomputing the window offline, so training and serving
+stay consistent.
+
+**What you need to do:**
+
+1. Define one tiling-enabled `BatchFeatureView` (or `StreamFeatureView`) with
+   `online=True` and a batch source (plus a stream source if you're streaming).
+2. Run `feast materialize` on a regular schedule to load/refresh history.
+3. Send real-time events with `push` / `write_to_online_store`, or run the
+   Spark/Flink stream processor against your Kafka topic.
+4. Read with `get_online_features` as usual — the merge is automatic.
+
+**Keep materialize running regularly.** Serving trusts the batch snapshot for up
+to **2 days** after the last materialize (configurable internally). Schedule
+materialize comfortably inside that window — for most users a daily run is plenty
+— so the batch half of the window never goes stale. A view that has never been
+materialized simply serves streaming data only.
+
+**Corrections and late data.** Late or out-of-order events are placed in the
+correct part of the window automatically, as long as they still fall inside it.
+If your stream can emit retractions (a delete or "before" image of a prior
+event), mark them with an `__is_reversal` column and Feast subtracts them for
+additive aggregations (`sum`, `count`, `mean`, `variance`, `std`). `max`/`min`
+cannot be un-done this way and will raise if you try.
+
+**Efficiency.** For large windows, Feast stores a compact summary of the older,
+settled part of the window plus fine-grained tiles only for the most recent span,
+and uses coarser tiles for very long windows. This keeps storage and read cost
+roughly constant as the window grows, instead of growing with it.
+
+**Good fit when:**
+- You materialize a batch source on a schedule **and** want real-time freshness
+  on the same features.
+- You want one feature definition shared by batch and streaming, with
+  online/offline values guaranteed to match.
+
+**Current limitations:**
+- Streaming tiling runs per micro-batch on the driver rather than as fully
+  distributed, keyed cluster state — fine for typical throughput, but not yet the
+  highest-scale path.
+- Streaming delivery is at-least-once, so if your source can deliver an event
+  twice, de-duplicate upstream (or use the reversal mechanism) to avoid
+  over-counting.
+- If a materialize interval doesn't line up with the tiling hop boundaries, a
+  single boundary hop can be counted from both sides; align materialize runs to
+  hop boundaries to avoid it.
 
 ---
 

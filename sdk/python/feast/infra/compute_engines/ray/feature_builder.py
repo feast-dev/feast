@@ -16,6 +16,7 @@ from feast.infra.compute_engines.ray.nodes import (
     RayFilterNode,
     RayJoinNode,
     RayReadNode,
+    RayTileSeedNode,
     RayTransformationNode,
     RayValidationNode,
     RayWriteNode,
@@ -35,6 +36,8 @@ class RayFeatureBuilder(FeatureBuilder):
     that can leverage distributed computing for large-scale feature processing.
     """
 
+    supports_online_tile_seeding = True
+
     def __init__(
         self,
         registry,
@@ -52,7 +55,7 @@ class RayFeatureBuilder(FeatureBuilder):
         data_source = getattr(view, "batch_source", None) or getattr(
             view, "source", None
         )
-        start_time = self.task.start_time
+        start_time = self._tiling_source_start(view, self.task.start_time)
         end_time = self.task.end_time
         column_info = self.get_column_info(view)
 
@@ -168,6 +171,25 @@ class RayFeatureBuilder(FeatureBuilder):
         self.nodes.append(node)
         return node
 
+    def build_tile_seed_node(self, view, input_node):
+        """Build the node that seeds online IR tiles for a tiled online view."""
+        end_time = self.task.end_time
+        node = RayTileSeedNode(
+            name=f"{view.name}:seed_tiles",
+            feature_view=view,
+            group_by_keys=view.entities,
+            timestamp_col=getattr(
+                view.batch_source, "timestamp_field", "event_timestamp"
+            ),
+            batch_end_ms=int(end_time.timestamp() * 1000)
+            if end_time is not None
+            else None,
+            inputs=[input_node],
+            config=self.config,
+        )
+        self.nodes.append(node)
+        return node
+
     def build_output_nodes(self, view, final_node):
         """Build the output node for writing processed features."""
         node = RayWriteNode(
@@ -239,9 +261,17 @@ class RayFeatureBuilder(FeatureBuilder):
 
         last_node = self.build_filter_node(view, last_node)
 
-        if self._should_aggregate(view):
+        # Seed online IR tiles from raw rows for a tiled online view; still
+        # aggregate when the view is also offline (see base FeatureBuilder).
+        seed_tiles = self._should_seed_online_tiles(view)
+        if seed_tiles:
+            last_node = self.build_tile_seed_node(view, last_node)
+
+        if self._should_aggregate(view) and (
+            not seed_tiles or getattr(view, "offline", False)
+        ):
             last_node = self.build_aggregation_node(view, last_node)
-        elif self._should_dedupe(view):
+        elif not seed_tiles and self._should_dedupe(view):
             last_node = self.build_dedup_node(view, last_node)
 
         if self._should_validate(view):

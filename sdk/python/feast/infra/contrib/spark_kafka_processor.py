@@ -134,9 +134,28 @@ class SparkKafkaProcessor(StreamProcessor):
         return self.sfv.udf.__call__(df) if self.sfv.udf else df
 
     def _write_stream_data(self, df: StreamTable, to: PushMode) -> StreamingQuery:
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        tiled = is_tiled_feature_view(self.sfv)
+
         # Validation occurs at the fs.write_to_online_store() phase against the stream feature view schema.
         def batch_write(row: DataFrame, batch_id: int):
             rows: pd.DataFrame = row.toPandas()
+
+            if tiled:
+                # Tiling-enabled view: the whole micro-batch is raw events for the
+                # IR tiler (streaming namespace). Windowing and accumulation across
+                # micro-batches happen in the tile store and the read-time lambda
+                # merge, so skip the latest-value-per-entity collapse that the
+                # non-tiled path uses.
+                if self.preprocess_fn:
+                    rows = self.preprocess_fn(rows)
+                if rows.size > 0:
+                    if to == PushMode.ONLINE or to == PushMode.ONLINE_AND_OFFLINE:
+                        self.fs.write_to_online_store(self.sfv.name, rows)
+                    if to == PushMode.OFFLINE or to == PushMode.ONLINE_AND_OFFLINE:
+                        self.fs.write_to_offline_store(self.sfv.name, rows)
+                return
 
             # Extract the latest feature values for each unique entity row (i.e. the join keys).
             # Also add a 'created' column.

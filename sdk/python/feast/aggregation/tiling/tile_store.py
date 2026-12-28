@@ -40,10 +40,13 @@ if TYPE_CHECKING:
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling.online import (
     TILE_END,
+    TILE_GEN,
     TILE_START,
     build_online_tiles,
+    collapse_batch_tiles,
     combine_tiles,
     ir_combine_ops,
+    keep_latest_generation,
     merge_tiles_for_window,
 )
 
@@ -70,11 +73,11 @@ def _ir_columns(group_by_keys: Sequence[str], columns: Sequence[str]) -> List[st
 # new store each call), so a per-instance lock would not serialize concurrent
 # ``write_to_online_store`` requests. Sharing a lock across adapters that target
 # the same tiles makes their read-combine-writes serialize within the process.
-_WRITE_LOCKS: Dict[Tuple[Any, Any], "threading.Lock"] = {}
+_WRITE_LOCKS: Dict[Tuple[Any, ...], "threading.Lock"] = {}
 _WRITE_LOCKS_GUARD = threading.Lock()
 
 
-def _shared_write_lock(key: Tuple[Any, Any]) -> "threading.Lock":
+def _shared_write_lock(key: Tuple[Any, ...]) -> "threading.Lock":
     """Return the process-wide write lock for the tile set identified by ``key``."""
     with _WRITE_LOCKS_GUARD:
         lock = _WRITE_LOCKS.get(key)
@@ -113,7 +116,14 @@ class OnlineTileStore(ABC):
         ``tile_columns`` names the intermediate IR fields the tiles are stored
         under (e.g. ``_tail_<name>``); stores that fetch only the requested
         fields (Redis) need it, or they would read the view's declared features
-        and miss the tiles entirely."""
+        and miss the tiles entirely.
+
+        This is the range-scan seam: the portable :class:`FeastOnlineTileStore`
+        enumerates the window's hop-boundary keys and point-looks-them-up, but a
+        backend with native range scans (a Bigtable row-range read, a SQL
+        ``_tile_end BETWEEN`` query) should override this to fetch only the tiles
+        that exist -- after collapse the batch namespace holds O(1 + tail) of
+        them, so a scan avoids the O(window / hop) empty point lookups."""
 
     async def read_tiles_async(
         self,
@@ -228,17 +238,27 @@ class FeastOnlineTileStore(OnlineTileStore):
         feature_view: "FeatureView",
         hop_size: timedelta,
         tile_end_join_key: str = TILE_END_JOIN_KEY,
+        namespace: str = "",
     ) -> None:
         self._online_store = online_store
         self._config = config
         self._feature_view = feature_view
         self._hop_size_ms = int(hop_size.total_seconds() * 1000)
         self._tile_end_join_key = tile_end_join_key
-        # Shared across every adapter targeting the same (project, view), so
-        # separate public write requests serialize even though each builds its
-        # own adapter. See the class docstring.
+        # Keeps batch-seeded and streaming-pushed tiles in disjoint keyspaces of
+        # the same online store (a batch and a streaming dataset), so serving can
+        # read both and apply the batch-end cutoff at read time.
+        self._namespace = namespace
+        self._tile_ns_join_key = "__tile_ns"
+        # Shared across every adapter targeting the same (project, view,
+        # namespace), so separate public write requests serialize even though
+        # each builds its own adapter. See the class docstring.
         self._write_lock = _shared_write_lock(
-            (getattr(config, "project", None), getattr(feature_view, "name", None))
+            (
+                getattr(config, "project", None),
+                getattr(feature_view, "name", None),
+                namespace,
+            )
         )
 
     def _entity_key(
@@ -248,7 +268,12 @@ class FeastOnlineTileStore(OnlineTileStore):
         from feast.type_map import python_values_to_proto_values
 
         join_keys = list(group_by_keys) + [self._tile_end_join_key]
-        raw_values = [_native(value) for value in entity_values] + [int(tile_end)]
+        raw_values: List[Any] = [_native(value) for value in entity_values] + [
+            int(tile_end)
+        ]
+        if self._namespace:
+            join_keys = join_keys + [self._tile_ns_join_key]
+            raw_values = raw_values + [self._namespace]
         # One conversion per value: the join keys and the hop key may differ in
         # type, and python_values_to_proto_values infers a single type per call.
         proto_values = [
@@ -278,9 +303,13 @@ class FeastOnlineTileStore(OnlineTileStore):
             entity_key = self._entity_key(
                 group_by_keys, [row[key] for key in group_by_keys], tile_end
             )
+            # Skip NaN IRs so a row carrying the union of several windows' columns
+            # writes only the columns that window actually produced at this hop;
+            # a row-replacing store (DynamoDB) then keeps every window's value.
             values = {
                 column: python_values_to_proto_values([float(row[column])])[0]
                 for column in ir_columns
+                if pd.notna(row[column])
             }
             event_ts = datetime.fromtimestamp(tile_end / 1000.0, tz=timezone.utc)
             data.append((entity_key, values, event_ts, None))
@@ -457,20 +486,55 @@ def write_online_tiles(
     timestamp_col: str,
     window_size: Optional[timedelta],
     hop_size: timedelta,
+    replace: bool = False,
+    batch_end_ms: Optional[int] = None,
+    tail_buffer_ms: Optional[int] = None,
 ) -> pd.DataFrame:
-    """Build per-hop tiles from ``events`` and upsert them to ``store``.
+    """Build per-hop tiles from ``events`` and write them to ``store``.
 
     A tile is one row of the store, and some stores (DynamoDB) replace the whole
     row on a write. Aggregations over different windows must therefore be written
     together, with ``window_size=None``, not one window after another.
 
-    Any events already stored for a hop are preserved: the new tile is merged
-    with the stored one (:func:`combine_tiles`) before writing, so two writes
-    that land events in the same hop accumulate instead of the later one
-    replacing the earlier. The merge and write go through the store's single
+    With ``replace=False`` (streaming accumulation), any events already stored
+    for a hop are preserved: the new tile is merged with the stored one
+    (:func:`combine_tiles`) before writing, so two writes that land events in
+    the same hop accumulate instead of the later one replacing the earlier. The
+    merge and write go through the store's single
     :meth:`OnlineTileStore.combine_and_write_tiles` operation so concurrent
-    writers do not split it. Returns the tiles that were written.
+    writers do not split it.
+
+    With ``replace=True`` (batch seeding), the freshly built tile **overwrites**
+    any stored tile for the same ``(entity, hop)``. Batch materialize tiles an
+    entity's whole interval in one group, so each hop's IR is already complete.
+
+    When ``batch_end_ms`` and ``tail_buffer_ms`` are given (batch seeding), the
+    per-hop tiles are first reduced to one collapsed IR plus fine tail hops
+    (:func:`collapse_batch_tiles`), so a large window stores O(1 + tail/hop)
+    tiles instead of O(window/hop). Collapse keys each tile by content -- the
+    collapsed row's ``_tile_end`` tracks the latest hop present -- so a later
+    materialize over an overlapping range lands its tiles at *different* keys and
+    does not overwrite the prior snapshot. To keep re-materialize from
+    double-counting, every batch tile is stamped with ``batch_end_ms`` as its
+    snapshot generation (:data:`TILE_GEN`); the batch read serves only the latest
+    generation per entity, retiring the superseded snapshot at read time. Returns
+    the tiles that were written.
     """
+    if replace:
+        tiles = build_batch_tiles(
+            events,
+            aggregations,
+            group_by_keys,
+            timestamp_col,
+            window_size,
+            hop_size,
+            batch_end_ms,
+            tail_buffer_ms,
+        )
+        if tiles.empty:
+            return tiles
+        store.write_tiles(table, group_by_keys, tiles)
+        return tiles
     tiles = build_online_tiles(
         events, aggregations, group_by_keys, timestamp_col, window_size, hop_size
     )
@@ -479,6 +543,50 @@ def write_online_tiles(
     return store.combine_and_write_tiles(
         table, group_by_keys, tiles, aggregations, window_size
     )
+
+
+def build_batch_tiles(
+    events: pd.DataFrame,
+    aggregations: List[Aggregation],
+    group_by_keys: List[str],
+    timestamp_col: str,
+    window_size: Optional[timedelta],
+    hop_size: timedelta,
+    batch_end_ms: Optional[int] = None,
+    tail_buffer_ms: Optional[int] = None,
+) -> pd.DataFrame:
+    """Build one window's batch-seeding tiles, ready to write (never writes).
+
+    Produces the per-hop IRs, optionally reduced to one collapsed IR plus fine
+    tail hops (:func:`collapse_batch_tiles`) and stamped with the snapshot
+    generation (:data:`TILE_GEN`). The batch seeding path calls this per window
+    and unions the results so a single row-replacing write keeps every window's
+    columns; :func:`write_online_tiles` uses it for the single-window write.
+    """
+    tiles = build_online_tiles(
+        events, aggregations, group_by_keys, timestamp_col, window_size, hop_size
+    )
+    if tiles.empty:
+        return tiles
+    if batch_end_ms is not None and tail_buffer_ms is not None:
+        # Collapse keys tiles against a window-relative boundary, so the batch
+        # seeding path always passes a concrete window (one per window).
+        assert window_size is not None, "batch collapse requires a window"
+        tiles = collapse_batch_tiles(
+            tiles,
+            aggregations,
+            group_by_keys,
+            window_size,
+            batch_end_ms,
+            tail_buffer_ms,
+            hop_size,
+        )
+        if tiles.empty:
+            return tiles
+    if batch_end_ms is not None:
+        tiles = tiles.copy()
+        tiles[TILE_GEN] = float(batch_end_ms)
+    return tiles
 
 
 def read_online_window(
@@ -498,10 +606,11 @@ def read_online_window(
     for the same ``(entity, as_of)``.
     """
     window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
-    tile_columns = list(ir_combine_ops(aggregations, window_size).keys())
+    tile_columns = list(ir_combine_ops(aggregations, window_size).keys()) + [TILE_GEN]
     tiles = store.read_tiles(
         table, group_by_keys, entity_rows, window_start_ms, as_of_ms, tile_columns
     )
+    tiles = keep_latest_generation(tiles, group_by_keys)
     return merge_tiles_for_window(
         tiles, aggregations, group_by_keys, timestamp_col, window_size, as_of_ms
     )
@@ -523,10 +632,111 @@ async def read_online_window_async(
     merges them identically, so the served value matches the sync path.
     """
     window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
-    tile_columns = list(ir_combine_ops(aggregations, window_size).keys())
+    tile_columns = list(ir_combine_ops(aggregations, window_size).keys()) + [TILE_GEN]
     tiles = await store.read_tiles_async(
         table, group_by_keys, entity_rows, window_start_ms, as_of_ms, tile_columns
     )
+    tiles = keep_latest_generation(tiles, group_by_keys)
     return merge_tiles_for_window(
         tiles, aggregations, group_by_keys, timestamp_col, window_size, as_of_ms
     )
+
+
+def read_window_tiles(
+    store: OnlineTileStore,
+    table: str,
+    aggregations: List[Aggregation],
+    group_by_keys: List[str],
+    window_size: timedelta,
+    entity_rows: Sequence[Dict[str, Any]],
+    as_of_ms: int,
+) -> pd.DataFrame:
+    """Return the raw per-hop tiles for the window, **without** merging.
+
+    Used by the lambda read path, which reads tiles from the batch and streaming
+    namespaces separately, combines them (:func:`combine_namespace_tiles`) and
+    then merges once with :func:`merge_tiles_for_window`. Batch tiles are reduced
+    to the latest snapshot generation per entity (:func:`keep_latest_generation`)
+    so a refreshed materialize retires the one it supersedes; streaming tiles
+    carry no generation stamp and pass through unchanged.
+    """
+    window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
+    tile_columns = list(ir_combine_ops(aggregations, window_size).keys()) + [TILE_GEN]
+    tiles = store.read_tiles(
+        table, group_by_keys, entity_rows, window_start_ms, as_of_ms, tile_columns
+    )
+    return keep_latest_generation(tiles, group_by_keys)
+
+
+async def read_window_tiles_async(
+    store: OnlineTileStore,
+    table: str,
+    aggregations: List[Aggregation],
+    group_by_keys: List[str],
+    window_size: timedelta,
+    entity_rows: Sequence[Dict[str, Any]],
+    as_of_ms: int,
+) -> pd.DataFrame:
+    """Async variant of :func:`read_window_tiles`."""
+    window_start_ms = as_of_ms - int(window_size.total_seconds() * 1000)
+    tile_columns = list(ir_combine_ops(aggregations, window_size).keys()) + [TILE_GEN]
+    tiles = await store.read_tiles_async(
+        table, group_by_keys, entity_rows, window_start_ms, as_of_ms, tile_columns
+    )
+    return keep_latest_generation(tiles, group_by_keys)
+
+
+def combine_namespace_tiles(
+    batch_tiles: pd.DataFrame,
+    streaming_tiles: pd.DataFrame,
+    group_by_keys: Sequence[str],
+    watermark_ms: Optional[int],
+) -> pd.DataFrame:
+    """Concatenate batch tiles with watermark-filtered streaming tiles.
+
+    Streaming contributes only hops whose ``_tile_end`` is **after** the batch
+    cutoff, applied **per entity**: the cutoff is the maximum batch ``_tile_end``
+    actually present for that entity, falling back to the declared
+    ``watermark_ms`` for an entity with no batch tiles in the window. Using the
+    batch tiles' own high water mark -- not the declared watermark -- removes the
+    boundary-hop double-count (a hop straddling the watermark is owned by
+    whichever namespace actually holds it) and is robust to a batch job that
+    sealed more or less than its nominal interval (rollback safety).
+
+    With ``watermark_ms`` ``None`` (never materialized) every streaming tile is
+    kept and batch is empty.
+    """
+    has_batch = batch_tiles is not None and not batch_tiles.empty
+    has_stream = streaming_tiles is not None and not streaming_tiles.empty
+
+    if not has_stream:
+        return batch_tiles if has_batch else pd.DataFrame()
+
+    keys = list(group_by_keys)
+    default_cutoff = watermark_ms if watermark_ms is not None else -1
+
+    if has_batch and keys:
+        cutoff = (
+            batch_tiles.groupby(keys)[TILE_END].max().rename("__cutoff").reset_index()
+        )
+        merged = streaming_tiles.merge(cutoff, on=keys, how="left")
+        merged["__cutoff"] = merged["__cutoff"].fillna(default_cutoff)
+        kept = merged[merged[TILE_END] > merged["__cutoff"]].drop(columns="__cutoff")
+    elif has_batch:
+        # No grouping columns: one global cutoff from the batch high water mark.
+        kept = streaming_tiles[streaming_tiles[TILE_END] > batch_tiles[TILE_END].max()]
+    elif watermark_ms is not None:
+        kept = streaming_tiles[streaming_tiles[TILE_END] > watermark_ms]
+    else:
+        kept = streaming_tiles
+
+    frames: List[pd.DataFrame] = []
+    if has_batch:
+        frames.append(batch_tiles)
+    if not kept.empty:
+        frames.append(kept)
+    if not frames:
+        return pd.DataFrame()
+    if len(frames) == 1:
+        return frames[0]
+    return pd.concat(frames, ignore_index=True)

@@ -16,6 +16,7 @@ from feast.infra.compute_engines.flink.nodes import (
     FlinkJoinNode,
     FlinkOutputNode,
     FlinkSourceReadNode,
+    FlinkTileSeedNode,
     FlinkTransformationNode,
     FlinkValidationNode,
 )
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 
 class FlinkFeatureBuilder(FeatureBuilder):
+    supports_online_tile_seeding = True
+
     def __init__(
         self,
         registry: BaseRegistry,
@@ -70,9 +73,17 @@ class FlinkFeatureBuilder(FeatureBuilder):
 
         last_node = self.build_filter_node(view, last_node)
 
-        if self._should_aggregate(view):
+        # Seed online IR tiles from raw rows for a tiled online view; still
+        # aggregate when the view is also offline (see base FeatureBuilder).
+        seed_tiles = self._should_seed_online_tiles(view)
+        if seed_tiles:
+            last_node = self.build_tile_seed_node(view, last_node)
+
+        if self._should_aggregate(view) and (
+            not seed_tiles or getattr(view, "offline", False)
+        ):
             last_node = self.build_aggregation_node(view, last_node)
-        elif self._should_dedupe(view):
+        elif not seed_tiles and self._should_dedupe(view):
             last_node = self.build_dedup_node(view, last_node)
 
         if self._should_validate(view):
@@ -89,7 +100,7 @@ class FlinkFeatureBuilder(FeatureBuilder):
             column_info,
             self.table_env,
             self.split_num,
-            self.task.start_time,
+            self._tiling_source_start(view, self.task.start_time),
             self.task.end_time,
             allow_pull_latest=self._can_pull_latest(view),
         )
@@ -172,6 +183,22 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.table_env,
             self.split_num,
             inputs=input_nodes,
+        )
+        self.nodes.append(node)
+        return node
+
+    def build_tile_seed_node(self, view: Any, input_node: DAGNode) -> FlinkTileSeedNode:
+        column_info = self.get_column_info(view)
+        end_time = getattr(self.task, "end_time", None)
+        node = FlinkTileSeedNode(
+            f"{view.name}:seed_tiles",
+            view,
+            group_by_keys=column_info.join_keys_columns,
+            timestamp_col=column_info.timestamp_column,
+            batch_end_ms=int(end_time.timestamp() * 1000)
+            if end_time is not None
+            else None,
+            inputs=[input_node],
         )
         self.nodes.append(node)
         return node

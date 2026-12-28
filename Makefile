@@ -204,6 +204,7 @@ test-python-smoke: ## Quick smoke test for development
 		-n 4 --tb=short
 
 test-python-integration: ## Run Python integration tests (no cloud credentials needed)
+	RAY_ENABLE_UV_RUN_RUNTIME_ENV=0 \
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
 	FEAST_SHARED_KEYCLOAK=1 \
 	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
