@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 from feast.permissions.user import User
+from feast.protos.feast.core.Policy_pb2 import AllowAllPolicy as AllowAllPolicyProto
 from feast.protos.feast.core.Policy_pb2 import (
     CombinedGroupNamespacePolicy as CombinedGroupNamespacePolicyProto,
 )
@@ -42,6 +43,11 @@ class Policy(ABC):
 
         Returns:
             A Policy class object.
+
+        Raises:
+            ValueError: If the proto has no policy_type set. An empty policy is
+                never read as `AllowAll`: access for every user has to be set
+                explicitly.
         """
         policy_type = policy_proto.WhichOneof("policy_type")
         if policy_type == "role_based_policy":
@@ -52,10 +58,13 @@ class Policy(ABC):
             return NamespaceBasedPolicy.from_proto(policy_proto)
         elif policy_type == "combined_group_namespace_policy":
             return CombinedGroupNamespacePolicy.from_proto(policy_proto)
-        if policy_type is None:
-            # AllowAll has no policy_type of its own and serializes to an
-            # empty PolicyProto (see empty_policy below).
+        elif policy_type == "allow_all_policy":
             return AllowAll
+        if policy_type is None:
+            raise ValueError(
+                "The policy has no policy_type set. Set a policy explicitly, "
+                "for example AllowAll to grant access to every user."
+            )
         raise NotImplementedError(f"policy_type is unsupported: {policy_type}")
 
     @abstractmethod
@@ -128,8 +137,8 @@ def allow_all(self, user: User) -> tuple[bool, str]:
     return True, ""
 
 
-def empty_policy(self) -> PolicyProto:
-    return PolicyProto()
+def allow_all_policy(self) -> PolicyProto:
+    return PolicyProto(allow_all_policy=AllowAllPolicyProto())
 
 
 class GroupBasedPolicy(Policy):
@@ -335,5 +344,8 @@ A `Policy` instance to allow execution of any action to each user
 AllowAll = type(
     "AllowAll",
     (Policy,),
-    {Policy.validate_user.__name__: allow_all, Policy.to_proto.__name__: empty_policy},
+    {
+        Policy.validate_user.__name__: allow_all,
+        Policy.to_proto.__name__: allow_all_policy,
+    },
 )()

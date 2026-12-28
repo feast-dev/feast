@@ -2451,6 +2451,35 @@ def test_apply_permission_rejects_unknown_names_via_rest(
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize("policy", [{}, {"role_based_policy": None}])
+def test_apply_permission_rejects_empty_policy_via_rest(fastapi_test_app, policy):
+    """A request without a policy must not store an empty (unreadable) policy."""
+    response = fastapi_test_app.post(
+        "/permissions", json=_apply_permission_body(policy=policy)
+    )
+    assert response.status_code == 422
+    assert "allow_all_policy" in response.json()["detail"]
+
+    response = fastapi_test_app.get("/permissions/fv_reader?project=demo_project")
+    assert response.status_code == 404
+
+
+def test_apply_allow_all_permission_via_rest(fastapi_test_app):
+    """An explicit allow_all_policy is stored and read back."""
+    response = fastapi_test_app.post(
+        "/permissions",
+        json=_apply_permission_body(policy={"allow_all_policy": {}}),
+    )
+    assert response.status_code == 201
+
+    response = fastapi_test_app.get("/permissions/fv_reader?project=demo_project")
+    assert response.status_code == 200
+    assert response.json()["spec"]["policy"] == {"allowAllPolicy": {}}
+
+    response = fastapi_test_app.delete("/permissions/fv_reader?project=demo_project")
+    assert response.status_code == 200
+
+
 def test_metrics_resource_counts_nonexistent_project(fastapi_test_app):
     """Test /metrics/resource_counts with a non-existent project returns empty data."""
     response = fastapi_test_app.get(

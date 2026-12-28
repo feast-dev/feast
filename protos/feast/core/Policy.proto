@@ -17,6 +17,7 @@ message Policy {
     GroupBasedPolicy group_based_policy = 4;
     NamespaceBasedPolicy namespace_based_policy = 5;
     CombinedGroupNamespacePolicy combined_group_namespace_policy = 6;
+    AllowAllPolicy allow_all_policy = 7;
   }
 }
 
@@ -41,3 +42,7 @@ message CombinedGroupNamespacePolicy {
   // List of namespaces in this policy.
   repeated string namespaces = 2;
 }
+
+// A policy that grants access to every user. It has to be set explicitly:
+// a Policy with no policy_type is not read as allow-all.
+message AllowAllPolicy {}

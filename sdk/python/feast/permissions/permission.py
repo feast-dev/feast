@@ -183,12 +183,17 @@ class Permission(ABC):
             for action in permission_proto.spec.actions
         ]
 
+        try:
+            policy = Policy.from_proto(permission_proto.spec.policy)
+        except ValueError as e:
+            raise ValueError(f"Permission {permission_proto.spec.name!r}: {e}") from e
+
         permission = Permission(
             permission_proto.spec.name,
             types,
             name_patterns,
             actions,
-            Policy.from_proto(permission_proto.spec.policy),
+            policy,
             dict(permission_proto.spec.tags) or None,
             dict(permission_proto.spec.required_tags) or None,
         )
