@@ -3,6 +3,8 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Optional
 
+import pytest
+
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
@@ -266,10 +268,12 @@ def test_hyphenated_project_name_redis_with_snowflake_batch_engine():
     )
     assert config.project == "my-project"
 
+
 def test_hyphenated_project_name_with_online_store_config_object():
     try:
         RepoConfig(
             project="my-project",
+            
             registry="registry.db",
             provider="local",
             online_store=SqliteOnlineStoreConfig(),
