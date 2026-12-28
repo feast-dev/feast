@@ -433,8 +433,11 @@ class FeatureService:
         ):
             return False
 
-        if sorted(self.feature_view_projections) != sorted(
-            other.feature_view_projections
+        def _order(projection):
+            return (projection.name, projection.name_alias or "")
+
+        if sorted(self.feature_view_projections, key=_order) != sorted(
+            other.feature_view_projections, key=_order
         ):
             return False
 

@@ -122,41 +122,78 @@ class TextChunker(BaseChunker):
     def _chunk_by_words(
         self, text: str, source_id: str, source_column: str
     ) -> list[dict]:
-        words = list(_WORD_RE.finditer(text))
-        chunks = []
+        words = self._word_spans(text)
+        chunks: list[dict] = []
 
-        step = self.config.chunk_size - self.config.chunk_overlap
-        if step <= 0:
+        if self.config.chunk_size <= self.config.chunk_overlap:
             raise ValueError(
                 f"chunk_overlap ({self.config.chunk_overlap}) must be less than "
                 f"chunk_size ({self.config.chunk_size})"
             )
-        chunk_index = 0
 
-        for i in range(0, len(words), step):
-            chunk_words = words[i : i + self.config.chunk_size]
+        start = 0
+        hit_char_limit = False
+        while start < len(words):
+            window_end = min(start + self.config.chunk_size, len(words))
+            end = self._fit_to_max_chars(words, start, window_end)
 
-            if len(chunk_words) < self.config.min_chunk_size:
-                continue
-
-            # Slice the original text so unspaced scripts are not split by spaces.
-            chunk_text = " ".join(
-                text[chunk_words[0].start() : chunk_words[-1].end()].split()
-            )
-            if self.config.max_chunk_chars:
-                chunk_text = chunk_text[: self.config.max_chunk_chars]
-
-            chunks.append(
-                {
-                    "chunk_id": f"{source_id}_{chunk_index}",
-                    "original_id": source_id,
-                    source_column: chunk_text,
-                    "chunk_index": chunk_index,
-                }
-            )
-            chunk_index += 1
-
-            if i + self.config.chunk_size >= len(words):
+            # Words left over after a chunk was shortened are not in any other
+            # chunk, so min_chunk_size must not drop them.
+            hit_char_limit = hit_char_limit or end < window_end
+            if end - start < self.config.min_chunk_size and not hit_char_limit:
                 break
 
+            # Slice the original text so unspaced scripts are not split by spaces.
+            chunk_text = " ".join(text[words[start][0] : words[end - 1][1]].split())
+            chunks.append(
+                {
+                    "chunk_id": f"{source_id}_{len(chunks)}",
+                    "original_id": source_id,
+                    source_column: chunk_text,
+                    "chunk_index": len(chunks),
+                }
+            )
+
+            if end == len(words):
+                break
+
+            # Scale the overlap down with a shortened chunk, so that it cannot
+            # take up the whole chunk and stop the window from advancing.
+            overlap = self.config.chunk_overlap
+            if end < window_end:
+                overlap = overlap * (end - start) // self.config.chunk_size
+            start = end - overlap
+            # Leave room for the next word, so every chunk adds new text.
+            while self._fit_to_max_chars(words, start, end + 1) <= end:
+                start += 1
+
         return chunks
+
+    def _word_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the (start, end) of each word, splitting any over max_chunk_chars."""
+        max_chars = self.config.max_chunk_chars
+        spans: list[tuple[int, int]] = []
+        for match in _WORD_RE.finditer(text):
+            start, end = match.span()
+            size = max_chars or end - start
+            spans.extend((i, min(i + size, end)) for i in range(start, end, size))
+        return spans
+
+    def _fit_to_max_chars(
+        self, words: list[tuple[int, int]], start: int, end: int
+    ) -> int:
+        """Return the largest end for which words[start:end] fits in max_chunk_chars."""
+        max_chars = self.config.max_chunk_chars
+        if not max_chars:
+            return end
+
+        length = 0
+        for i in range(start, end):
+            word_start, word_end = words[i]
+            # Any whitespace between two words becomes a single space.
+            if i > start and word_start > words[i - 1][1]:
+                length += 1
+            length += word_end - word_start
+            if length > max_chars:
+                return i
+        return end

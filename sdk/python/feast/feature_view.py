@@ -448,6 +448,7 @@ class FeatureView(BaseFeatureView):
         fv.entity_columns = copy.copy(self.entity_columns)
         fv.projection = copy.copy(self.projection)
         fv.state = self.state
+        fv.current_version_number = self.current_version_number
         return fv
 
     def _schema_or_udf_changed(self, other: "BaseFeatureView") -> bool:

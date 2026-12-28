@@ -867,6 +867,74 @@ class TestTrinoAggregationNodeVariations:
         assert 'COUNT("val")' in sql
         assert 'CUSTOM_FUNC("val")' in sql
 
+    @staticmethod
+    def _windowed_aggregation_sql(aggs):
+        plan = TrinoQueryPlan(ctes=(("_src", "SELECT 1"),), current_from="_src")
+        n1 = MagicMock()
+        n1.name = "n1"
+        node = TrinoAggregationNode(
+            name="agg_window",
+            aggregations=aggs,
+            group_by_keys=["user_id"],
+            timestamp_col="ts",
+            client=MagicMock(),
+            inputs=[n1],
+        )
+        ctx = ExecutionContext(
+            repo_config=MagicMock(),
+            project="p",
+            offline_store=MagicMock(),
+            online_store=MagicMock(),
+            entity_defs=[],
+        )
+        ctx.node_outputs = {"n1": DAGValue(data=plan, format=DAGFormat.TRINO)}
+        return node.execute(ctx).data.to_sql()
+
+    def test_aggregation_with_shared_time_window(self):
+        sql = self._windowed_aggregation_sql(
+            [
+                Aggregation(
+                    column="val", function="sum", time_window=timedelta(hours=1)
+                ),
+                Aggregation(
+                    column="val", function="max", time_window=timedelta(hours=1)
+                ),
+            ]
+        )
+        assert '/ 3600) * 3600) AS "ts"' in sql
+        assert 'AS "sum_val_3600s"' in sql
+        assert 'AS "max_val_3600s"' in sql
+
+    def test_aggregation_rejects_mixed_time_windows(self):
+        with pytest.raises(ValueError, match="same time_window") as exc_info:
+            self._windowed_aggregation_sql(
+                [
+                    Aggregation(
+                        column="val", function="sum", time_window=timedelta(hours=1)
+                    ),
+                    Aggregation(
+                        column="val", function="sum", time_window=timedelta(days=1)
+                    ),
+                ]
+            )
+        message = str(exc_info.value)
+        assert "3600s: sum(val)" in message
+        assert "86400s: sum(val)" in message
+        assert "Enable tiling" not in message
+
+    def test_aggregation_unwindowed_first_uses_later_time_window(self):
+        sql = self._windowed_aggregation_sql(
+            [
+                Aggregation(column="val", function="count"),
+                Aggregation(
+                    column="val", function="sum", time_window=timedelta(hours=1)
+                ),
+            ]
+        )
+        assert '/ 3600) * 3600) AS "ts"' in sql
+        assert 'AS "sum_val_3600s"' in sql
+        assert 'AS "count_val"' in sql
+
 
 class TestTrinoTypeMappingComprehensive:
     def test_complex_types(self):

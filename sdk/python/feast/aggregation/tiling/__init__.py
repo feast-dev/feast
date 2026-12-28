@@ -24,12 +24,14 @@ from feast.aggregation.tiling.online import (
 from feast.aggregation.tiling.orchestrator import (
     apply_sawtooth_window_tiling,
     compute_hop_range,
+    tile_and_window,
 )
 from feast.aggregation.tiling.producer import produce_tiles_for_feature_view
 from feast.aggregation.tiling.tile_store import (
     FeastOnlineTileStore,
     OnlineTileStore,
     read_online_window,
+    read_online_window_async,
     write_online_tiles,
 )
 from feast.aggregation.tiling.tile_subtraction import (
@@ -42,6 +44,7 @@ __all__ = [
     "get_ir_metadata_for_aggregation",
     "apply_sawtooth_window_tiling",
     "compute_hop_range",
+    "tile_and_window",
     "convert_cumulative_to_windowed",
     "deduplicate_keep_latest",
     "build_online_tiles",
@@ -51,5 +54,6 @@ __all__ = [
     "FeastOnlineTileStore",
     "write_online_tiles",
     "read_online_window",
+    "read_online_window_async",
     "produce_tiles_for_feature_view",
 ]

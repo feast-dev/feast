@@ -720,9 +720,13 @@ def list_s3_files(aws_region: str, path: str) -> List[str]:
     if path.startswith("s3://"):
         path = path[len("s3://") :]
     bucket, prefix = path.split("/", 1)
-    objects = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    contents = objects["Contents"]
-    files = [f"s3://{bucket}/{content['Key']}" for content in contents]
+    # A single response holds at most 1,000 objects.
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
+    files = [
+        f"s3://{bucket}/{content['Key']}"
+        for page in pages
+        for content in page.get("Contents", [])
+    ]
     return files
 
 
@@ -1081,6 +1085,12 @@ def upload_arrow_table_to_athena(
         #     s3_resource.Object(bucket, file_path).delete()
 
 
+# BatchWriteItem can store only part of a request and list the rest in
+# UnprocessedItems, for example when the table is throttled. The rest is sent again,
+# up to this many attempts in total.
+MAX_BATCH_WRITE_ATTEMPTS = 10
+
+
 class DynamoUnprocessedWriteItems(Exception):
     pass
 
@@ -1127,6 +1137,7 @@ async def dynamo_write_items_async(
     retries = AsyncRetrying(
         retry=retry_if_exception_type(DynamoUnprocessedWriteItems),
         wait=wait_exponential(multiplier=1, max=4),
+        stop=stop_after_attempt(MAX_BATCH_WRITE_ATTEMPTS),
         reraise=True,
     )
 
@@ -1136,7 +1147,12 @@ async def dynamo_write_items_async(
 
             put_items = []
             for response in response_batches:
-                put_items.extend(response["UnprocessedItems"])
+                # Same shape as RequestItems: a list of requests per table.
+                for requests in response["UnprocessedItems"].values():
+                    put_items.extend(requests)
 
             if put_items:
-                raise DynamoUnprocessedWriteItems()
+                raise DynamoUnprocessedWriteItems(
+                    f"DynamoDB BatchWriteItem left {len(put_items)} item(s) unprocessed "
+                    f"in table {table_name}. The table may be throttled."
+                )

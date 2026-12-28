@@ -201,6 +201,20 @@ def test_eq_compares_logging_config():
     assert build(config_a) != build(None)
 
 
+def test_eq_with_plain_and_aliased_projection_of_one_view():
+    feature_view = _build_feature_view()
+
+    def build(*views):
+        return FeatureService(name="my-feature-service", features=list(views))
+
+    aliased = feature_view.with_name("other-feature-view")
+    service = build(feature_view, aliased)
+
+    assert service == build(aliased, feature_view)
+    assert service == FeatureService.from_proto(service.to_proto())
+    assert service != build(feature_view, feature_view)
+
+
 def test_hash():
     file_source = FileSource(name="my-file-source", path="test.parquet")
     feature_view = FeatureView(

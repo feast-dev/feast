@@ -54,6 +54,7 @@ from feast.infra.online_stores.helpers import compute_table_id, extract_text_and
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.online_stores.vector_store import VectorStoreConfig
 from feast.labeling.label_view import LabelView
+from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.protos.feast.core.InfraObject_pb2 import InfraObject as InfraObjectProto
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.core.SqliteTable_pb2 import SqliteTable as SqliteTableProto
@@ -102,8 +103,22 @@ def convert_datetime(val: bytes):
 
 
 def convert_timestamp(val: bytes):
-    """Convert Unix epoch timestamp to datetime.datetime object."""
-    return datetime.fromtimestamp(int(val))
+    """Convert Unix epoch timestamp to datetime.datetime object.
+
+    Old releases stored ISO 8601 text in these columns, so accept that too.
+    """
+    try:
+        return datetime.fromtimestamp(int(val))
+    except ValueError:
+        return datetime.fromisoformat(val.decode())
+
+
+def _iso_text_to_epoch(val: str) -> Optional[int]:
+    """Convert ISO 8601 text to the epoch adapt_datetime_epoch stores, None if invalid."""
+    try:
+        return adapt_datetime_epoch(datetime.fromisoformat(val))
+    except (ValueError, OverflowError):
+        return None
 
 
 sqlite3.register_converter("date", convert_date)
@@ -325,10 +340,23 @@ class SqliteOnlineStore(OnlineStore):
         update_set = ", ".join(
             f"{c} = excluded.{c}" for c in columns if c not in pk_cols
         )
+        # Only replace a stored value with one whose event time is not older, so a
+        # late write (a backfill, a delayed push) cannot clobber a newer value. Equal
+        # event times still overwrite, which keeps re-materializing a window working. Rows
+        # written by old releases hold an ISO text event_ts, so convert it to an epoch
+        # first. Text that isn't a timestamp becomes NULL and is replaced.
+        quoted_table = _quote_id(table_name)
+        stored_event_ts = (
+            f"CASE typeof({quoted_table}.event_ts) WHEN 'text' "
+            f"THEN iso_text_to_epoch({quoted_table}.event_ts) "
+            f"ELSE {quoted_table}.event_ts END"
+        )
         upsert_sql = (
-            f"INSERT INTO {_quote_id(table_name)} ({col_csv}) "
+            f"INSERT INTO {quoted_table} ({col_csv}) "
             f"VALUES ({placeholders}) "
-            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set};"
+            f"ON CONFLICT(entity_key, feature_name) DO UPDATE SET {update_set} "
+            f"WHERE ({stored_event_ts}) IS NULL "
+            f"OR excluded.event_ts >= ({stored_event_ts});"
         )
 
         with conn:
@@ -503,6 +531,19 @@ class SqliteOnlineStore(OnlineStore):
                     SqliteTable(
                         path=self._get_db_path(config),
                         name=_table_id(project, lv, versioning),
+                    )
+                )
+
+        # On demand feature views with write_to_online_store=True persist their
+        # transformed features, so they need a table just like regular feature views.
+        for odfv_proto in desired_registry_proto.on_demand_feature_views:
+            if odfv_proto.spec.write_to_online_store:
+                odfv = OnDemandFeatureView.from_proto(odfv_proto)
+                infra_objects.append(
+                    SqliteTable(
+                        path=self._get_db_path(config),
+                        name=_table_id(project, odfv, versioning),
+                        include_value_num=include_value_num,
                     )
                 )
 
@@ -928,6 +969,7 @@ def _initialize_conn(
         detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
         check_same_thread=False,
     )
+    db.create_function("iso_text_to_epoch", 1, _iso_text_to_epoch)
     if enable_sqlite_vec:
         try:
             import sqlite_vec  # noqa: F401

@@ -411,6 +411,7 @@ class OnDemandFeatureView(BaseFeatureView):
         fv.entity_columns = copy.copy(self.entity_columns)
         fv.enabled = self.enabled
         fv.state = self.state
+        fv.current_version_number = self.current_version_number
 
         return fv
 

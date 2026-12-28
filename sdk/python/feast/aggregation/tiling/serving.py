@@ -12,13 +12,15 @@ The value served equals what the offline tiling pipeline computes for the same
 removed by construction.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling.tile_store import (
     FeastOnlineTileStore,
     read_online_window,
+    read_online_window_async,
 )
 
 if TYPE_CHECKING:
@@ -42,28 +44,40 @@ def is_tiled_feature_view(table: Any) -> bool:
     )
 
 
-def read_tiled_feature_view(
+@dataclass
+class _TiledReadContext:
+    """Everything the sync and async tiled reads share for one request.
+
+    Both paths decode the entities, group the requested aggregations by window
+    and build the tile store identically; only the per-window read (sync vs
+    async) differs.
+    """
+
+    store: FeastOnlineTileStore
+    aggregations_by_window: Dict[timedelta, List[Aggregation]]
+    group_by_keys: List[str]
+    timestamp_col: str
+    entity_rows: List[Dict[str, Any]]
+    key_tuples: List[Tuple[Any, ...]]
+    as_of_dt: datetime
+    as_of_ms: int
+    requested: Set[str]
+
+
+def _plan_tiled_read(
     online_store: "OnlineStore",
     config: "RepoConfig",
     feature_view: "StreamFeatureView",
     requested_features: Sequence[str],
     entity_key_protos: Sequence["EntityKeyProto"],
-    as_of: Optional[datetime] = None,
-) -> List[Tuple[Optional[datetime], Optional[Dict[str, "ValueProto"]]]]:
-    """Serve ``requested_features`` for a tiled stream feature view.
-
-    Returns one ``(event_timestamp, feature_dict)`` per entity in
-    ``entity_key_protos`` order (``feature_dict`` is ``None`` when the entity
-    has no tile inside any requested window), matching
-    ``OnlineStore.online_read``.
-    """
-    from feast.type_map import (
-        feast_value_type_to_python_type,
-        python_values_to_proto_values,
-    )
+    as_of: Optional[datetime],
+) -> Optional[_TiledReadContext]:
+    """Decode the request into a :class:`_TiledReadContext`, or ``None`` when
+    there are no entities to read."""
+    from feast.type_map import feast_value_type_to_python_type
 
     if not entity_key_protos:
-        return []
+        return None
 
     as_of_dt = as_of or datetime.now(timezone.utc)
     as_of_ms = int(as_of_dt.timestamp() * 1000)
@@ -93,28 +107,47 @@ def read_tiled_feature_view(
             aggregations_by_window.setdefault(window, []).append(aggregation)
 
     store = FeastOnlineTileStore(online_store, config, feature_view, hop_size)
-    merged: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
-    for window, aggregations in aggregations_by_window.items():
-        windowed = read_online_window(
-            store,
-            "",  # identity comes from the bound feature view
-            aggregations,
-            group_by_keys,
-            timestamp_col,
-            window,
-            entity_rows,
-            as_of_ms,
-        )
-        for record in windowed.to_dict("records"):
-            key = tuple(record[join_key] for join_key in group_by_keys)
-            bucket = merged.setdefault(key, {})
-            for aggregation in aggregations:
-                feature_name = aggregation.resolved_name(window)
-                if feature_name in requested:
-                    bucket[feature_name] = record[feature_name]
+    return _TiledReadContext(
+        store=store,
+        aggregations_by_window=aggregations_by_window,
+        group_by_keys=group_by_keys,
+        timestamp_col=timestamp_col,
+        entity_rows=entity_rows,
+        key_tuples=key_tuples,
+        as_of_dt=as_of_dt,
+        as_of_ms=as_of_ms,
+        requested=requested,
+    )
+
+
+def _accumulate_window(
+    merged: Dict[Tuple[Any, ...], Dict[str, Any]],
+    windowed,
+    aggregations: Sequence[Aggregation],
+    window: timedelta,
+    group_by_keys: Sequence[str],
+    requested: Set[str],
+) -> None:
+    """Fold one window's merged tiles into the per-entity feature buckets."""
+    for record in windowed.to_dict("records"):
+        key = tuple(record[join_key] for join_key in group_by_keys)
+        bucket = merged.setdefault(key, {})
+        for aggregation in aggregations:
+            feature_name = aggregation.resolved_name(window)
+            if feature_name in requested:
+                bucket[feature_name] = record[feature_name]
+
+
+def _assemble_read_rows(
+    ctx: _TiledReadContext,
+    merged: Dict[Tuple[Any, ...], Dict[str, Any]],
+    requested_features: Sequence[str],
+) -> List[Tuple[Optional[datetime], Optional[Dict[str, "ValueProto"]]]]:
+    """Shape the merged per-entity features into ``online_read`` rows."""
+    from feast.type_map import python_values_to_proto_values
 
     read_rows: List[Tuple[Optional[datetime], Optional[Dict[str, "ValueProto"]]]] = []
-    for key in key_tuples:
+    for key in ctx.key_tuples:
         features = merged.get(key)
         if not features:
             read_rows.append((None, None))
@@ -124,6 +157,85 @@ def read_tiled_feature_view(
             for feature_name in requested_features
             if feature_name in features
         }
-        read_rows.append((as_of_dt, values) if values else (None, None))
+        read_rows.append((ctx.as_of_dt, values) if values else (None, None))
 
     return read_rows
+
+
+def read_tiled_feature_view(
+    online_store: "OnlineStore",
+    config: "RepoConfig",
+    feature_view: "StreamFeatureView",
+    requested_features: Sequence[str],
+    entity_key_protos: Sequence["EntityKeyProto"],
+    as_of: Optional[datetime] = None,
+) -> List[Tuple[Optional[datetime], Optional[Dict[str, "ValueProto"]]]]:
+    """Serve ``requested_features`` for a tiled stream feature view.
+
+    Returns one ``(event_timestamp, feature_dict)`` per entity in
+    ``entity_key_protos`` order (``feature_dict`` is ``None`` when the entity
+    has no tile inside any requested window), matching
+    ``OnlineStore.online_read``.
+    """
+    ctx = _plan_tiled_read(
+        online_store, config, feature_view, requested_features, entity_key_protos, as_of
+    )
+    if ctx is None:
+        return []
+
+    merged: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+    for window, aggregations in ctx.aggregations_by_window.items():
+        windowed = read_online_window(
+            ctx.store,
+            "",  # identity comes from the bound feature view
+            aggregations,
+            ctx.group_by_keys,
+            ctx.timestamp_col,
+            window,
+            ctx.entity_rows,
+            ctx.as_of_ms,
+        )
+        _accumulate_window(
+            merged, windowed, aggregations, window, ctx.group_by_keys, ctx.requested
+        )
+
+    return _assemble_read_rows(ctx, merged, requested_features)
+
+
+async def read_tiled_feature_view_async(
+    online_store: "OnlineStore",
+    config: "RepoConfig",
+    feature_view: "StreamFeatureView",
+    requested_features: Sequence[str],
+    entity_key_protos: Sequence["EntityKeyProto"],
+    as_of: Optional[datetime] = None,
+) -> List[Tuple[Optional[datetime], Optional[Dict[str, "ValueProto"]]]]:
+    """Async variant of :func:`read_tiled_feature_view`.
+
+    Reads each window's tiles with :func:`read_online_window_async` (which uses
+    the online store's native async read when available) and otherwise behaves
+    identically, returning the same rows as the sync path.
+    """
+    ctx = _plan_tiled_read(
+        online_store, config, feature_view, requested_features, entity_key_protos, as_of
+    )
+    if ctx is None:
+        return []
+
+    merged: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+    for window, aggregations in ctx.aggregations_by_window.items():
+        windowed = await read_online_window_async(
+            ctx.store,
+            "",  # identity comes from the bound feature view
+            aggregations,
+            ctx.group_by_keys,
+            ctx.timestamp_col,
+            window,
+            ctx.entity_rows,
+            ctx.as_of_ms,
+        )
+        _accumulate_window(
+            merged, windowed, aggregations, window, ctx.group_by_keys, ctx.requested
+        )
+
+    return _assemble_read_rows(ctx, merged, requested_features)

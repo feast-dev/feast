@@ -443,6 +443,52 @@ def test_feature_view_inference_on_feature_columns(simple_dataset_1):
         assert len(feature_view_1.entity_columns) == 1
 
 
+def test_feature_view_inference_on_entity_columns_with_field_mapping(
+    simple_dataset_1,
+):
+    """
+    Tests that an entity column is inferred when the field mapping renames a
+    source column to the join key.
+    """
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        file_source.field_mapping = {"id_join_key": "driver_id"}
+        driver = Entity(name="driver", join_keys=["driver_id"])
+        with_features = FeatureView(
+            name="with_features",
+            entities=[driver],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+        without_schema = FeatureView(
+            name="without_schema",
+            entities=[driver],
+            source=file_source,
+        )
+
+        config = RepoConfig(
+            provider="local",
+            project="test",
+            entity_key_serialization_version=3,
+            registry="dummy_registry.pb",
+        )
+        provider = get_provider(config)
+        update_feature_views_with_inferred_features_and_entities(
+            provider,
+            [with_features, without_schema],
+            [driver],
+            config,
+        )
+
+        for feature_view in (with_features, without_schema):
+            assert feature_view.entity_columns == [Field(name="driver_id", dtype=Int64)]
+            assert "driver_id" not in [f.name for f in feature_view.features]
+        assert {f.name for f in without_schema.features} == {
+            "float_col",
+            "int64_col",
+            "string_col",
+        }
+
+
 def test_update_feature_services_with_inferred_features(simple_dataset_1):
     """
     Tests that a feature service that references feature views without specified features will

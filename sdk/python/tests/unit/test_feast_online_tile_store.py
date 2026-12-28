@@ -7,10 +7,12 @@ implements -- so passing here is evidence the adapter works for any backend
 without per-store code.
 """
 
+import asyncio
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from tempfile import mkstemp
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -20,6 +22,7 @@ from feast import FeatureView, FileSource
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling import (
     FeastOnlineTileStore,
+    OnlineTileStore,
     apply_sawtooth_window_tiling,
     convert_cumulative_to_windowed,
     read_online_window,
@@ -289,3 +292,47 @@ def test_concurrent_same_hop_writes_serialize(tile_store) -> None:
         tile_store, "unused", aggs, KEYS, TS, WINDOW, [{"driver_id": 1}], as_of_ms
     )
     assert _equal(float(result.iloc[0]["sum_amount_3600s"]), 17.0)
+
+
+def test_read_tiles_async_default_delegates_to_sync() -> None:
+    # A custom tile store that implements only the sync read gets a working
+    # async read for free: the base OnlineTileStore.read_tiles_async offloads
+    # the sync read to a thread and returns the same frame.
+    frame = pd.DataFrame(
+        [
+            {
+                "driver_id": 1,
+                "_tile_start": 0,
+                "_tile_end": 900000,
+                "_tail_sum_amount_3600s": 5.0,
+            }
+        ]
+    )
+    calls = {"n": 0}
+
+    class _SyncOnlyStore(OnlineTileStore):
+        def write_tiles(self, table, group_by_keys, tiles) -> None:
+            return None
+
+        def read_existing_tiles(self, table, group_by_keys, tiles) -> pd.DataFrame:
+            return pd.DataFrame()
+
+        def read_tiles(
+            self,
+            table: str,
+            group_by_keys: Sequence[str],
+            entity_rows: Sequence[Dict[str, Any]],
+            window_start_ms: int,
+            as_of_ms: int,
+            tile_columns: Optional[Sequence[str]] = None,
+        ) -> pd.DataFrame:
+            calls["n"] += 1
+            return frame
+
+    store = _SyncOnlyStore()
+    out = asyncio.run(
+        store.read_tiles_async("unused", KEYS, [{"driver_id": 1}], 0, 900000)
+    )
+
+    assert calls["n"] == 1
+    pd.testing.assert_frame_equal(out, frame)

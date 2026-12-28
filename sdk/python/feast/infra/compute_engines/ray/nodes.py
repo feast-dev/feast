@@ -11,6 +11,7 @@ from ray.data import Dataset
 
 from feast import BatchFeatureView, FeatureView, StreamFeatureView
 from feast.aggregation import Aggregation
+from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.data_source import DataSource
 from feast.feature_view_utils import get_transformation_function, has_transformation
 from feast.infra.common.serde import SerializedArtifacts
@@ -319,112 +320,6 @@ class RayFilterNode(DAGNode):
         )
 
 
-def _tile_and_window_entity_group(
-    group_df: pd.DataFrame,
-    *,
-    aggregations: List[Aggregation],
-    group_by_keys: List[str],
-    timestamp_col: str,
-    created_timestamp_col: Optional[str],
-    hop_size: Optional[timedelta],
-    hop_range: Optional[Tuple[int, int]] = None,
-) -> pd.DataFrame:
-    """Compute windowed tiled aggregations for a single entity group.
-
-    Runs the full cumulative-tile -> windowed -> dedup pipeline on one entity
-    group's rows. Tiling is per-entity independent, so this is applied in
-    parallel across entities via ``groupby(...).map_groups(...)`` instead of
-    pulling the entire dataset to the driver. Returns an empty frame with the
-    expected columns when a group yields no windowed rows, so the output schema
-    stays consistent across groups.
-
-    ``hop_range`` is the ``(first_hop_ms, last_hop_ms)`` of the whole dataset. It
-    is passed so every entity's hop grid runs to the same final hop as a single
-    whole-frame pass would. Without it, an entity that has been inactive longer
-    than the window would stop tiling at its own last event, and dedup would keep
-    that stale window instead of the current (decayed) value.
-    """
-    from feast.aggregation.tiling.orchestrator import apply_sawtooth_window_tiling
-    from feast.aggregation.tiling.tile_subtraction import (
-        convert_cumulative_to_windowed,
-        deduplicate_keep_latest,
-    )
-
-    effective_hop = hop_size or timedelta(minutes=5)
-
-    feature_columns = [agg.resolved_name(agg.time_window) for agg in aggregations]
-    output_columns = [*group_by_keys, timestamp_col, *feature_columns]
-    if created_timestamp_col:
-        output_columns.append(created_timestamp_col)
-
-    def _empty() -> pd.DataFrame:
-        return pd.DataFrame(columns=output_columns)
-
-    if group_df.empty:
-        return _empty()
-
-    # Group aggregations by time window (all windows share the same hop grid).
-    window_to_aggs: Dict[timedelta, List[Aggregation]] = {}
-    for agg in aggregations:
-        if agg.time_window is not None:
-            window_to_aggs.setdefault(agg.time_window, []).append(agg)
-
-    windowed_pdfs = []
-    for window_size, window_aggs in window_to_aggs.items():
-        tiles_pdf = apply_sawtooth_window_tiling(
-            df=group_df,
-            aggregations=window_aggs,
-            group_by_keys=group_by_keys,
-            timestamp_col=timestamp_col,
-            window_size=window_size,
-            hop_size=effective_hop,
-            hop_range=hop_range,
-        )
-        if tiles_pdf.empty:
-            continue
-
-        windowed_pdf = convert_cumulative_to_windowed(
-            tiles_df=tiles_pdf,
-            entity_keys=group_by_keys,
-            timestamp_col=timestamp_col,
-            window_size=window_size,
-            aggregations=window_aggs,
-        )
-        if not windowed_pdf.empty:
-            windowed_pdfs.append(windowed_pdf)
-
-    if not windowed_pdfs:
-        return _empty()
-
-    if len(windowed_pdfs) == 1:
-        final_pdf = windowed_pdfs[0]
-    else:
-        # Different windows share the hop grid; outer-merge on entity + timestamp.
-        final_pdf = windowed_pdfs[0]
-        join_keys = group_by_keys + [timestamp_col]
-        for pdf in windowed_pdfs[1:]:
-            final_pdf = pd.merge(
-                final_pdf, pdf, on=join_keys, how="outer", suffixes=("", "_dup")
-            )
-            final_pdf = final_pdf.loc[:, ~final_pdf.columns.str.endswith("_dup")]
-
-    if timestamp_col in final_pdf.columns and not final_pdf.empty:
-        final_pdf = deduplicate_keep_latest(final_pdf, group_by_keys, timestamp_col)
-
-    # Tiling drops the created timestamp; add back the latest per group.
-    if (
-        created_timestamp_col
-        and created_timestamp_col in group_df.columns
-        and not final_pdf.empty
-    ):
-        latest_created = (
-            group_df.groupby(group_by_keys)[created_timestamp_col].max().reset_index()
-        )
-        final_pdf = final_pdf.merge(latest_created, on=group_by_keys, how="left")
-
-    return final_pdf
-
-
 class RayAggregationNode(DAGNode):
     """
     Ray node for performing aggregations on feature data.
@@ -489,7 +384,7 @@ class RayAggregationNode(DAGNode):
             hop_range = self._compute_global_hop_range(dataset)
             aggregated_dataset = dataset.groupby(self.group_by_keys).map_groups(
                 # Remaining args are supplied at runtime via fn_kwargs below.
-                _tile_and_window_entity_group,  # type: ignore[arg-type]
+                tile_and_window,  # type: ignore[arg-type]
                 batch_format="pandas",
                 fn_kwargs={
                     "aggregations": self.aggregations,
@@ -502,7 +397,7 @@ class RayAggregationNode(DAGNode):
             )
         else:
             ray_wrapper = get_ray_wrapper()
-            final_pdf = _tile_and_window_entity_group(
+            final_pdf = tile_and_window(
                 dataset.to_pandas(),
                 aggregations=self.aggregations,
                 group_by_keys=self.group_by_keys,
