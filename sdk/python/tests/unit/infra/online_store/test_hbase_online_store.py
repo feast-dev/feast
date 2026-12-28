@@ -400,6 +400,100 @@ def test_legacy_row_interleaved_writers_keep_newer_event(
     assert values == {"trips": ValueProto(int64_val=30)}
 
 
+def test_online_write_batch_merges_disjoint_partial_updates_for_same_entity(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    t1 = datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc)
+    t2 = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    store.online_write_batch(
+        config,
+        table,
+        [
+            (_entity_key(1), {"trips": ValueProto(int64_val=10)}, t1, None),
+            (_entity_key(1), {"rating": ValueProto(double_val=4.5)}, t2, None),
+        ],
+        None,
+    )
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == t2
+    assert values == {
+        "trips": ValueProto(int64_val=10),
+        "rating": ValueProto(double_val=4.5),
+    }
+
+
+def test_online_write_batch_partial_updates_skip_entries_older_than_stored_row(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    t1 = datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc)
+    t15 = datetime(2024, 1, 1, 15, 0, tzinfo=timezone.utc)
+    t20 = datetime(2024, 1, 1, 20, 0, tzinfo=timezone.utc)
+
+    # Row already has trips=99 at t15.
+    _write(store, config, table, [(1, 99, t15)])
+
+    # A single batch carries a stale t1 update for trips and a newer t20 update
+    # for rating. The stale t1 entry must not overwrite trips=99 while rating
+    # at t20 is still applied.
+    store.online_write_batch(
+        config,
+        table,
+        [
+            (_entity_key(1), {"trips": ValueProto(int64_val=10)}, t1, None),
+            (_entity_key(1), {"rating": ValueProto(double_val=4.5)}, t20, None),
+        ],
+        None,
+    )
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == t20
+    assert values == {
+        "trips": ValueProto(int64_val=99),
+        "rating": ValueProto(double_val=4.5),
+    }
+
+
+def test_online_write_batch_interleaved_partial_batch_drops_stale_entry_on_retry(
+    store: HbaseOnlineStore, config: RepoConfig, table: MagicMock
+) -> None:
+    t10 = datetime(2024, 1, 1, 10, 0, tzinfo=timezone.utc)
+    t15 = datetime(2024, 1, 1, 15, 0, tzinfo=timezone.utc)
+    t20 = datetime(2024, 1, 1, 20, 0, tzinfo=timezone.utc)
+    t25 = datetime(2024, 1, 1, 22, 0, tzinfo=timezone.utc)
+
+    _write(store, config, table, [(1, 10, t10)])
+
+    # Worker B commits trips=20 at t20 right before Worker A's check_and_put.
+    # Worker A retries, drops its t15 trips update, and merges rating=4.5 at t25.
+    _FakeHBaseConnector.on_before_check_and_put = lambda: _write(
+        store, config, table, [(1, 20, t20)]
+    )
+    store.online_write_batch(
+        config,
+        table,
+        [
+            (_entity_key(1), {"trips": ValueProto(int64_val=15)}, t15, None),
+            (_entity_key(1), {"rating": ValueProto(double_val=4.5)}, t25, None),
+        ],
+        None,
+    )
+
+    [(read_ts, values)] = store.online_read(
+        config, table, [_entity_key(1)], requested_features=["trips", "rating"]
+    )
+    assert read_ts == t25
+    assert values == {
+        "trips": ValueProto(int64_val=20),
+        "rating": ValueProto(double_val=4.5),
+    }
+
+
 def test_hbase_connector_check_and_put_calls_thrift_client() -> None:
     mock_conn = MagicMock()
     mock_conn.table.return_value.name = b"test_project:driver_stats"

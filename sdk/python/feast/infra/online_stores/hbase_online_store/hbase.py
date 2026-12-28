@@ -100,7 +100,12 @@ class HbaseOnlineStore(OnlineStore):
         project = config.project
         table_name = self._table_id(project, table)
 
-        pending: Dict[bytes, Tuple[Optional[int], Optional[int], Dict[str, bytes]]] = {}
+        # Keep a per-entity list of non-decreasing updates so partial feature
+        # writes within the same batch merge cleanly while each entry is still
+        # checked against the stored timestamp inside the CAS loop.
+        pending: Dict[
+            bytes, List[Tuple[Optional[int], Optional[int], Dict[str, bytes]]]
+        ] = {}
         for entity_key, values, timestamp, created_ts in data:
             row_key = self._hbase_row_key(
                 entity_key,
@@ -119,49 +124,73 @@ class HbaseOnlineStore(OnlineStore):
                 for feature_name, val in values.items()
             }
 
-            prev_pending = pending.get(row_key)
+            updates = pending.get(row_key)
+            if updates is None:
+                pending[row_key] = [(event_ts_sec, created_ts_sec, incoming_features)]
+                continue
+
+            last_ts, last_created_ts, last_features = updates[-1]
             if (
-                prev_pending is not None
-                and prev_pending[0] is not None
+                last_ts is not None
                 and event_ts_sec is not None
-                and event_ts_sec < prev_pending[0]
+                and event_ts_sec < last_ts
             ):
                 continue
-            pending[row_key] = (event_ts_sec, created_ts_sec, incoming_features)
+            if last_ts == event_ts_sec:
+                merged_features = dict(last_features)
+                merged_features.update(incoming_features)
+                merged_created_ts = (
+                    created_ts_sec if created_ts_sec is not None else last_created_ts
+                )
+                updates[-1] = (event_ts_sec, merged_created_ts, merged_features)
+            else:
+                updates.append((event_ts_sec, created_ts_sec, incoming_features))
 
         row_data_col = HbaseConstants.DEFAULT_ROW_DATA.encode("utf-8")
         existing_rows = dict(hbase.rows(table_name, row_keys=list(pending)))
 
-        for row_key, (
-            event_ts_sec,
-            created_ts_sec,
-            incoming_features,
-        ) in pending.items():
+        for row_key, updates in pending.items():
             existing_row: Optional[Dict[bytes, bytes]] = existing_rows.get(row_key)
             while True:
                 expected_raw: Optional[bytes]
                 if existing_row and row_data_col in existing_row:
                     raw_row = existing_row[row_data_col]
                     expected_raw = raw_row
-                    existing_ts, existing_features = _decode_row(raw_row)
+                    existing_ts, existing_created_ts, existing_features = _decode_row(
+                        raw_row
+                    )
                 elif existing_row:
                     expected_raw = None
-                    existing_ts, existing_features = _decode_legacy_row(existing_row)
+                    existing_ts, existing_created_ts, existing_features = (
+                        _decode_legacy_row(existing_row)
+                    )
                 else:
                     expected_raw = None
                     existing_ts = None
+                    existing_created_ts = None
                     existing_features = {}
 
-                if (
-                    existing_ts is not None
-                    and event_ts_sec is not None
-                    and event_ts_sec < existing_ts
-                ):
+                accepted = [
+                    entry
+                    for entry in updates
+                    if existing_ts is None
+                    or entry[0] is None
+                    or entry[0] >= existing_ts
+                ]
+                if not accepted:
                     break
 
                 merged_features = dict(existing_features)
-                merged_features.update(incoming_features)
-                new_raw = _encode_row(event_ts_sec, created_ts_sec, merged_features)
+                final_ts = existing_ts
+                final_created_ts = existing_created_ts
+                for entry_ts, entry_created_ts, entry_features in accepted:
+                    merged_features.update(entry_features)
+                    if entry_ts is not None:
+                        final_ts = entry_ts
+                    if entry_created_ts is not None:
+                        final_created_ts = entry_created_ts
+
+                new_raw = _encode_row(final_ts, final_created_ts, merged_features)
 
                 if hbase.check_and_put(
                     table_name, row_key, row_data_col, expected_raw, new_raw
@@ -216,7 +245,7 @@ class HbaseOnlineStore(OnlineStore):
             res = {}
             res_ts = None
             if row_data_col in row:
-                event_ts_sec, stored_features = _decode_row(row[row_data_col])
+                event_ts_sec, _, stored_features = _decode_row(row[row_data_col])
                 if event_ts_sec is not None:
                     res_ts = datetime.fromtimestamp(event_ts_sec, tz=timezone.utc)
                 for f_name, raw_val in stored_features.items():
@@ -347,27 +376,34 @@ def _encode_row(
     return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
 
-def _decode_row(raw: bytes) -> Tuple[Optional[int], Dict[str, bytes]]:
+def _decode_row(
+    raw: bytes,
+) -> Tuple[Optional[int], Optional[int], Dict[str, bytes]]:
     payload = json.loads(raw.decode("utf-8"))
     event_ts_sec = payload.get(HbaseConstants.EVENT_TS)
+    created_ts_sec = payload.get(HbaseConstants.CREATED_TS)
     features = {
         name: base64.b64decode(encoded)
         for name, encoded in payload.get("features", {}).items()
     }
-    return event_ts_sec, features
+    return event_ts_sec, created_ts_sec, features
 
 
 def _decode_legacy_row(
     row: Dict[bytes, bytes],
-) -> Tuple[Optional[int], Dict[str, bytes]]:
+) -> Tuple[Optional[int], Optional[int], Dict[str, bytes]]:
     event_ts_sec: Optional[int] = None
+    created_ts_sec: Optional[int] = None
     features: Dict[str, bytes] = {}
     for col, raw_val in row.items():
         f_name = HbaseConstants.get_feature_from_col(col)
         if f_name == HbaseConstants.EVENT_TS:
             event_ts_sec = struct.unpack(">L", raw_val)[0]
-        elif f_name in (HbaseConstants.CREATED_TS, HbaseConstants.ROW_DATA):
+        elif f_name == HbaseConstants.CREATED_TS:
+            if len(raw_val) == 4:
+                created_ts_sec = struct.unpack(">L", raw_val)[0]
+        elif f_name == HbaseConstants.ROW_DATA:
             continue
         else:
             features[f_name] = raw_val
-    return event_ts_sec, features
+    return event_ts_sec, created_ts_sec, features
