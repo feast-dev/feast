@@ -249,14 +249,21 @@ auth:
 
 For tokens minted in process, set `token_provider` to a callable that returns the current bearer token. It is invoked on every request and is excluded from serialization:
 ```python
-from feast import FeatureStore
+from feast import FeatureStore, RepoConfig
 from feast.permissions.auth_model import OidcClientAuthConfig
 
 auth_config = OidcClientAuthConfig(
     type="oidc",
     token_provider=lambda: my_provider_sdk.get_access_token(),
 )
-store = FeatureStore(repo_path=".", auth=auth_config)
+store = FeatureStore(
+    config=RepoConfig(
+        project="my-project",
+        registry="data/registry.db",
+        provider="local",
+        auth=auth_config,
+    )
+)
 ```
 
 `token`, `token_env_var`, `token_file`, `token_provider`, and the client-credentials fields are mutually exclusive.

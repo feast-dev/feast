@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from feast import FeatureStore
 from feast.permissions.auth_model import OidcClientAuthConfig
 from feast.permissions.client.oidc_authentication_client_manager import (
     OidcAuthClientManager,
@@ -533,3 +534,19 @@ class TestOidcClientRouting:
                     "password": "pass1",  # pragma: allowlist secret
                 }
             ).auth_config
+
+    def test_token_provider_config_constructs_feature_store(self, tmp_path):
+        auth_config = OidcClientAuthConfig(
+            type="oidc",
+            token_provider=lambda: "provider-token",
+        )
+        store = FeatureStore(
+            config=RepoConfig(
+                project="test_project",
+                registry=str(tmp_path / "registry.db"),
+                provider="local",
+                auth=auth_config,
+            )
+        )
+        assert store.config.auth_config is auth_config
+        assert store.config.auth_config.token_provider() == "provider-token"
