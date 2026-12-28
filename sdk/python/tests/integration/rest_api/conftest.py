@@ -157,6 +157,9 @@ def feast_rest_client():
                 ]
             )
             route_url = f"http://{ingress_host}"
+            ingress_port = os.getenv("FEAST_KIND_INGRESS_PORT")
+            if ingress_port:
+                route_url += f":{ingress_port}"
 
         # Apply feast projects
         applyFeastProject(namespace, credit_scoring)
