@@ -518,18 +518,15 @@ class ChrononOfflineStore(OfflineStore):
     @staticmethod
     def ensure_monitoring_tables(config: RepoConfig) -> None:
         assert isinstance(config.offline_store, ChrononOfflineStoreConfig)
-        base = os.path.join(_chronon_monitoring_base(config), MONITORING_DIR)
-        os.makedirs(base, exist_ok=True)
-
-        tables = [
-            monitoring_parquet_meta(t)
-            for t in ("feature", "feature_view", "feature_service", "job")
-        ]
-        for fname, columns, _ in tables:
+        for metric_type in ("feature", "feature_view", "feature_service", "job"):
+            fname, columns, _ = _chronon_mon_table_meta(metric_type)
             fpath = _chronon_monitoring_path(config, fname)
-            if not os.path.isfile(fpath):
-                os.makedirs(os.path.dirname(fpath), exist_ok=True)
-                pd.DataFrame(columns=columns).to_parquet(fpath, index=False)
+            with _chronon_monitoring_write_lock(fpath) as path:
+                if not os.path.isfile(path):
+                    table = pa.Table.from_pandas(
+                        pd.DataFrame(columns=columns), preserve_index=False
+                    )
+                    _chronon_publish_parquet(table, path)
 
     @staticmethod
     def save_monitoring_metrics(
@@ -652,8 +649,19 @@ def _chronon_monitoring_path(config: RepoConfig, filename: str) -> str:
     return os.path.join(_chronon_monitoring_base(config), MONITORING_DIR, filename)
 
 
-def _chronon_mon_table_meta(metric_type: str):
-    return monitoring_parquet_meta(metric_type)
+def _chronon_mon_table_meta(metric_type: str) -> tuple[str, List[str], List[str]]:
+    filename, columns, pk = monitoring_parquet_meta(metric_type)
+    if metric_type in ("feature", "feature_view"):
+        # These fields belong to Chronon snapshots, not the shared SQL schema.
+        columns = columns + [
+            "feature_computation_timestamp",
+            "export_timestamp",
+            "chronon_object",
+            "chronon_object_type",
+            "output_version",
+            "pipeline_run_id",
+        ]
+    return filename, columns, pk
 
 
 @contextmanager

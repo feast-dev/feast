@@ -38,6 +38,51 @@ def test_interrupted_write_preserves_metrics_for_retry(
     assert pq.read_table(path)["id"].to_pylist() == [1, 2]
 
 
+def test_initialization_cannot_overwrite_first_metric_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = RepoConfig(
+        project="test", registry="registry.db", offline_store={"type": "chronon"}
+    )
+    config.repo_path = tmp_path
+    store = chronon.ChrononOfflineStore
+    path = Path(
+        chronon._chronon_monitoring_path(
+            config, chronon.MONITORING_PARQUET_FILES["feature"]
+        )
+    )
+    initializing, release_init, writer_started = Event(), Event(), Event()
+    write_table = pq.write_table
+
+    def pause_initialization(table: pa.Table, where: str, **kwargs) -> None:
+        if table.num_rows == 0 and Path(where).name == path.name:
+            initializing.set()
+            assert release_init.wait(timeout=10)
+        write_table(table, where, **kwargs)
+
+    def save() -> None:
+        writer_started.set()
+        store.save_monitoring_metrics(
+            config, "feature", [{"project_id": "test", "feature_name": "value"}]
+        )
+
+    monkeypatch.setattr(pq, "write_table", pause_initialization)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        init = pool.submit(store.ensure_monitoring_tables, config)
+        try:
+            assert initializing.wait(timeout=10)
+            writer = pool.submit(save)
+            assert writer_started.wait(timeout=10)
+            with pytest.raises(TimeoutError):
+                writer.result(timeout=0.5)
+        finally:
+            release_init.set()
+        init.result(timeout=10)
+        writer.result(timeout=10)
+
+    assert pq.read_table(path)["feature_name"].to_pylist() == ["value"]
+
+
 def test_upsert_does_not_overwrite_unreadable_metrics(tmp_path: Path) -> None:
     path = tmp_path / "metrics.parquet"
     original = b"invalid parquet"
