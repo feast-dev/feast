@@ -46,6 +46,7 @@ online_store:
 materialization:
   online_write_batch_size: 10000   # write rows in chunks of 10 000
   pull_latest_features: false      # pull full time range (default)
+  chunk_size: 1d                   # load one day at a time
 ```
 {% endcode %}
 
@@ -93,3 +94,21 @@ When `false` (default), the offline store retrieves **all** feature values withi
 When `true`, only the **latest** value per entity is retrieved. This reduces I/O and memory for feature views where historical values are not needed (e.g., slowly changing dimensions). It is equivalent to running a `GROUP BY entity, MAX(event_timestamp)` on the offline data before writing.
 
 Feature views with aggregations or a transformation still retrieve **all** feature values within the requested time range, because they compute their features from more than the latest value per entity.
+
+### `chunk_size`
+
+| Field | Type | Default |
+| --- | --- | --- |
+| `chunk_size` | duration, e.g. `6h`, `1d` or a number of seconds | `null` |
+
+By default, `feast materialize` and `feast materialize-incremental` read the whole time range of a feature view from the offline store at once. With `chunk_size` set, the range is split into windows of at most that length, which are read and written one after the other, oldest first. Peak memory then depends on the largest window instead of the whole range. The online store ends up with the same values.
+
+Every window is recorded in the registry as soon as it is written. If a run fails, `feast materialize-incremental` continues after the last window that succeeded.
+
+`--chunk-size` on the command line and the `chunk_size` argument of `FeatureStore.materialize()` and `FeatureStore.materialize_incremental()` take precedence over this setting.
+
+{% hint style="info" %}
+* Feature views with aggregations, a transformation, other feature views as their source, `offline=True` or `append` write mode, on demand feature views and runs with `--disable-event-timestamp` are always materialized in one go. So are compute engines that take all feature views in a single job.
+* Each window adds a materialization interval to the registry. For many small windows, set [`materialization_intervals_retention_mode`](../feature-store-yaml.md) to `coalesce`.
+* Online stores that do not compare event timestamps on write, such as DynamoDB, can serve older values for a short time while an already materialized range is loaded again in windows.
+{% endhint %}

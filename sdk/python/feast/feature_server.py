@@ -92,6 +92,7 @@ from feast.permissions.server.utils import (
     init_security_manager,
     str_to_auth_manager_type,
 )
+from feast.repo_config import Duration
 from feast.tracing import TracingMiddleware, setup_tracing, tracing_requested
 from feast.vector_store_utils import VectorStoreRegistry, build_vector_store_object
 
@@ -142,6 +143,13 @@ class MaterializeRequest(BaseModel):
             "with exactly one entry and registry.enable_online_feature_view_versioning."
         ),
     )
+    chunk_size: Optional[Duration] = Field(
+        None,
+        description=(
+            "Load each feature view in time windows of at most this length, given in "
+            "seconds or as e.g. '6h'. Defaults to materialization.chunk_size."
+        ),
+    )
 
 
 class MaterializeIncrementalRequest(BaseModel):
@@ -153,6 +161,13 @@ class MaterializeIncrementalRequest(BaseModel):
         description=(
             "Optional version to materialize (e.g. 'v2'). Requires feature_views "
             "with exactly one entry and registry.enable_online_feature_view_versioning."
+        ),
+    )
+    chunk_size: Optional[Duration] = Field(
+        None,
+        description=(
+            "Load each feature view in time windows of at most this length, given in "
+            "seconds or as e.g. '6h'. Defaults to materialization.chunk_size."
         ),
     )
 
@@ -1237,6 +1252,7 @@ def get_app(
                             disable_event_timestamp=request.disable_event_timestamp,
                             full_feature_names=request.full_feature_names,
                             version=request.version,
+                            chunk_size=request.chunk_size,
                         )
                     except Exception as e:
                         logger.error(
@@ -1261,6 +1277,7 @@ def get_app(
                 disable_event_timestamp=request.disable_event_timestamp,
                 full_feature_names=request.full_feature_names,
                 version=request.version,
+                chunk_size=request.chunk_size,
             )
 
     @app.post("/materialize-incremental", dependencies=[Depends(inject_user_details)])
@@ -1295,6 +1312,7 @@ def get_app(
                             fv_names,
                             full_feature_names=request.full_feature_names,
                             version=request.version,
+                            chunk_size=request.chunk_size,
                         )
                     except Exception as e:
                         logger.error(
@@ -1317,6 +1335,7 @@ def get_app(
                 fv_names,
                 full_feature_names=request.full_feature_names,
                 version=request.version,
+                chunk_size=request.chunk_size,
             )
 
     @app.exception_handler(Exception)

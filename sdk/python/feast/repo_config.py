@@ -1,14 +1,18 @@
 import logging
 import os
+import re
 import warnings
+from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, Optional
 
 import yaml
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
+    PlainSerializer,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -337,6 +341,26 @@ class RegistryConfig(FeastBaseModel):
         return self
 
 
+def _parse_duration(value: Any) -> Any:
+    """Turn a string such as ``30m``, ``6h`` or ``2d`` into a timedelta."""
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", value)
+        if match:
+            unit = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+            return timedelta(**{unit[match[2]]: int(match[1])})
+    return value
+
+
+# A positive length of time: ``6h``, a number of seconds, or any format Pydantic accepts.
+# Dumped as seconds, because the config is also passed on as YAML.
+Duration = Annotated[
+    timedelta,
+    BeforeValidator(_parse_duration),
+    Field(gt=timedelta(0)),
+    PlainSerializer(timedelta.total_seconds, return_type=float),
+]
+
+
 class MaterializationConfig(BaseModel):
     """Configuration options for feature materialization behavior."""
 
@@ -349,6 +373,10 @@ class MaterializationConfig(BaseModel):
         If None (default), all rows are written in a single batch for backward compatibility.
         Set to a positive integer (e.g., 10000) to enable batched writes.
         Supported compute engines: local, spark, ray. """
+
+    chunk_size: Optional[Duration] = None
+    """ timedelta: Load each feature view in time windows of at most this length, oldest first
+        (e.g., ``6h`` or ``1d``). If None (default), the whole time range is loaded in one go. """
 
 
 class DataQualityMonitoringConfig(FeastConfigBaseModel):
