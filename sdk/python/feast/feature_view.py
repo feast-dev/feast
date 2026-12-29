@@ -233,6 +233,8 @@ class FeatureView(BaseFeatureView):
     enable_validation: bool
     enabled: bool
     state: FeatureViewState
+    enable_tiling: bool
+    tiling_hop_size: Optional[timedelta]
     _raw_feature_transformation_proto: Optional[Message] = None
 
     def __init__(
@@ -255,6 +257,8 @@ class FeatureView(BaseFeatureView):
         enable_validation: bool = False,
         version: str = "latest",
         enabled: bool = True,
+        enable_tiling: bool = False,
+        tiling_hop_size: Optional[timedelta] = None,
     ):
         """
         Creates a FeatureView object.
@@ -417,6 +421,36 @@ class FeatureView(BaseFeatureView):
         self.materialization_intervals = []
         self.enabled = enabled
         self.state = FeatureViewState.STATE_UNSPECIFIED
+        self.enable_tiling = enable_tiling
+        self.tiling_hop_size = tiling_hop_size
+
+        self._validate_tiling()
+
+    def _validate_tiling(self) -> None:
+        """Reject a tiling hop that is not smaller than the smallest window.
+
+        Tiling is only meaningful with windowed aggregations, and the hop must
+        be smaller than every aggregation window or the sawtooth tiling produces
+        incorrect results. Subclasses that carry ``aggregations`` (batch and
+        stream feature views) are validated here; a plain feature view has none
+        and is skipped.
+        """
+        aggregations = getattr(self, "aggregations", None)
+        if not (self.enable_tiling and aggregations):
+            return
+        effective_hop_size = self.tiling_hop_size or timedelta(minutes=5)
+        time_windows = [
+            agg.time_window for agg in aggregations if agg.time_window is not None
+        ]
+        if time_windows:
+            min_window_size = min(time_windows)
+            if effective_hop_size >= min_window_size:
+                raise ValueError(
+                    f"tiling_hop_size ({effective_hop_size}) must be smaller than "
+                    f"the minimum aggregation time_window ({min_window_size}). "
+                    f"If hop_size >= window_size, the tiling algorithm will produce "
+                    f"incorrect results."
+                )
 
     def __hash__(self):
         return super().__hash__()
@@ -440,6 +474,8 @@ class FeatureView(BaseFeatureView):
             owner=self.owner,
             org=self.org,
             enabled=self.enabled,
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=self.tiling_hop_size,
         )
 
         # This is deliberately set outside of the FV initialization as we do not have the Entity objects.
@@ -495,6 +531,9 @@ class FeatureView(BaseFeatureView):
             or normalize_version_string(self.version)
             != normalize_version_string(other.version)
             or self.org != other.org
+            or self.enable_tiling != other.enable_tiling
+            or self.tiling_hop_size != other.tiling_hop_size
+            or getattr(self, "aggregations", []) != getattr(other, "aggregations", [])
         ):
             return False
 
@@ -644,6 +683,11 @@ class FeatureView(BaseFeatureView):
                 self.feature_transformation
             )
 
+        tiling_hop_size_duration = None
+        if self.tiling_hop_size is not None:
+            tiling_hop_size_duration = Duration()
+            tiling_hop_size_duration.FromTimedelta(self.tiling_hop_size)
+
         return FeatureViewSpecProto(
             name=self.name,
             entities=self.entities,
@@ -669,6 +713,9 @@ class FeatureView(BaseFeatureView):
             enable_validation=self.enable_validation,
             version=self.version,
             disabled=not self.enabled,
+            aggregations=[agg.to_proto() for agg in getattr(self, "aggregations", [])],
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=tiling_hop_size_duration,
         )
 
     def to_proto_meta(self):
@@ -750,13 +797,30 @@ class FeatureView(BaseFeatureView):
             else None
         )
 
+        from feast.aggregation import Aggregation
         from feast.batch_feature_view import BatchFeatureView
 
         has_transformation = feature_view_proto.spec.HasField("feature_transformation")
 
+        # A FeatureViewSpec with aggregations can only be a BatchFeatureView
+        # (stream views use their own proto), so recover that type here.
+        aggregations = [
+            Aggregation.from_proto(agg_proto)
+            for agg_proto in feature_view_proto.spec.aggregations
+        ]
+        tiling_hop_size = (
+            feature_view_proto.spec.tiling_hop_size.ToTimedelta()
+            if feature_view_proto.spec.HasField("tiling_hop_size")
+            and feature_view_proto.spec.tiling_hop_size.ToNanoseconds() != 0
+            else None
+        )
+
         # BatchFeatureView.from_proto must restore the transformation too, or
         # `feast apply` compares a new UDF against a stored copy that has none.
-        if has_transformation and cls in (FeatureView, BatchFeatureView):
+        if (has_transformation or aggregations) and cls in (
+            FeatureView,
+            BatchFeatureView,
+        ):
             from feast.transformation.factory import get_transformation_class_from_type
             from feast.transformation.python_transformation import PythonTransformation
             from feast.transformation.substrait_transformation import (
@@ -814,6 +878,9 @@ class FeatureView(BaseFeatureView):
                 feature_transformation=transformation
                 if not skip_udf
                 else feature_transformation_proto,  # type: ignore[arg-type]
+                aggregations=aggregations,
+                enable_tiling=feature_view_proto.spec.enable_tiling,
+                tiling_hop_size=tiling_hop_size,
             )
             if skip_udf:
                 feature_view._raw_feature_transformation_proto = (
@@ -866,6 +933,11 @@ class FeatureView(BaseFeatureView):
 
         # Restore enable_validation from proto field.
         feature_view.enable_validation = feature_view_proto.spec.enable_validation
+
+        # Tiling flags can also live on a plain feature view (aggregations are
+        # restored via the constructor above).
+        feature_view.enable_tiling = feature_view_proto.spec.enable_tiling
+        feature_view.tiling_hop_size = tiling_hop_size
 
         # Restore enabled from proto's inverted 'disabled' field.
         # Proto bool defaults to False, so old protos without this field
