@@ -6,10 +6,20 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
-from feast import Entity, FeatureView, Field, FileSource
+from feast import (
+    Entity,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+    LabelView,
+    RepoConfig,
+)
 from feast.infra.data_sources.mlflow import MlflowDatasetSource
+from feast.offline_server import OfflineServer
 from feast.types import String
 from feast.value_type import ValueType
 
@@ -719,6 +729,101 @@ class TestSyncFromMlflowDatasetSource:
 
         result = _get_mlflow_dataset_source(store, "test_fv")
         assert result is src
+
+
+# ---------------------------------------------------------------------------
+# Offline writes: the source is read-only, its batch_source takes the rows
+# ---------------------------------------------------------------------------
+
+
+class TestOfflineWrite:
+    EVENT_TIME = pd.Timestamp("2026-01-01", tz="UTC")
+
+    def _rows(self, answer):
+        return pd.DataFrame(
+            {
+                "record_id": ["r1"],
+                "answer": [answer],
+                "event_timestamp": [self.EVENT_TIME],
+            }
+        )
+
+    @pytest.fixture
+    def sink(self, tmp_path):
+        path = tmp_path / "sink.parquet"
+        self._rows("a1").to_parquet(path)
+        return path
+
+    def _store(self, tmp_path, offline_store, sink, view_type=FeatureView, **kwargs):
+        entity = Entity(
+            name="record_id", join_keys=["record_id"], value_type=ValueType.STRING
+        )
+        view = view_type(
+            name="eval_view",
+            entities=[entity],
+            schema=[
+                Field(name="record_id", dtype=String),
+                Field(name="answer", dtype=String),
+            ],
+            source=MlflowDatasetSource(
+                name="eval_src",
+                dataset_name="ds",
+                batch_source=_batch_source(str(sink)),
+            ),
+            **kwargs,
+        )
+        store = FeatureStore(
+            config=RepoConfig(
+                project="offline_write",
+                provider="local",
+                registry=str(tmp_path / "registry.db"),
+                offline_store={"type": offline_store},
+                online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+                entity_key_serialization_version=3,
+            )
+        )
+        store.apply([entity, view])
+        return store
+
+    @pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
+    @pytest.mark.parametrize("view_type", [FeatureView, LabelView])
+    def test_write_to_offline_store(self, tmp_path, offline_store, sink, view_type):
+        store = self._store(tmp_path, offline_store, sink, view_type)
+
+        store.write_to_offline_store("eval_view", self._rows("a2"))
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
+
+    def test_materialize_offline_view(self, tmp_path, sink):
+        store = self._store(tmp_path, "duckdb", sink, offline=True)
+
+        with patch.object(
+            MlflowDatasetSource,
+            "to_arrow",
+            return_value=pa.Table.from_pandas(self._rows("a2")),
+        ):
+            day = pd.Timedelta(days=1)
+            store.materialize(self.EVENT_TIME - day, self.EVENT_TIME + day)
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
+
+    def test_write_through_offline_server(self, tmp_path, sink):
+        server = OfflineServer(
+            store=self._store(tmp_path, "duckdb", sink),
+            location="grpc://127.0.0.1:0",
+        )
+        server.flights["key"] = pa.Table.from_pandas(self._rows("a2"))
+
+        server.offline_write_batch(
+            {
+                "feature_view_names": ["eval_view"],
+                "name_aliases": [None],
+                "progress": None,
+            },
+            "key",
+        )
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
 
 
 # ---------------------------------------------------------------------------

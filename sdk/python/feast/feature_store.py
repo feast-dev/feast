@@ -88,6 +88,7 @@ from feast.inference import (
 from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
+    resolve_offline_write_view,
 )
 from feast.infra.provider import (
     Provider,
@@ -4133,11 +4134,13 @@ class FeatureStore:
         # RemoteRegistry each miss is a wasted gRPC round-trip on this per-batch
         # write path (see #6671).
         # TODO: validate that the resolved feature view type supports offline writes.
-        feature_view = cast(
-            FeatureView,
-            self.registry.get_any_feature_view(
-                feature_view_name, self.project, allow_cache=allow_registry_cache
-            ),
+        feature_view = resolve_offline_write_view(
+            cast(
+                FeatureView,
+                self.registry.get_any_feature_view(
+                    feature_view_name, self.project, allow_cache=allow_registry_cache
+                ),
+            )
         )
 
         provider = self._get_provider()
