@@ -50,7 +50,7 @@ FEAST_SERVER = os.getenv("FEAST_SERVER_URL", "http://localhost:6566")
 FEAST_MCP_URL = os.getenv("FEAST_MCP_URL", f"{FEAST_SERVER}/mcp")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
+LLM_MODEL = os.getenv("LLM_MODEL", "gpt-6-luna")
 MAX_TOOL_ROUNDS = 5
 
 # Module-level MCP session (initialised in main)
@@ -332,6 +332,9 @@ def _call_llm(messages: list, use_tools: bool = True) -> dict:
         "messages": messages,
         "temperature": 0.3,
     }
+    if LLM_MODEL == "gpt-6-luna":
+        # Chat Completions accepts tools for this model only without reasoning.
+        payload["reasoning_effort"] = "none"
     if use_tools:
         payload["tools"] = TOOLS_SPEC
     resp = requests.post(
