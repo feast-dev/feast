@@ -465,7 +465,7 @@ class TestOidcAuthClientManagerGetToken:
 class TestOidcClientRouting:
     def _make_repo_config(self, auth_dict: dict) -> RepoConfig:
         return RepoConfig(
-            project="test_project",
+            project="my_project",
             registry="data/registry.db",
             provider="local",
             auth=auth_dict,
@@ -542,7 +542,7 @@ class TestOidcClientRouting:
         )
         store = FeatureStore(
             config=RepoConfig(
-                project="test_project",
+                project="my_project",
                 registry=str(tmp_path / "registry.db"),
                 provider="local",
                 auth=auth_config,
