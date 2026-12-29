@@ -439,7 +439,7 @@ class RemoteOnlineStore(OnlineStore):
         if response.status_code == 200:
             logger.debug("Able to retrieve the online features from feature server.")
             response_json = json.loads(response.text)
-            event_ts = self._get_event_ts(response_json)
+            event_ts = self._get_event_ts(response_json, requested_features)
             # Build feature name -> ValueType mapping so we can reconstruct
             # complex types (nested collections, sets, etc.) that cannot be
             # inferred from raw JSON values alone.
@@ -817,10 +817,25 @@ class RemoteOnlineStore(OnlineStore):
             body["filters"] = filters.model_dump()
         return body
 
-    def _get_event_ts(self, response_json) -> Optional[datetime]:
+    def _get_event_ts(
+        self, response_json: dict, requested_features: Optional[List[str]] = None
+    ) -> Optional[datetime]:
         results = response_json.get("results") or []
-        if len(results) > 1:
-            event_timestamps = results[1].get("event_timestamps") or []
+        result_idx: Optional[int] = 1
+        if requested_features:
+            # Entity columns come first and do not carry the feature's timestamp.
+            metadata = response_json.get("metadata") or {}
+            feature_names = metadata.get("feature_names") or []
+            result_idx = next(
+                (
+                    feature_names.index(f)
+                    for f in requested_features
+                    if f in feature_names
+                ),
+                None,
+            )
+        if result_idx is not None and len(results) > result_idx:
+            event_timestamps = results[result_idx].get("event_timestamps") or []
             if event_timestamps:
                 return datetime.fromisoformat(
                     event_timestamps[0].replace("Z", "+00:00")
