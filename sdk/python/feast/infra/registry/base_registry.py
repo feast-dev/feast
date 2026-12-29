@@ -1274,12 +1274,14 @@ class BaseRegistry(ABC):
                         "body"
                     ] = on_demand_feature_view.feature_transformation.substrait_plan
                 else:
-                    odfv_dict["spec"]["featureTransformation"]["userDefinedFunction"][
-                        "body"
-                    ] = None
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = None
+                    # The transformation proto sets only one of these oneof
+                    # fields (e.g. a Python UDF has no substraitPlan), so null
+                    # out whichever is present rather than assuming both.
+                    feature_transformation = odfv_dict["spec"]["featureTransformation"]
+                    if "userDefinedFunction" in feature_transformation:
+                        feature_transformation["userDefinedFunction"]["body"] = None
+                    if "substraitPlan" in feature_transformation:
+                        feature_transformation["substraitPlan"]["body"] = None
                 registry_dict["onDemandFeatureViews"].append(odfv_dict)
         for stream_feature_view in sorted(
             self.list_stream_feature_views(project=project),
