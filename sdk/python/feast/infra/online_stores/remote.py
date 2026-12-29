@@ -747,9 +747,21 @@ class RemoteOnlineStore(OnlineStore):
                     f"Entity key has {len(row.join_keys)} join keys but "
                     f"{len(row.entity_values)} values; these must be the same length."
                 )
+            join_keys = set(row.join_keys)
+            if len(join_keys) != len(row.join_keys):
+                raise ValueError(
+                    f"Entity key has duplicate join keys: {list(row.join_keys)}."
+                )
+            if join_keys != set(entity_keys[0].join_keys):
+                raise ValueError(
+                    f"Entity key has join keys {sorted(join_keys)} but the first "
+                    f"entity key has {sorted(entity_keys[0].join_keys)}; all entity "
+                    "keys must have the same join keys."
+                )
             for join_key, value in zip(row.join_keys, row.entity_values):
+                val_attr = value.WhichOneof("val")
                 entity_columns.setdefault(join_key, []).append(
-                    getattr(value, value.WhichOneof("val"))  # type: ignore[arg-type]
+                    None if val_attr is None else getattr(value, val_attr)
                 )
 
         return {
