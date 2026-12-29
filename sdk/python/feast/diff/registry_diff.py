@@ -3,7 +3,11 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, TypeVar, cas
 
 from feast.base_feature_view import BaseFeatureView
 from feast.data_source import DataSource
-from feast.diff.property_diff import PropertyDiff, TransitionType
+from feast.diff.property_diff import (
+    PropertyDiff,
+    TransitionType,
+    property_diff_to_string,
+)
 from feast.entity import Entity
 from feast.feast_object import FeastObject, FeastObjectSpecProto
 from feast.feature_service import FeatureService
@@ -77,7 +81,7 @@ class RegistryDiff:
             log_string += f"{action} {feast_object_diff.feast_object_type.value} {Style.BRIGHT + color}{feast_object_diff.name}{Style.RESET_ALL}\n"
             if feast_object_diff.transition_type == TransitionType.UPDATE:
                 for _p in feast_object_diff.feast_object_property_diffs:
-                    log_string += f"\t{_p.property_name}: {Style.BRIGHT + color}{_p.val_existing}{Style.RESET_ALL} -> {Style.BRIGHT + Fore.LIGHTGREEN_EX}{_p.val_declared}{Style.RESET_ALL}\n"
+                    log_string += property_diff_to_string(_p)
 
         log_string = (
             f"{Style.BRIGHT + Fore.LIGHTBLUE_EX}No changes to registry"
@@ -197,6 +201,7 @@ def diff_registry_objects(
                                     _field.name + "." + _udf_field.name,
                                     getattr(current_udf, _udf_field.name),
                                     getattr(new_udf, _udf_field.name),
+                                    _udf_field,
                                 )
                             )
                 else:
@@ -206,6 +211,7 @@ def diff_registry_objects(
                             _field.name,
                             getattr(current_spec, _field.name),
                             getattr(new_spec, _field.name),
+                            _field,
                         )
                     )
     return FeastObjectDiff(
