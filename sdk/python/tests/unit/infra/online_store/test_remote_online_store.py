@@ -1137,3 +1137,174 @@ class TestRemoteOnlineStoreUpdateInfra:
             json={},
             verify=cert or True,
         )
+
+
+class TestRemoteOnlineStoreOnlineReadRequest:
+    """Tests for RemoteOnlineStore._construct_online_read_api_json_request."""
+
+    @pytest.fixture
+    def remote_store(self) -> RemoteOnlineStore:
+        return RemoteOnlineStore()
+
+    @pytest.fixture
+    def feature_view(self) -> FeatureView:
+        driver = Entity(
+            name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
+        )
+        customer = Entity(
+            name="customer", join_keys=["customer_id"], value_type=ValueType.STRING
+        )
+        source = FileSource(path="test.parquet", timestamp_field="event_timestamp")
+        return FeatureView(
+            name="test_feature_view",
+            entities=[driver, customer],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="customer_id", dtype=String),
+                Field(name="rate", dtype=Float32),
+            ],
+            source=source,
+        )
+
+    @staticmethod
+    def _composite_key(driver_id: int, customer: ValueProto) -> EntityKeyProto:
+        return EntityKeyProto(
+            join_keys=["driver_id", "customer_id"],
+            entity_values=[ValueProto(int64_val=driver_id), customer],
+        )
+
+    def test_null_join_key_value_serialized_as_none(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """An unset join key value is sent as null and keeps its row position."""
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            self._composite_key(1002, ValueProto()),
+            self._composite_key(1003, ValueProto(string_val="c")),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        expected = {
+            "driver_id": [1001, 1002, 1003],
+            "customer_id": ["a", None, "c"],
+        }
+        assert result["entities"] == expected
+        assert json.loads(json.dumps(result))["entities"] == expected
+
+    def test_preserves_every_join_key(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """A composite key gives one column per join key, in row order."""
+        entity_keys = [
+            self._composite_key(1003, ValueProto(string_val="b")),
+            self._composite_key(1001, ValueProto(string_val="c")),
+            self._composite_key(1002, ValueProto(string_val="a")),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {
+            "driver_id": [1003, 1001, 1002],
+            "customer_id": ["b", "c", "a"],
+        }
+
+    def test_single_join_key(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_keys = [
+            EntityKeyProto(
+                join_keys=["driver_id"], entity_values=[ValueProto(int64_val=driver_id)]
+            )
+            for driver_id in (1001, 1002)
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result == {
+            "features": ["test_feature_view:rate"],
+            "entities": {"driver_id": [1001, 1002]},
+        }
+
+    def test_mismatched_join_keys_and_values_raises(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_key = EntityKeyProto(
+            join_keys=["driver_id", "customer_id"],
+            entity_values=[ValueProto(int64_val=1001)],
+        )
+
+        with pytest.raises(ValueError, match=r"\b2 join keys.*\b1 value"):
+            remote_store._construct_online_read_api_json_request(
+                [entity_key], feature_view, ["rate"]
+            )
+
+    @pytest.mark.parametrize("composite_first", [True, False])
+    def test_inconsistent_join_keys_across_rows_raises(
+        self,
+        composite_first: bool,
+        remote_store: RemoteOnlineStore,
+        feature_view: FeatureView,
+    ) -> None:
+        """Rows with different join keys would give columns of unequal length."""
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            EntityKeyProto(
+                join_keys=["driver_id"], entity_values=[ValueProto(int64_val=1002)]
+            ),
+        ]
+        if not composite_first:
+            entity_keys.reverse()
+
+        with pytest.raises(ValueError):
+            remote_store._construct_online_read_api_json_request(
+                entity_keys, feature_view, ["rate"]
+            )
+
+    def test_duplicate_join_key_in_row_raises(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """A repeated join key would add two values to one column for one row."""
+        entity_key = EntityKeyProto(
+            join_keys=["driver_id", "driver_id"],
+            entity_values=[ValueProto(int64_val=1001), ValueProto(int64_val=1002)],
+        )
+
+        with pytest.raises(ValueError):
+            remote_store._construct_online_read_api_json_request(
+                [entity_key], feature_view, ["rate"]
+            )
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (ValueProto(unix_timestamp_val=1700000000), 1700000000),
+            (
+                ValueProto(uuid_val="123e4567-e89b-12d3-a456-426614174000"),
+                "123e4567-e89b-12d3-a456-426614174000",
+            ),
+        ],
+        ids=["unix_timestamp", "uuid"],
+    )
+    def test_join_key_value_sent_as_raw_scalar(
+        self,
+        value: ValueProto,
+        expected: int | str,
+        remote_store: RemoteOnlineStore,
+        feature_view: FeatureView,
+    ) -> None:
+        entity_key = EntityKeyProto(join_keys=["driver_id"], entity_values=[value])
+
+        result = remote_store._construct_online_read_api_json_request(
+            [entity_key], feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {"driver_id": [expected]}
+        assert type(result["entities"]["driver_id"][0]) is type(expected)
