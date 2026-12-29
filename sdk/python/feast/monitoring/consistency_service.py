@@ -37,10 +37,11 @@ isolation.
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -188,14 +189,46 @@ def _sets_match(
         and {int(v) for v in online} == {int(v) for v in offline}
     ):
         return True
-    unmatched = list(offline)
-    for item in online:
-        for idx, candidate in enumerate(unmatched):
-            if _values_match(item, candidate, rel_tol, abs_tol):
-                unmatched.pop(idx)
-                break
-        else:
+    online_items = list(online)
+    offline_items = list(offline)
+    n = len(online_items)
+
+    adj: List[List[int]] = []
+    for item in online_items:
+        neighbors = [
+            j
+            for j, candidate in enumerate(offline_items)
+            if _values_match(item, candidate, rel_tol, abs_tol)
+        ]
+        if not neighbors:
             return False
+        adj.append(neighbors)
+
+    # Find a complete one-to-one matching via shortest augmenting paths (BFS)
+    # so overlapping tolerance windows never depend on set iteration order.
+    match_right: List[int] = [-1] * n
+    for left in range(n):
+        parent_right: List[int] = [-1] * n
+        prev_right: List[int] = [-1] * n
+        queue: deque[Tuple[int, int]] = deque([(left, -1)])
+        found_right = -1
+        while queue and found_right == -1:
+            cur_left, from_right = queue.popleft()
+            for right in adj[cur_left]:
+                if parent_right[right] != -1:
+                    continue
+                parent_right[right] = cur_left
+                prev_right[right] = from_right
+                if match_right[right] == -1:
+                    found_right = right
+                    break
+                queue.append((match_right[right], right))
+        if found_right == -1:
+            return False
+        cur_right = found_right
+        while cur_right != -1:
+            match_right[cur_right] = parent_right[cur_right]
+            cur_right = prev_right[cur_right]
     return True
 
 

@@ -5,8 +5,10 @@ These cover the pure comparison helpers in
 store dependency.
 """
 
+import itertools
 import json
 import math
+from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -147,6 +149,71 @@ class TestClassifyCell:
         assert (
             classify_cell(set(), PRESENT, None, REL, ABS) == ONLINE_PRESENT_OFFLINE_NULL
         )
+
+    def test_set_comparison_with_overlapping_tolerances_is_order_independent(self):
+        class _OrderedSet(AbstractSet):
+            def __init__(self, items):
+                self._items = tuple(items)
+
+            def __contains__(self, item):
+                return item in self._items
+
+            def __iter__(self):
+                return iter(self._items)
+
+            def __len__(self):
+                return len(self._items)
+
+        # Plain sets with overlapping tolerance windows.
+        assert classify_cell({0.0, 1.0}, PRESENT, {-0.6, 0.6}, 0.0, 0.7) == MATCH
+        assert (
+            classify_cell({0.0, 0.5, 1.0}, PRESENT, {0.5, 1.0, 1.5}, 0.0, 0.6) == MATCH
+        )
+
+        # Every iteration order must produce the same result, even when a greedy
+        # first-match choice (e.g. 0.0 -> 0.6) would strand another element.
+        for left_order in itertools.permutations((0.0, 1.0)):
+            for right_order in itertools.permutations((-0.6, 0.6)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.7,
+                    )
+                    == MATCH
+                )
+
+        # 3-element chain requiring multi-step augmentation (0.5 -> 0.5 greedy
+        # choice would strand 0.0 or 1.0).
+        for left_order in itertools.permutations((0.0, 0.5, 1.0)):
+            for right_order in itertools.permutations((0.5, 1.0, 1.5)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.6,
+                    )
+                    == MATCH
+                )
+
+        # Overlapping ranges with no complete one-to-one pairing must mismatch
+        # under every iteration order.
+        for left_order in itertools.permutations((0.0, 0.1, 1.0)):
+            for right_order in itertools.permutations((0.5, 5.0, 6.0)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.6,
+                    )
+                    == MISMATCH
+                )
 
     def test_bool_does_not_match_numeric_and_supports_numpy_bool(self):
         assert classify_cell(True, PRESENT, 1, REL, ABS) == MISMATCH
