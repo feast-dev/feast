@@ -15,9 +15,9 @@ The demo creates the following components:
 
 ## Setup the environment
 Run the sample notebooks to setup the environment:
-* [01.1-startkeycloak](./01.1-startkeycloak.ipynb) to start a Keycloak container.
+* [01.1-start-keycloak.ipynb](./01.1-start-keycloak.ipynb) to start a Keycloak container.
 * [01.2-setup-keycloak.ipynb](./01.2-setup-keycloak.ipynb) to configure Keycloak with all the needed resources for the next steps.
-* [01.3-setup-feast.ipynb](./01.3-setup-feast.ipynb) to create the sample Feast store and inject the authoprization settings
+* [01.3-setup-feast.ipynb](./01.3-setup-feast.ipynb) to create the sample Feast store and inject the authorization settings
 * [02-registry_server.ipynb](./02-registry_server.ipynb) to start the Registry server
 * [03-online_server.ipynb](./03-online_server.ipynb) to start the Online store server
 * [04-offline_server.ipynb](04-offline_server.ipynb) to start the Offline store server

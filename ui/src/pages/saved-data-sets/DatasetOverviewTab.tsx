@@ -15,9 +15,11 @@ import {
   EuiCallOut,
 } from "@elastic/eui";
 import { useParams } from "react-router-dom";
+import EuiCustomLink from "../../components/EuiCustomLink";
 import DatasetFeaturesTable from "./DatasetFeaturesTable";
 import DatasetJoinKeysTable from "./DatasetJoinKeysTable";
 import useLoadDataset from "./useLoadDataset";
+import { assetTypeBadgeLabel, getCatalogFields } from "./catalogFields";
 
 function extractStorageInfo(data: any): { type: string; path: string } {
   const storage = data?.spec?.storage;
@@ -56,7 +58,7 @@ function formatTimestamp(ts: any): string {
 }
 
 const DatasetOverviewTab = () => {
-  let { datasetName } = useParams();
+  const { datasetName, projectName } = useParams();
 
   if (!datasetName) {
     throw new Error(
@@ -96,17 +98,23 @@ const DatasetOverviewTab = () => {
   const tags = data.spec?.tags || {};
   const featureServiceName =
     data.spec?.featureServiceName || data.spec?.feature_service_name;
+  const namespace = data.spec?.namespace || "";
+  const collection = data.spec?.collection || "";
+  const description = data.spec?.description || "";
+  const catalog = getCatalogFields(data);
+  const dataSources: string[] = data.spec?.dataSources || [];
   const createdTs = data.meta?.createdTimestamp || data.meta?.created_timestamp;
   const minEventTs =
     data.meta?.minEventTimestamp || data.meta?.min_event_timestamp;
   const maxEventTs =
     data.meta?.maxEventTimestamp || data.meta?.max_event_timestamp;
 
-  // Determine provenance: if min/max event timestamps exist, the dataset
-  // was likely created via SDK (persist), otherwise it was linked manually.
-  const provenance = minEventTs
-    ? "Created (feature retrieval)"
-    : "Linked (existing data)";
+  // Prefer catalog asset_type when set; fall back to event-timestamp heuristic.
+  const provenance = catalog.assetType
+    ? assetTypeBadgeLabel(catalog.assetType)
+    : minEventTs
+      ? "Created (feature retrieval)"
+      : "Linked (existing data)";
 
   return (
     <EuiFlexGroup gutterSize="l">
@@ -168,6 +176,101 @@ const DatasetOverviewTab = () => {
               </EuiBadge>
             </EuiDescriptionListDescription>
 
+            {description && (
+              <>
+                <EuiDescriptionListTitle>Description</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  {description}
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {namespace && (
+              <>
+                <EuiDescriptionListTitle>Namespace</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="primary">{namespace}</EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {collection && (
+              <>
+                <EuiDescriptionListTitle>Collection</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="accent">{collection}</EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.displayName && (
+              <>
+                <EuiDescriptionListTitle>Display Name</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  {catalog.displayName}
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.uuid && (
+              <>
+                <EuiDescriptionListTitle>UUID</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiText size="xs">
+                    <code>{catalog.uuid}</code>
+                  </EuiText>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.assetType && (
+              <>
+                <EuiDescriptionListTitle>Asset Type</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="hollow">
+                    {assetTypeBadgeLabel(catalog.assetType)}
+                  </EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.format && (
+              <>
+                <EuiDescriptionListTitle>Format</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiBadge color="default">{catalog.format}</EuiBadge>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.labels.length > 0 && (
+              <>
+                <EuiDescriptionListTitle>Labels</EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiFlexGroup gutterSize="xs" wrap responsive={false}>
+                    {catalog.labels.map((label) => (
+                      <EuiFlexItem grow={false} key={label}>
+                        <EuiBadge color="warning">{label}</EuiBadge>
+                      </EuiFlexItem>
+                    ))}
+                  </EuiFlexGroup>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
+            {catalog.metadataLocation && (
+              <>
+                <EuiDescriptionListTitle>
+                  Metadata Location
+                </EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  <EuiText size="xs">
+                    <code>{catalog.metadataLocation}</code>
+                  </EuiText>
+                </EuiDescriptionListDescription>
+              </>
+            )}
+
             <EuiDescriptionListTitle>Storage Type</EuiDescriptionListTitle>
             <EuiDescriptionListDescription>
               <EuiBadge color="hollow">{storageInfo.type}</EuiBadge>
@@ -179,6 +282,26 @@ const DatasetOverviewTab = () => {
                 <code>{storageInfo.path}</code>
               </EuiText>
             </EuiDescriptionListDescription>
+
+            {dataSources.length > 0 && (
+              <>
+                <EuiDescriptionListTitle>
+                  Data Source{dataSources.length > 1 ? "s" : ""}
+                </EuiDescriptionListTitle>
+                <EuiDescriptionListDescription>
+                  {dataSources.map((dsName, idx) => (
+                    <span key={dsName}>
+                      {idx > 0 && ", "}
+                      <EuiCustomLink
+                        to={`/p/${projectName}/data-source/${dsName}`}
+                      >
+                        {dsName}
+                      </EuiCustomLink>
+                    </span>
+                  ))}
+                </EuiDescriptionListDescription>
+              </>
+            )}
 
             {featureServiceName && (
               <>

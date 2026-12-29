@@ -15,10 +15,11 @@
 import decimal
 import json
 import logging
+import math
 import re
 import uuid as uuid_module
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
     import pyarrow
 
 # null timestamps get converted to -9223372036854775808
-NULL_TIMESTAMP_INT_VALUE: int = np.datetime64("NaT").astype(int)
+NULL_TIMESTAMP_INT_VALUE: int = np.datetime64("NaT", "ns").astype(int)
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,28 @@ def _zone_name(tzinfo: Optional[Any]) -> str:
         return key
     name = str(tzinfo)
     # zoneinfo prints as the key; pytz prints the name; offsets print as "UTC-07:00"
+    if not _is_readable_zone_name(name):
+        # pytz and dateutil fixed offsets print as "pytz.FixedOffset(330)" or
+        # "tzoffset(None, 19800)", which _zone_from_name can't read back. pyarrow
+        # returns pytz offsets for an offset-zoned timestamp column, so store the
+        # offset the way datetime.timezone prints it ("UTC+05:30").
+        offset = tzinfo.utcoffset(None)
+        if offset is not None:
+            return str(timezone(offset))
     return name
+
+
+def _is_readable_zone_name(zone: str) -> bool:
+    """Whether ``_zone_from_name`` resolves ``zone`` instead of falling back to UTC."""
+    if _fixed_offset_from_name(zone) is not None:
+        return True
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(zone)
+        return True
+    except Exception:
+        return False
 
 
 def _zone_from_name(zone: str):
@@ -235,17 +257,32 @@ def feast_value_type_to_python_type(
     if val_attr in ("uuid_val", "time_uuid_val"):
         return uuid_module.UUID(val) if isinstance(val, str) else val
     if val_attr in ("uuid_list_val", "time_uuid_list_val"):
-        return [uuid_module.UUID(v) if isinstance(v, str) else v for v in val]
+        # None elements are stored as "" (see _LIST_NONE_DEFAULTS)
+        return [
+            None if v == "" else uuid_module.UUID(v) if isinstance(v, str) else v
+            for v in val
+        ]
     if val_attr in ("uuid_set_val", "time_uuid_set_val"):
-        return {uuid_module.UUID(v) if isinstance(v, str) else v for v in val}
+        # A None element is stored as "", as in UUID lists
+        return {
+            None if v == "" else uuid_module.UUID(v) if isinstance(v, str) else v
+            for v in val
+        }
 
     # Convert DECIMAL values to decimal.Decimal objects
     if val_attr == "decimal_val":
         return decimal.Decimal(val) if isinstance(val, str) else val
     if val_attr == "decimal_list_val":
-        return [decimal.Decimal(v) if isinstance(v, str) else v for v in val]
+        return [
+            None if v == "" else decimal.Decimal(v) if isinstance(v, str) else v
+            for v in val
+        ]
     if val_attr == "decimal_set_val":
-        return {decimal.Decimal(v) if isinstance(v, str) else v for v in val}
+        # A None element is stored as "", as in DECIMAL lists
+        return {
+            None if v == "" else decimal.Decimal(v) if isinstance(v, str) else v
+            for v in val
+        }
 
     # Backward compatibility: handle UUIDs stored as string_val/string_list_val with feature_type hint
     if feature_type in (ValueType.UUID, ValueType.TIME_UUID) and isinstance(val, str):
@@ -394,7 +431,7 @@ def python_type_to_feast_value_type(
         "int64": ValueType.INT64,
         "uint64": ValueType.INT64,
         "int32": ValueType.INT32,
-        "uint32": ValueType.INT32,
+        "uint32": ValueType.INT64,
         "int16": ValueType.INT32,
         "uint16": ValueType.INT32,
         "uint8": ValueType.INT32,
@@ -416,6 +453,11 @@ def python_type_to_feast_value_type(
 
     if type_name in type_map:
         return type_map[type_name]
+
+    # datetimes in any other unit or timezone, e.g. "datetime64[us]" or
+    # "datetime64[ns, america/new_york]"
+    if type_name.startswith("datetime64"):
+        return ValueType.UNIX_TIMESTAMP
 
     # Handle pandas "object" dtype by inspecting the actual value
     if type_name == "object" and value is not None:
@@ -562,7 +604,7 @@ def _convert_value_type_str_to_value_type(type_str: str) -> ValueType:
         "UNIX_TIMESTAMP": ValueType.UNIX_TIMESTAMP,
         "BYTES_LIST": ValueType.BYTES_LIST,
         "STRING_LIST": ValueType.STRING_LIST,
-        "INT32_LIST ": ValueType.INT32_LIST,
+        "INT32_LIST": ValueType.INT32_LIST,
         "INT64_LIST": ValueType.INT64_LIST,
         "DOUBLE_LIST": ValueType.DOUBLE_LIST,
         "FLOAT_LIST": ValueType.FLOAT_LIST,
@@ -595,6 +637,8 @@ def _convert_value_type_str_to_value_type(type_str: str) -> ValueType:
         "DECIMAL_SET": ValueType.DECIMAL_SET,
         "SCALAR_MAP": ValueType.SCALAR_MAP,
         "ZONED_TIMESTAMP": ValueType.ZONED_TIMESTAMP,
+        "PDF_BYTES": ValueType.PDF_BYTES,
+        "IMAGE_BYTES": ValueType.IMAGE_BYTES,
     }
     return type_map.get(type_str, ValueType.STRING)
 
@@ -609,19 +653,30 @@ PYTHON_LIST_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.FLOAT_LIST: (
         FloatList,
         "float_list_val",
-        [np.float32, np.float64, float],
+        [np.float32, np.float64, float, int, np.int32, np.int64],
     ),
     ValueType.DOUBLE_LIST: (
         DoubleList,
         "double_list_val",
-        [np.float64, np.float32, float],
+        [np.float64, np.float32, float, int, np.int32, np.int64],
     ),
     ValueType.INT32_LIST: (Int32List, "int32_list_val", [np.int64, np.int32, int]),
     ValueType.INT64_LIST: (Int64List, "int64_list_val", [np.int64, np.int32, int]),
     ValueType.UNIX_TIMESTAMP_LIST: (
         Int64List,
         "int64_list_val",
-        [np.datetime64, np.int64, np.int32, int, datetime, Timestamp],
+        [
+            np.datetime64,
+            np.int64,
+            np.int32,
+            int,
+            datetime,
+            date,
+            # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
+            pd.Timestamp,
+            type(pd.NaT),
+            Timestamp,
+        ],
     ),
     ValueType.STRING_LIST: (StringList, "string_list_val", [np.str_, str]),
     ValueType.BOOL_LIST: (BoolList, "bool_list_val", [np.bool_, bool]),
@@ -649,19 +704,30 @@ PYTHON_SET_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ValueType.FLOAT_SET: (
         FloatSet,
         "float_set_val",
-        [np.float32, np.float64, float],
+        [np.float32, np.float64, float, int, np.int32, np.int64],
     ),
     ValueType.DOUBLE_SET: (
         DoubleSet,
         "double_set_val",
-        [np.float64, np.float32, float],
+        [np.float64, np.float32, float, int, np.int32, np.int64],
     ),
     ValueType.INT32_SET: (Int32Set, "int32_set_val", [np.int64, np.int32, int]),
     ValueType.INT64_SET: (Int64Set, "int64_set_val", [np.int64, np.int32, int]),
     ValueType.UNIX_TIMESTAMP_SET: (
         Int64Set,
         "unix_timestamp_set_val",
-        [np.datetime64, np.int64, np.int32, int, datetime, Timestamp],
+        [
+            np.datetime64,
+            np.int64,
+            np.int32,
+            int,
+            datetime,
+            date,
+            # pandas' own values, e.g. from pd.to_datetime(); NaT is stored as null.
+            pd.Timestamp,
+            type(pd.NaT),
+            Timestamp,
+        ],
     ),
     ValueType.STRING_SET: (StringSet, "string_set_val", [np.str_, str]),
     ValueType.BOOL_SET: (BoolSet, "bool_set_val", [np.bool_, bool]),
@@ -700,6 +766,7 @@ PYTHON_SCALAR_VALUE_TYPE_TO_PROTO_VALUE: Dict[
     ),
     ValueType.STRING: ("string_val", lambda x: str(x), None),
     ValueType.BYTES: ("bytes_val", lambda x: x, {bytes}),
+    ValueType.PDF_BYTES: ("bytes_val", lambda x: x, {bytes}),
     ValueType.IMAGE_BYTES: ("bytes_val", lambda x: x, {bytes}),
     ValueType.BOOL: ("bool_val", lambda x: x, {bool, np.bool_, int, np.int_}),
     ValueType.UUID: ("uuid_val", lambda x: str(x), {str, uuid_module.UUID}),
@@ -708,25 +775,48 @@ PYTHON_SCALAR_VALUE_TYPE_TO_PROTO_VALUE: Dict[
 }
 
 
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _datetime_to_unix_seconds(value: datetime) -> int:
+    """Whole seconds since the epoch, floored like numpy's datetime64[s] cast.
+
+    A naive datetime is UTC, as everywhere else in Feast; datetime.timestamp()
+    would read it in the machine's local timezone. int(value.timestamp()) would
+    also truncate toward zero, moving a pre-1970 datetime with a fractional
+    second one second later (23:59:59.5 becomes 00:00:00).
+    """
+    if value.utcoffset() is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (value - _UNIX_EPOCH) // timedelta(seconds=1)
+
+
 def _python_datetime_to_int_timestamp(
     values: Sequence[Any],
-) -> Sequence[Union[int, np.int_]]:
+) -> Sequence[Union[int, np.int64]]:
     # Fast path for Numpy array.
-    if isinstance(values, np.ndarray) and isinstance(values.dtype, np.datetime64):
+    if isinstance(values, np.ndarray) and np.issubdtype(values.dtype, np.datetime64):
         if values.ndim != 1:
             raise ValueError("Only 1 dimensional arrays are supported.")
-        return cast(Sequence[np.int_], values.astype("datetime64[s]").astype(np.int_))
+        return cast(Sequence[np.int64], values.astype("datetime64[s]").astype(np.int64))
 
-    int_timestamps = []
+    int_timestamps: List[Union[int, np.int64]] = []
     for value in values:
-        if isinstance(value, datetime):
-            int_timestamps.append(int(value.timestamp()))
+        if pd.isna(value):
+            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+        elif isinstance(value, datetime):
+            int_timestamps.append(_datetime_to_unix_seconds(value))
+        elif isinstance(value, date):
+            # Arrow date32 columns arrive as datetime.date, which carries no time
+            # of day.  Feast maps date to UNIX_TIMESTAMP, so read midnight UTC.
+            midnight = datetime(value.year, value.month, value.day)
+            int_timestamps.append(_datetime_to_unix_seconds(midnight))
         elif isinstance(value, Timestamp):
             int_timestamps.append(int(value.ToSeconds()))
         elif isinstance(value, np.datetime64):
-            int_timestamps.append(value.astype("datetime64[s]").astype(np.int_))  # type: ignore[attr-defined]
-        elif isinstance(value, type(np.nan)):
-            int_timestamps.append(NULL_TIMESTAMP_INT_VALUE)
+            int_timestamps.append(value.astype("datetime64[s]").astype(np.int64))  # type: ignore[attr-defined]
+        elif isinstance(value, (float, np.floating)):
+            int_timestamps.append(math.floor(float(value)))
         else:
             int_timestamps.append(int(value))
     return int_timestamps
@@ -865,7 +955,7 @@ def _python_set_to_proto_values(
         return value
 
     converted_values = [convert_set_to_list(v) for v in values]
-    sample = next(filter(_non_empty_value, converted_values), None)
+    sample = next(filter(_non_empty_collection_sample, converted_values), None)
 
     # Bytes to array type conversion
     if isinstance(sample, (bytes, bytearray)):
@@ -907,11 +997,12 @@ def _python_set_to_proto_values(
         )
 
     if feast_value_type in (ValueType.UUID_SET, ValueType.TIME_UUID_SET):
-        # uuid.UUID objects must be converted to str for StringSet proto.
+        # uuid.UUID objects must be converted to str for StringSet proto; a None
+        # element is stored as "", as in UUID lists.
         return [
             (
                 ProtoValue(
-                    **{set_field_name: set_proto_type(val=[str(e) for e in value])}  # type: ignore[arg-type, misc]
+                    **{set_field_name: set_proto_type(val=_elements_to_str(value))}  # type: ignore[arg-type, misc]
                 )
                 if value is not None
                 else ProtoValue()
@@ -920,11 +1011,12 @@ def _python_set_to_proto_values(
         ]
 
     if feast_value_type == ValueType.DECIMAL_SET:
-        # decimal.Decimal objects must be converted to str for StringSet proto.
+        # decimal.Decimal objects must be converted to str for StringSet proto; a None
+        # element is stored as "", as in DECIMAL lists.
         return [
             (
                 ProtoValue(
-                    **{set_field_name: set_proto_type(val=[str(e) for e in value])}  # type: ignore[arg-type, misc]
+                    **{set_field_name: set_proto_type(val=_elements_to_str(value))}  # type: ignore[arg-type, misc]
                 )
                 if value is not None
                 else ProtoValue()
@@ -944,6 +1036,11 @@ def _python_set_to_proto_values(
 # Per-type default values substituted for None elements inside list columns.
 # Protobuf repeated fields do not accept None, so we replace with a
 # type-appropriate zero/empty value.
+def _elements_to_str(values: Any) -> List[str]:
+    """Each element as a string, with None as "" so it reads back as None."""
+    return ["" if e is None else str(e) for e in values]
+
+
 _LIST_NONE_DEFAULTS: Dict[ValueType, Any] = {
     ValueType.STRING_LIST: "",
     ValueType.BYTES_LIST: b"",
@@ -967,6 +1064,12 @@ def _sanitize_list_value(value: Any, feast_value_type: ValueType) -> Any:
     or None elements, so we normalise here before building proto messages.
     """
     if isinstance(value, np.ndarray):
+        if (
+            feast_value_type == ValueType.UNIX_TIMESTAMP_LIST
+            and value.dtype.kind == "M"
+        ):
+            # tolist() turns nanosecond timestamps into integers without units.
+            return list(value)
         value = value.tolist()
     none_default = _LIST_NONE_DEFAULTS.get(feast_value_type)
     if none_default is not None and isinstance(value, list):
@@ -1010,13 +1113,20 @@ def _convert_list_values_to_proto(
 
         json_sample = json.loads(sample)
         if isinstance(json_sample, list):
-            json_values = [json.loads(value) for value in values]
+            json_values = [
+                json.loads(value) if value is not None else None for value in values
+            ]
             if feast_value_type == ValueType.BOOL_LIST:
                 json_values = [
-                    [bool(item) for item in list_item] for list_item in json_values
+                    [bool(item) for item in list_item]
+                    if list_item is not None
+                    else None
+                    for list_item in json_values
                 ]
             return [
                 ProtoValue(**{field_name: proto_type(val=v)})  # type: ignore[arg-type]
+                if v is not None
+                else ProtoValue()
                 for v in json_values
             ]
         raise _type_err(sample, valid_types[0])
@@ -1077,6 +1187,15 @@ def _is_array_like(value: Any) -> bool:
     )
 
 
+def _is_key_value_pairs(value: Any) -> bool:
+    """Return True if *value* is a sequence of (key, value) pairs, the form an
+    Arrow map column takes after ``to_numpy()``, ``to_pylist()`` or a pandas
+    round trip."""
+    return isinstance(value, (list, np.ndarray)) and all(
+        isinstance(pair, (list, tuple, np.ndarray)) and len(pair) == 2 for pair in value
+    )
+
+
 def _convert_scalar_values_to_proto(
     feast_value_type: ValueType,
     values: List[Any],
@@ -1130,7 +1249,7 @@ def _convert_scalar_values_to_proto(
                 out.append(
                     ProtoValue(
                         zoned_timestamp_val=ZonedTimestamp(
-                            unix_timestamp=int(dt.timestamp()),
+                            unix_timestamp=_datetime_to_unix_seconds(dt),
                             zone=_zone_name(value.tzinfo),
                         )
                     )  # type: ignore
@@ -1229,6 +1348,9 @@ def _python_value_to_proto_value(
             else:
                 if isinstance(value, str):
                     value = json.loads(value)
+                if _is_key_value_pairs(value):
+                    # An Arrow map column arrives as key/value pairs, not a dict.
+                    value = {key: item for key, item in value}
                 if not isinstance(value, dict):
                     raise TypeError(
                         f"Expected dict for MAP type, got {type(value).__name__}: {value!r}"
@@ -1340,13 +1462,11 @@ def _python_value_to_proto_value(
                 )
         return result
 
-    # Get sample for type checking
-    sample = next(filter(_non_empty_value, values), None)
-
     # Dispatch to appropriate converter based on type category
     type_name_lower = feast_value_type.name.lower()
 
     if "list" in type_name_lower:
+        sample = next(filter(_non_empty_collection_sample, values), None)
         return _convert_list_values_to_proto(feast_value_type, values, sample)
 
     if "set" in type_name_lower:
@@ -1472,8 +1592,7 @@ def _python_value_to_map_key_proto(key: Any) -> MapKey:
     if isinstance(key, bytes):
         return MapKey(bytes_key=key)
     if isinstance(key, (datetime, pd.Timestamp)):
-        ts = int(pd.Timestamp(key).timestamp())
-        return MapKey(unix_timestamp_key=ts)
+        return MapKey(unix_timestamp_key=_datetime_to_unix_seconds(key))
     raise TypeError(
         f"Unsupported key type for SCALAR_MAP: {type(key).__name__}. "
         "Supported non-string key types: int, float, bool, uuid.UUID, "
@@ -1499,6 +1618,20 @@ def python_values_to_proto_values(
 ) -> List[ProtoValue]:
     value_type = feature_type
     sample = next(filter(_non_empty_value, values), None)  # first not empty value
+    if isinstance(sample, ProtoValue):
+        # Already converted, e.g. entities and request data from a gRPC
+        # RepeatedValue: keep these values as they are, whatever their type.
+        if feature_type == ValueType.UNKNOWN:
+            value_type = PROTO_VALUE_TO_VALUE_TYPE_MAP.get(
+                sample.WhichOneof("val") or "", ValueType.UNKNOWN
+            )
+        return [
+            value
+            if isinstance(value, ProtoValue)
+            else python_values_to_proto_values([value], value_type)[0]
+            for value in values
+        ]
+
     if sample is not None and feature_type == ValueType.UNKNOWN:
         if isinstance(sample, (list, np.ndarray)):
             value_type = (
@@ -1576,10 +1709,10 @@ VALUE_TYPE_TO_PROTO_VALUE_MAP: Dict[ValueType, str] = {
 
 def _proto_value_to_value_type(proto_value: ProtoValue) -> ValueType:
     """
-    Returns Feast ValueType given Feast ValueType string.
+    Returns Feast ValueType given a Feast proto value.
 
     Args:
-        proto_str: str
+        proto_value: ProtoValue
 
     Returns:
         A variant of ValueType.
@@ -1590,8 +1723,22 @@ def _proto_value_to_value_type(proto_value: ProtoValue) -> ValueType:
     return PROTO_VALUE_TO_VALUE_TYPE_MAP[proto_str]
 
 
+_FIXED_SIZE_LIST_PREFIX = "fixed_size_list<item: "
+
+
 def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
     is_list = False
+    if pa_type_as_str.startswith(_FIXED_SIZE_LIST_PREFIX):
+        # A fixed-width vector is a list whose width happens to be fixed, and is
+        # how Arrow-native stores represent embeddings. Feast value types do not
+        # encode a width -- Field.vector_length carries it -- so this decodes to
+        # the same value type as the variable-width spelling, and is rewritten
+        # into that spelling so the list handling below stays single-sourced.
+        inner = pa_type_as_str[len(_FIXED_SIZE_LIST_PREFIX) :]
+        closing = inner.rfind(">")
+        if closing != -1:
+            pa_type_as_str = f"list<item: {inner[:closing]}>"
+
     if pa_type_as_str.startswith("list<item: "):
         is_list = True
         inner_str = pa_type_as_str[len("list<item: ") : -1]
@@ -1602,16 +1749,38 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
 
     if pa_type_as_str.startswith("timestamp"):
         value_type = ValueType.UNIX_TIMESTAMP
+    elif pa_type_as_str.startswith("date32") or pa_type_as_str.startswith("date64"):
+        # Mirror the DataFrame inference path, which maps "date" to UNIX_TIMESTAMP.
+        value_type = ValueType.UNIX_TIMESTAMP
     elif pa_type_as_str.startswith("map<"):
         value_type = ValueType.MAP
     elif pa_type_as_str == "large_string":
         value_type = ValueType.JSON
+    elif pa_type_as_str == "large_binary":
+        value_type = ValueType.BYTES
+    elif pa_type_as_str == "halffloat":
+        value_type = ValueType.FLOAT
+    elif pa_type_as_str.startswith("decimal128") or pa_type_as_str.startswith(
+        "decimal256"
+    ):
+        # Mirror the DataFrame inference path, which maps "decimal" to DECIMAL.
+        value_type = ValueType.DECIMAL
+    elif pa_type_as_str.startswith("dictionary<"):
+        # pandas writes "category" columns as Arrow dictionaries; the DataFrame
+        # inference path maps "category" to STRING.
+        value_type = ValueType.STRING
     elif pa_type_as_str.startswith("struct<") or pa_type_as_str.startswith("struct{"):
         value_type = ValueType.STRUCT
     else:
         type_map = {
+            "int8": ValueType.INT32,
+            "int16": ValueType.INT32,
             "int32": ValueType.INT32,
             "int64": ValueType.INT64,
+            "uint8": ValueType.INT32,
+            "uint16": ValueType.INT32,
+            "uint32": ValueType.INT64,
+            "uint64": ValueType.INT64,
             "double": ValueType.DOUBLE,
             "float": ValueType.FLOAT,
             "string": ValueType.STRING,
@@ -1626,7 +1795,13 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
             "list<element: bytes>": ValueType.BYTES_LIST,
             "list<element: float>": ValueType.FLOAT_LIST,
         }
-        value_type = type_map[pa_type_as_str]
+        mapped_value_type = type_map.get(pa_type_as_str)
+        if mapped_value_type is None:
+            raise ValueError(
+                f"Feast cannot infer a value type for the Arrow type '{pa_type_as_str}'. "
+                "Declare the feature view schema explicitly, or extend the Arrow type mapping."
+            )
+        value_type = mapped_value_type
 
     if is_list:
         value_type = ValueType[value_type.name + "_LIST"]
@@ -1668,20 +1843,24 @@ def bq_to_feast_value_type(bq_type_as_str: str) -> ValueType:
 
 def mssql_to_feast_value_type(mssql_type_as_str: str) -> ValueType:
     type_map = {
-        "bigint": ValueType.FLOAT,
+        "bigint": ValueType.INT64,
         "binary": ValueType.BYTES,
         "bit": ValueType.BOOL,
         "char": ValueType.STRING,
         "date": ValueType.UNIX_TIMESTAMP,
         "datetime": ValueType.UNIX_TIMESTAMP,
+        "datetime2": ValueType.UNIX_TIMESTAMP,
         "datetimeoffset": ValueType.UNIX_TIMESTAMP,
-        "float": ValueType.FLOAT,
+        "decimal": ValueType.DECIMAL,
+        "float": ValueType.DOUBLE,
         "int": ValueType.INT32,
         "nchar": ValueType.STRING,
         "nvarchar": ValueType.STRING,
         "nvarchar(max)": ValueType.STRING,
+        "numeric": ValueType.DECIMAL,
         "json": ValueType.JSON,
         "real": ValueType.FLOAT,
+        "smalldatetime": ValueType.UNIX_TIMESTAMP,
         "smallint": ValueType.INT32,
         "tinyint": ValueType.INT32,
         "varbinary": ValueType.BYTES,
@@ -1763,7 +1942,9 @@ def pa_to_mssql_type(pa_type: "pyarrow.DataType") -> str:
         return "date"
 
     if pa_type_as_str.startswith("decimal"):
-        return pa_type_as_str
+        # str() of a PyArrow decimal is "decimal128(p, s)", which is not an MSSQL
+        # type, so build "decimal(p,s)" from the precision and scale.
+        return f"decimal({pa_type.precision},{pa_type.scale})"
 
     if pa_type_as_str.startswith("map<"):
         return "nvarchar(max)"
@@ -1782,9 +1963,14 @@ def pa_to_mssql_type(pa_type: "pyarrow.DataType") -> str:
         "int16": "smallint",
         "int32": "int",
         "int64": "bigint",
+        # MSSQL integer types are signed, except tinyint (unsigned 0..255),
+        # so uint16/uint32 must widen to the next larger signed type to avoid
+        # overflow in the generated DDL. This mirrors the widening already done
+        # in the Athena and Postgres mappers; uint64 uses bigint, the largest
+        # MSSQL integer type.
         "uint8": "tinyint",
-        "uint16": "smallint",
-        "uint32": "int",
+        "uint16": "int",
+        "uint32": "bigint",
         "uint64": "bigint",
         "float": "float",
         "double": "real",
@@ -1887,8 +2073,9 @@ def pa_to_redshift_value_type(pa_type: "pyarrow.DataType") -> str:
         return "date"
 
     if pa_type_as_str.startswith("decimal"):
-        # PyArrow decimal types (e.g. "decimal(38,37)") luckily directly map to the Redshift type.
-        return pa_type_as_str
+        # str() of a PyArrow decimal is "decimal128(p, s)", which is not a Redshift
+        # type, so build "decimal(p,s)" from the precision and scale.
+        return f"decimal({pa_type.precision},{pa_type.scale})"
 
     if pa_type_as_str.startswith("list"):
         return "super"
@@ -1930,10 +2117,19 @@ def _non_empty_value(value: Any) -> bool:
     Check that there's enough data we can use for type inference.
     If primitive type - just checking that it's not None
     If iterable - checking that there's some elements (len > 0)
-    String is special case: "" - empty string is considered non empty
+    Empty strings and bytes still provide a scalar type.
     """
     return value is not None and (
-        not isinstance(value, Sized) or len(value) > 0 or isinstance(value, str)
+        not isinstance(value, Sized)
+        or len(value) > 0
+        or isinstance(value, (str, bytes))
+    )
+
+
+def _non_empty_collection_sample(value: Any) -> bool:
+    """Treat bare empty bytes as an empty iterable for typed lists and sets."""
+    return _non_empty_value(value) and not (
+        isinstance(value, bytes) and len(value) == 0
     )
 
 
@@ -1945,6 +2141,8 @@ def spark_to_feast_value_type(spark_type_as_str: str) -> ValueType:
         "string": ValueType.STRING,
         "int": ValueType.INT32,
         "short": ValueType.INT32,
+        "smallint": ValueType.INT32,
+        "tinyint": ValueType.INT32,
         "bigint": ValueType.INT64,
         "long": ValueType.INT64,
         "double": ValueType.DOUBLE,
@@ -1956,6 +2154,8 @@ def spark_to_feast_value_type(spark_type_as_str: str) -> ValueType:
         "array<byte>": ValueType.BYTES_LIST,
         "array<string>": ValueType.STRING_LIST,
         "array<int>": ValueType.INT32_LIST,
+        "array<smallint>": ValueType.INT32_LIST,
+        "array<tinyint>": ValueType.INT32_LIST,
         "array<bigint>": ValueType.INT64_LIST,
         "array<double>": ValueType.DOUBLE_LIST,
         "array<decimal>": ValueType.DOUBLE_LIST,
@@ -2014,10 +2214,16 @@ def arrow_to_pg_type(t_str: str) -> str:
             return "jsonb"
         if t_str.startswith("struct<") or t_str.startswith("struct{"):
             return "jsonb"
+        if t_str.startswith("decimal"):
+            return "numeric"
+        if t_str.startswith("date"):
+            return "date"
         return {
-            "null": "null",
+            # Postgres has no "null" type; an all-null column still needs one.
+            "null": "text",
             "bool": "boolean",
-            "int8": "tinyint",
+            # Postgres has no 1-byte integer type.
+            "int8": "smallint",
             "int16": "smallint",
             "int32": "int",
             "int64": "bigint",
@@ -2032,7 +2238,8 @@ def arrow_to_pg_type(t_str: str) -> str:
             "uint64": "bigint",
             "float": "float",
             "double": "double precision",
-            "binary": "binary",
+            "binary": "bytea",
+            "large_binary": "bytea",
             "string": "text",
         }[t_str]
     except KeyError:
@@ -2047,7 +2254,7 @@ def pg_type_to_feast_value_type(type_str: str) -> ValueType:
         "bigint": ValueType.INT64,
         "smallint": ValueType.INT32,
         "integer": ValueType.INT32,
-        "real": ValueType.DOUBLE,
+        "real": ValueType.FLOAT,
         "double precision": ValueType.DOUBLE,
         "boolean[]": ValueType.BOOL_LIST,
         "bytea[]": ValueType.BYTES_LIST,
@@ -2058,7 +2265,7 @@ def pg_type_to_feast_value_type(type_str: str) -> ValueType:
         "text[]": ValueType.STRING_LIST,
         "character[]": ValueType.STRING_LIST,
         "bigint[]": ValueType.INT64_LIST,
-        "real[]": ValueType.DOUBLE_LIST,
+        "real[]": ValueType.FLOAT_LIST,
         "double precision[]": ValueType.DOUBLE_LIST,
         "character": ValueType.STRING,
         "character varying": ValueType.STRING,
@@ -2198,25 +2405,62 @@ def pg_type_code_to_arrow(code: int) -> str:
 
 def athena_to_feast_value_type(athena_type_as_str: str) -> ValueType:
     # Type names from https://docs.aws.amazon.com/athena/latest/ug/data-types.html
+    athena_type = athena_type_as_str.lower().strip()
+    if athena_type.startswith("array"):
+        inner_type_match = re.search(r"(?:<|\[)(.+)(?:>|\])", athena_type)
+        if inner_type_match:
+            inner_type = inner_type_match.group(1).strip()
+            inner_feast_type = athena_to_feast_value_type(inner_type)
+
+            list_mapping = {
+                ValueType.BYTES: ValueType.BYTES_LIST,
+                ValueType.STRING: ValueType.STRING_LIST,
+                ValueType.INT32: ValueType.INT32_LIST,
+                ValueType.INT64: ValueType.INT64_LIST,
+                ValueType.DOUBLE: ValueType.DOUBLE_LIST,
+                ValueType.FLOAT: ValueType.FLOAT_LIST,
+                ValueType.BOOL: ValueType.BOOL_LIST,
+                ValueType.UNIX_TIMESTAMP: ValueType.UNIX_TIMESTAMP_LIST,
+                ValueType.MAP: ValueType.MAP_LIST,
+                ValueType.JSON: ValueType.JSON_LIST,
+                ValueType.STRUCT: ValueType.STRUCT_LIST,
+                ValueType.UUID: ValueType.UUID_LIST,
+                ValueType.DECIMAL: ValueType.DECIMAL_LIST,
+            }
+            return list_mapping.get(inner_feast_type, ValueType.VALUE_LIST)
+        return ValueType.VALUE_LIST
+
+    base_type = re.split(r"[(<\[]", athena_type)[0].strip()
+
+    if "timestamp" in base_type or "time" in base_type or "date" in base_type:
+        return ValueType.UNIX_TIMESTAMP
+
     type_map = {
-        "null": ValueType.UNKNOWN,
+        "null": ValueType.UNKNOWN,  # There is a null type, but this preserves backwards compat
         "boolean": ValueType.BOOL,
         "tinyint": ValueType.INT32,
         "smallint": ValueType.INT32,
         "int": ValueType.INT32,
+        "integer": ValueType.INT32,
         "bigint": ValueType.INT64,
         "double": ValueType.DOUBLE,
         "float": ValueType.FLOAT,
+        "real": ValueType.FLOAT,
+        "decimal": ValueType.DECIMAL,
         "binary": ValueType.BYTES,
+        "varbinary": ValueType.BYTES,
         "char": ValueType.STRING,
         "varchar": ValueType.STRING,
         "string": ValueType.STRING,
-        "timestamp": ValueType.UNIX_TIMESTAMP,
         "json": ValueType.JSON,
         "struct": ValueType.STRUCT,
+        "row": ValueType.STRUCT,
         "map": ValueType.MAP,
+        "uuid": ValueType.UUID,
+        "ipaddress": ValueType.STRING,
     }
-    return type_map[athena_type_as_str.lower()]
+
+    return type_map.get(base_type, ValueType.UNKNOWN)
 
 
 def pa_to_athena_value_type(pa_type: "pyarrow.DataType") -> str:
@@ -2231,6 +2475,9 @@ def pa_to_athena_value_type(pa_type: "pyarrow.DataType") -> str:
 
     if pa_type_as_str.startswith("python_values_to_proto_values"):
         return pa_type_as_str
+
+    if pa_type_as_str.startswith("decimal"):
+        return f"decimal({pa_type.precision},{pa_type.scale})"
 
     if pa_type_as_str.startswith("list"):
         return "array<string>"
@@ -2254,10 +2501,14 @@ def pa_to_athena_value_type(pa_type: "pyarrow.DataType") -> str:
         "int16": "smallint",
         "int32": "int",
         "int64": "bigint",
-        "uint8": "tinyint",
-        "uint16": "tinyint",
-        "uint32": "tinyint",
-        "uint64": "tinyint",
+        # Athena integer types are signed, so unsigned Arrow types must be
+        # widened to the next-larger signed type to avoid overflow in the
+        # generated DDL (e.g. uint32 exceeds signed int's max). This mirrors
+        # the widening already done in arrow_to_pg_type for Postgres.
+        "uint8": "smallint",
+        "uint16": "int",
+        "uint32": "bigint",
+        "uint64": "bigint",
         "float": "float",
         "double": "double",
         "binary": "binary",
@@ -2344,6 +2595,10 @@ def convert_scalar_column(
         return series.astype("string")
     elif value_type == ValueType.UNIX_TIMESTAMP:
         return pd.to_datetime(series, unit="s", errors="coerce")
+    elif value_type == ValueType.BYTES:
+        # astype("bytes") goes through a fixed-width NumPy type, which strips trailing
+        # null bytes and turns None into b"None".
+        return series
     elif value_type in (ValueType.JSON, ValueType.STRUCT, ValueType.MAP):
         return series
     else:

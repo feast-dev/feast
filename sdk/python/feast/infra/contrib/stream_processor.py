@@ -2,7 +2,6 @@ from abc import ABC, abstractmethod
 from types import MethodType
 from typing import TYPE_CHECKING, Any, Optional
 
-from pyspark.sql import DataFrame
 from typing_extensions import TypeAlias
 
 from feast.data_source import DataSource, PushMode
@@ -15,10 +14,14 @@ if TYPE_CHECKING:
 
 STREAM_PROCESSOR_CLASS_FOR_TYPE = {
     ("spark", "kafka"): "feast.infra.contrib.spark_kafka_processor.SparkKafkaProcessor",
+    ("flink", "kafka"): "feast.infra.contrib.flink_kafka_processor.FlinkKafkaProcessor",
 }
 
-# TODO: support more types other than just Spark.
-StreamTable: TypeAlias = DataFrame
+# A StreamTable is the stream engine's lazy table/dataframe handle: a PySpark
+# DataFrame for the Spark processor, a PyFlink Table for the Flink processor. It
+# is typed as ``Any`` so that importing this framework never requires any one
+# engine to be installed — Spark-only and Flink-only installs are both valid.
+StreamTable: TypeAlias = Any
 
 
 class ProcessorConfig(FeastConfigBaseModel):
@@ -99,10 +102,15 @@ def get_stream_processor_object(
     transformation, and then writes it to the online store. It will also preprocess the data
     if a preprocessor method is defined.
     """
-    if config.mode == "spark" and config.source == "kafka":
-        stream_processor = STREAM_PROCESSOR_CLASS_FOR_TYPE[("spark", "kafka")]
+    key = (config.mode, config.source)
+    if key in STREAM_PROCESSOR_CLASS_FOR_TYPE:
+        stream_processor = STREAM_PROCESSOR_CLASS_FOR_TYPE[key]
         module_name, class_name = stream_processor.rsplit(".", 1)
         cls = import_class(module_name, class_name, "StreamProcessor")
         return cls(fs=fs, sfv=sfv, config=config, preprocess_fn=preprocess_fn)
     else:
-        raise ValueError("other processors besides spark-kafka not supported")
+        raise ValueError(
+            f"Stream processor for mode='{config.mode}', source='{config.source}' is "
+            f"not supported. Supported combinations: "
+            f"{sorted(STREAM_PROCESSOR_CLASS_FOR_TYPE.keys())}."
+        )

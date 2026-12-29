@@ -2,16 +2,52 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 
 from feast.api.registry.rest.rest_utils import (
     get_pagination_params,
     get_sorting_params,
     grpc_call,
 )
+from feast.permissions.action import AuthzedAction
+from feast.permissions.security_manager import assert_permissions, get_security_manager
 from feast.protos.feast.registry import RegistryServer_pb2
 from feast.repo_config import BATCH_ENGINE_CLASS_FOR_TYPE
 
 logger = logging.getLogger(__name__)
+
+
+class ComputeEngineConfigResponse(BaseModel):
+    """High-level, non-secret compute engine settings returned by the REST API.
+
+    This is the explicit, fail-closed contract for the ``config`` block: only
+    these fields are ever exposed, so credentials, connection identity,
+    location/URL values and nested settings are never returned.
+    """
+
+    type: str
+    region: Optional[str] = None
+    namespace: Optional[str] = None
+    warehouse: Optional[str] = None
+    database: Optional[str] = None
+    catalog: Optional[str] = None
+    parallelism: Optional[int] = None
+    partitions: Optional[int] = None
+
+
+def _engine_config_response(
+    engine_type: str, engine_config: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Project a raw engine config onto the public response fields."""
+    scalar_types = (str, int, float, bool)
+    known = {
+        name: engine_config[name]
+        for name in ComputeEngineConfigResponse.model_fields
+        if name != "type" and isinstance(engine_config.get(name), scalar_types)
+    }
+    return ComputeEngineConfigResponse.model_construct(
+        type=engine_type, **known
+    ).model_dump(exclude_none=True)
 
 
 def _extract_engine_info(store) -> Dict[str, Any]:
@@ -58,33 +94,60 @@ def _extract_engine_info(store) -> Dict[str, Any]:
     return {
         "engineType": engine_type,
         "engineClass": engine_class,
-        "config": engine_config,
+        "config": _engine_config_response(engine_type, engine_config),
     }
 
 
 def _extract_materialization_jobs(
     grpc_handler, project: str, allow_cache: bool = True
 ) -> List[Dict[str, Any]]:
-    """Extract materialization job info from feature view metadata."""
-    req = RegistryServer_pb2.ListFeatureViewsRequest(
-        project=project,
-        allow_cache=allow_cache,
-    )
-    response = grpc_call(grpc_handler.ListFeatureViews, req)
-    feature_views = response.get("featureViews", [])
+    """Extract materialization job info from feature view metadata.
 
-    jobs: List[Dict[str, Any]] = []
-    for fv in feature_views:
-        spec = fv.get("spec", fv)
+    One job row is emitted per saved materialization interval. A feature view
+    currently in the ``MATERIALIZING`` state also yields a single RUNNING row:
+    a run in progress has no saved interval yet, so the registry only knows the
+    view is being written, not the date range. RUNNING rows are returned first,
+    then succeeded rows ordered by most recent start time.
+    """
+    response = grpc_call(
+        grpc_handler.ListAllFeatureViews,
+        RegistryServer_pb2.ListAllFeatureViewsRequest(
+            project=project, allow_cache=allow_cache
+        ),
+    )
+
+    running: List[Dict[str, Any]] = []
+    succeeded: List[Dict[str, Any]] = []
+    for any_fv in response.get("featureViews", []):
+        # AnyFeatureView wraps exactly one concrete type (feature_view,
+        # stream_feature_view, on_demand_feature_view); unwrap to its payload.
+        fv = next(
+            (v for v in any_fv.values() if isinstance(v, dict) and "spec" in v),
+            None,
+        )
+        if fv is None:
+            continue
+        spec = fv.get("spec", {})
         meta = fv.get("meta", {})
         fv_name = spec.get("name", "unknown")
-        intervals = meta.get("materializationIntervals", [])
 
+        if meta.get("state") == "MATERIALIZING":
+            running.append(
+                {
+                    "id": f"{fv_name}-running",
+                    "featureView": fv_name,
+                    "status": "RUNNING",
+                    "startTime": None,
+                    "endTime": None,
+                }
+            )
+
+        intervals = meta.get("materializationIntervals", [])
         for idx, interval in enumerate(intervals):
             start_time = interval.get("startTime", interval.get("start_time"))
             end_time = interval.get("endTime", interval.get("end_time"))
 
-            jobs.append(
+            succeeded.append(
                 {
                     "id": f"{fv_name}-{idx}",
                     "featureView": fv_name,
@@ -94,8 +157,11 @@ def _extract_materialization_jobs(
                 }
             )
 
-    jobs.sort(key=lambda j: j.get("startTime", ""), reverse=True)
-    return jobs
+    succeeded.sort(key=lambda j: j.get("startTime") or "", reverse=True)
+    return running + succeeded
+
+
+_JOB_STATUSES = ("SUCCEEDED", "RUNNING", "ERROR", "WAITING")
 
 
 def get_compute_engine_router(grpc_handler, store=None) -> APIRouter:
@@ -121,7 +187,13 @@ def get_compute_engine_router(grpc_handler, store=None) -> APIRouter:
             "lastMaterialized": last_materialized,
             "hasOverride": batch_engine is not None,
             "overrides": batch_engine,
-            "materializationIntervals": intervals,
+            # Only the count is returned; the full interval list can grow to
+            # tens of thousands of entries per view and is never consumed here.
+            # The paginated /materialization_jobs endpoint serves the detail.
+            "materializationIntervalCount": len(intervals),
+            # Lifecycle state name, e.g. "MATERIALIZING" while a run is in
+            # progress. None when unset (STATE_UNSPECIFIED is omitted).
+            "state": meta.get("state"),
         }
 
     @router.get("/compute_engines")
@@ -129,6 +201,17 @@ def get_compute_engine_router(grpc_handler, store=None) -> APIRouter:
         project: str = Query(...),
         allow_cache: bool = Query(default=True),
     ):
+        sm = get_security_manager()
+        if sm is not None and store is not None:
+            project_obj = store.registry.get_project(
+                name=project, allow_cache=allow_cache
+            )
+            project_token = sm.set_current_project(project)
+            try:
+                assert_permissions(project_obj, actions=[AuthzedAction.DESCRIBE])
+            finally:
+                sm.reset_current_project(project_token)
+
         engine_info = (
             _extract_engine_info(store)
             if store
@@ -232,13 +315,23 @@ def get_compute_engine_router(grpc_handler, store=None) -> APIRouter:
     ):
         jobs = _extract_materialization_jobs(grpc_handler, project, allow_cache)
 
-        if status:
-            jobs = [j for j in jobs if j.get("status") == status.upper()]
         if feature_view:
             jobs = [j for j in jobs if j.get("featureView") == feature_view]
 
-        page = pagination_params.get("page", 1)
-        limit = pagination_params.get("limit", 50)
+        # Per-status counts over the (feature-view-scoped) set, computed before
+        # the status filter so the UI summary tiles stay stable while the user
+        # filters the table by status.
+        counts = {
+            s: sum(1 for j in jobs if j.get("status") == s) for s in _JOB_STATUSES
+        }
+
+        if status:
+            jobs = [j for j in jobs if j.get("status") == status.upper()]
+
+        # get_pagination_params yields 0 when the client omits page/limit; fall
+        # back to sane defaults so the slice never goes negative.
+        page = pagination_params.get("page") or 1
+        limit = pagination_params.get("limit") or 50
         start = (page - 1) * limit
         end = start + limit
         total = len(jobs)
@@ -246,6 +339,7 @@ def get_compute_engine_router(grpc_handler, store=None) -> APIRouter:
 
         return {
             "jobs": paginated,
+            "counts": counts,
             "pagination": {
                 "page": page,
                 "limit": limit,

@@ -16,6 +16,10 @@ export interface OpenLineageNode {
   description?: string;
   job_type?: string;
   source_type?: string;
+  owner?: string;
+  owner_type?: string;
+  lifecycle_state?: string;
+  current_version?: number;
   facets?: Record<string, any>;
 }
 
@@ -42,6 +46,7 @@ export interface OpenLineageGraphData {
   nodes: OpenLineageNode[];
   edges: OpenLineageEdge[];
   symlinks?: OpenLineageSymlink[];
+  total_nodes?: number;
 }
 
 export interface OpenLineageEvent {
@@ -68,16 +73,40 @@ export interface RegistryLineageData {
   indirect_relationships: RegistryRelationship[];
 }
 
-const useLoadOpenLineageGraph = () => {
+const useLoadOpenLineageGraph = (options?: {
+  namespace?: string;
+  limit?: number;
+  offset?: number;
+}) => {
   const registryUrl = useContext(RegistryPathContext);
   const { fetchOptions } = useDataMode();
 
+  const params = new URLSearchParams();
+  if (options?.namespace) params.set("namespace", options.namespace);
+  if (options?.limit) params.set("limit", options.limit.toString());
+  if (options?.offset) params.set("offset", options.offset.toString());
+  const qs = params.toString();
+  const path = qs
+    ? `/lineage/openlineage/graph?${qs}`
+    : "/lineage/openlineage/graph";
+
   return useQuery<OpenLineageGraphData>(
-    ["openlineage-graph"],
+    ["openlineage-graph", options?.namespace, options?.limit, options?.offset],
+    () => restFetch<OpenLineageGraphData>(registryUrl, path, fetchOptions),
+    { enabled: !!registryUrl },
+  );
+};
+
+const useLoadNamespaces = () => {
+  const registryUrl = useContext(RegistryPathContext);
+  const { fetchOptions } = useDataMode();
+
+  return useQuery<{ namespaces: string[] }>(
+    ["openlineage-namespaces"],
     () =>
-      restFetch<OpenLineageGraphData>(
+      restFetch<{ namespaces: string[] }>(
         registryUrl,
-        "/lineage/openlineage/graph",
+        "/lineage/openlineage/namespaces",
         fetchOptions,
       ),
     { enabled: !!registryUrl },
@@ -88,6 +117,7 @@ const useLoadOpenLineageEvents = (
   namespace?: string,
   jobName?: string,
   limit: number = 100,
+  offset: number = 0,
 ) => {
   const registryUrl = useContext(RegistryPathContext);
   const { fetchOptions } = useDataMode();
@@ -96,16 +126,17 @@ const useLoadOpenLineageEvents = (
   if (namespace) params.set("namespace", namespace);
   if (jobName) params.set("job_name", jobName);
   params.set("limit", limit.toString());
+  params.set("offset", offset.toString());
 
   return useQuery<{ events: OpenLineageEvent[]; total: number }>(
-    ["openlineage-events", namespace, jobName, limit],
+    ["openlineage-events", namespace, jobName, limit, offset],
     () =>
       restFetch(
         registryUrl,
         `/lineage/openlineage/events?${params.toString()}`,
         fetchOptions,
       ),
-    { enabled: !!registryUrl },
+    { enabled: !!registryUrl, keepPreviousData: true },
   );
 };
 
@@ -125,8 +156,53 @@ const useLoadRegistryLineage = (project?: string) => {
   );
 };
 
+export interface OpenLineageJob {
+  job_namespace: string;
+  job_name: string;
+  job_type?: string | null;
+  producer?: string | null;
+  description?: string | null;
+  latest_run_id?: string | null;
+  updated_at: number;
+  facets_json?: string | null;
+}
+
+const useLoadOpenLineageJobs = (options?: {
+  limit?: number;
+  offset?: number;
+  search?: string;
+}) => {
+  const registryUrl = useContext(RegistryPathContext);
+  const { fetchOptions } = useDataMode();
+
+  const params = new URLSearchParams();
+  params.set("limit", String(options?.limit ?? 50));
+  params.set("offset", String(options?.offset ?? 0));
+  if (options?.search) {
+    params.set("search", options.search);
+  }
+
+  return useQuery<{ jobs: OpenLineageJob[]; total: number }>(
+    [
+      "openlineage-jobs",
+      options?.limit,
+      options?.offset,
+      options?.search ?? "",
+    ],
+    () =>
+      restFetch<{ jobs: OpenLineageJob[]; total: number }>(
+        registryUrl,
+        `/lineage/openlineage/jobs?${params.toString()}`,
+        fetchOptions,
+      ),
+    { enabled: !!registryUrl, keepPreviousData: true },
+  );
+};
+
 export {
   useLoadOpenLineageGraph,
   useLoadOpenLineageEvents,
+  useLoadOpenLineageJobs,
   useLoadRegistryLineage,
+  useLoadNamespaces,
 };

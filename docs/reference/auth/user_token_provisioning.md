@@ -13,16 +13,15 @@ Feast supports multiple methods for providing user tokens to authenticate with K
 - [API Usage (REST/gRPC)](#api-usage-restgrpc)
 - [Programmatic SDK Usage](#programmatic-sdk-usage)
 - [Configuration Priority](#configuration-priority)
-- [Security Best Practices](#security-best-practices)
-- [Complete Examples](#complete-examples)
 - [Troubleshooting](#troubleshooting)
+- [Related Documentation](#related-documentation)
 
 ## SDK Configuration (Python)
 
 ### Method 1: Direct Configuration in FeatureStore
 
 ```python
-from feast import FeatureStore
+from feast import FeatureStore, RepoConfig
 from feast.permissions.auth_model import KubernetesAuthConfig
 
 # Create auth config with user token
@@ -31,10 +30,14 @@ auth_config = KubernetesAuthConfig(
     user_token="your-kubernetes-user-token-here"
 )
 
-# Initialize FeatureStore with auth config
+# Initialize FeatureStore with a RepoConfig that carries the auth config
 fs = FeatureStore(
-    repo_path="path/to/feature_repo",
-    auth_config=auth_config
+    config=RepoConfig(
+        project="my_project",
+        registry="path/to/registry.db",
+        provider="local",
+        auth=auth_config,
+    )
 )
 ```
 
@@ -219,7 +222,7 @@ stub = ServingServiceStub(channel)
 ### Token from Kubernetes Config
 
 ```python
-from feast import FeatureStore
+from feast import FeatureStore, RepoConfig
 from feast.permissions.auth_model import KubernetesAuthConfig
 from kubernetes import client, config
 
@@ -244,8 +247,12 @@ auth_config = KubernetesAuthConfig(
 )
 
 fs = FeatureStore(
-    repo_path="path/to/feature_repo",
-    auth_config=auth_config
+    config=RepoConfig(
+        project="my_project",
+        registry="path/to/registry.db",
+        provider="local",
+        auth=auth_config,
+    )
 )
 ```
 
@@ -253,7 +260,7 @@ fs = FeatureStore(
 
 The system checks for tokens in this order:
 
-1. **Intra-communication**: `INTRA_COMMUNICATION_BASE64` (for service-to-service)
+1. **Intra-communication**: `INTRA_COMMUNICATION_BASE64` (for service-to-service). The token is signed with this value, so it must be a private random string shared by every Feast server that calls another.
 2. **Direct configuration**: `user_token` in `KubernetesAuthConfig` or in `feature_store.yaml`
 3. **Service account token**: `/var/run/secrets/kubernetes.io/serviceaccount/token` (for pods)
 4. **Environment variable**: `LOCAL_K8S_TOKEN`
@@ -283,7 +290,7 @@ The system checks for tokens in this order:
 
 ## Related Documentation
 
-- [Groups and Namespaces Authentication](./groups_namespaces_auth.md)
+- [Groups and Namespaces Authentication](./kubernetes_auth_setup.md#group-and-namespace-based-auth-setup)
 - [Authorization Manager](../../getting-started/components/authz_manager.md)
 - [Permission Model](../../getting-started/concepts/permission.md)
 - [RBAC Architecture](../../getting-started/architecture/rbac.md)

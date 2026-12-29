@@ -1,18 +1,35 @@
+import base64
 import inspect
 import json
+import os
+import pickle
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
 import pytest
+from typeguard import TypeCheckError
 
-from feast import Entity, FeatureView, Field, FileSource, RepoConfig
+from feast import BatchFeatureView, Entity, FeatureView, Field, FileSource, RepoConfig
 from feast.feature_service import FeatureService
 from feast.infra.online_stores.online_store import OnlineStore
-from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStoreConfig
+from feast.infra.online_stores.remote import (
+    RemoteOnlineStore,
+    RemoteOnlineStoreConfig,
+    decode_infra_object,
+    encode_infra_object,
+    post_remote_infra,
+)
 from feast.online_response import OnlineResponse
+from feast.protos.feast.core.FeatureView_pb2 import FeatureView as FeatureViewProto
+from feast.protos.feast.core.OnDemandFeatureView_pb2 import (
+    OnDemandFeatureView as OnDemandFeatureViewProto,
+)
+from feast.protos.feast.core.StreamFeatureView_pb2 import (
+    StreamFeatureView as StreamFeatureViewProto,
+)
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
-from feast.types import Float32, Int64, String
+from feast.types import Float32, Int64, String, UnixTimestamp
 from feast.value_type import ValueType
 
 
@@ -564,6 +581,71 @@ class TestRemoteOnlineStoreGetOnlineFeatures:
         assert proto.results[2].statuses[0] == FieldStatus.NULL_VALUE
         assert proto.results[3].statuses[0] == FieldStatus.OUTSIDE_MAX_AGE
 
+    def test_build_online_response_feature_view_metadata(self, remote_store):
+        """feature_view_metadata returned by the server must be carried over
+        to the reconstructed proto, so versioned reads work end-to-end."""
+        resp_json = {
+            "metadata": {
+                "feature_names": ["user_id", "score"],
+                "feature_view_metadata": [
+                    {"name": "user_stats", "version": 2},
+                    {"name": "user_profile"},
+                ],
+            },
+            "results": [
+                {"values": [101], "statuses": ["PRESENT"]},
+                {"values": [0.95], "statuses": ["PRESENT"]},
+            ],
+        }
+
+        result = remote_store._build_online_response_from_json(resp_json)
+        fv_metadata = result.proto.metadata.feature_view_metadata
+        assert [(m.name, m.version) for m in fv_metadata] == [
+            ("user_stats", 2),
+            ("user_profile", 0),
+        ]
+
+    def test_build_online_response_event_timestamps(self, remote_store):
+        """Event timestamps sent by the feature server must be carried over,
+        so include_event_timestamps works the same as with a local store."""
+        from google.protobuf.timestamp_pb2 import Timestamp
+
+        from feast.feature_server_utils import convert_response_to_dict
+        from feast.protos.feast.serving.ServingService_pb2 import (
+            FieldStatus,
+            GetOnlineFeaturesResponse,
+        )
+
+        server_proto = GetOnlineFeaturesResponse()
+        server_proto.metadata.feature_names.val.extend(["user_id", "score"])
+        timestamps = [
+            [Timestamp(), Timestamp()],
+            [
+                Timestamp(seconds=1767225600, nanos=0),
+                Timestamp(seconds=1767225601, nanos=123456000),
+            ],
+        ]
+        for ts_pair in timestamps:
+            server_proto.results.append(
+                GetOnlineFeaturesResponse.FeatureVector(
+                    values=[ValueProto(), ValueProto()],
+                    statuses=[FieldStatus.PRESENT, FieldStatus.PRESENT],
+                    event_timestamps=ts_pair,
+                )
+            )
+        resp_json = json.loads(json.dumps(convert_response_to_dict(server_proto)))
+
+        result = remote_store._build_online_response_from_json(resp_json)
+
+        for got, expected in zip(result.proto.results, timestamps):
+            assert list(got.event_timestamps) == expected
+        as_dict = result.to_dict(include_event_timestamps=True)
+        assert as_dict["user_id__ts"] == [0, 0]
+        assert as_dict["score__ts"] == [1767225600, 1767225601]
+        df = result.to_df(include_event_timestamps=True)
+        assert len(df) == 2
+        assert list(df["score__ts"]) == [1767225600, 1767225601]
+
     # ── Error handling ────────────────────────────────────────────────
 
     @patch("feast.infra.online_stores.remote.get_remote_online_features")
@@ -581,6 +663,27 @@ class TestRemoteOnlineStoreGetOnlineFeatures:
                 entity_rows=[{"user_id": 1}],
                 registry=Mock(),
                 project="test_project",
+            )
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_sequence_read_against_older_server_raises(
+        self, mock_get, remote_store, config, server_response_json
+    ):
+        """A server that ignores sequence_length returns latest values without
+        timestamp columns. That must fail instead of passing them on."""
+        mock_resp = Mock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = server_response_json
+        mock_get.return_value = mock_resp
+
+        with pytest.raises(RuntimeError, match="ignored sequence_length"):
+            remote_store.get_online_features(
+                config=config,
+                features=["fv:f1"],
+                entity_rows=[{"user_id": 1}],
+                registry=Mock(),
+                project="test_project",
+                sequence_length=5,
             )
 
     # ── full_feature_names passthrough ────────────────────────────────
@@ -660,4 +763,377 @@ class TestRemoteOnlineStoreGetOnlineFeatures:
         }
         assert expected_keys.issubset(req_body.keys()), (
             f"Missing keys in req_body: {expected_keys - req_body.keys()}"
+        )
+
+
+class TestProtoValueToTransportValue:
+    """Tests for RemoteOnlineStore._proto_value_to_transport_value."""
+
+    def test_unix_timestamp_val_returns_raw_int(self):
+        """UnixTimestamp scalar should return the raw int64 epoch seconds."""
+        proto_val = ValueProto(unix_timestamp_val=1700000000)
+        result = RemoteOnlineStore._proto_value_to_transport_value(proto_val)
+        assert result == 1700000000
+        assert isinstance(result, int)
+
+    def test_unix_timestamp_list_val_returns_int_list(self):
+        """UnixTimestamp list should return a list of int64 epoch seconds."""
+        proto_val = ValueProto()
+        proto_val.unix_timestamp_list_val.val.extend([1700000000, 1700000001])
+        result = RemoteOnlineStore._proto_value_to_transport_value(proto_val)
+        assert result == [1700000000, 1700000001]
+        assert all(isinstance(v, int) for v in result)
+
+    def test_unix_timestamp_set_val_returns_flat_list(self):
+        """UnixTimestamp set should return a list (not a set) of int64
+        epoch seconds, so the value is JSON-serializable."""
+        proto_val = ValueProto()
+        proto_val.unix_timestamp_set_val.val.extend([1700000000, 1700000001])
+        result = RemoteOnlineStore._proto_value_to_transport_value(proto_val)
+        assert result == [1700000000, 1700000001]
+        assert isinstance(result, list)
+
+    def test_unix_timestamp_val_null_sentinel_returns_raw_int(self):
+        """The NULL_TIMESTAMP sentinel should still be passed through as
+        a raw int64 — it is up to the server to interpret it."""
+        proto_val = ValueProto(unix_timestamp_val=-9223372036854775808)
+        result = RemoteOnlineStore._proto_value_to_transport_value(proto_val)
+        assert result == -9223372036854775808
+        assert isinstance(result, int)
+
+    def test_empty_proto_returns_none(self):
+        """A ValueProto with no val set should return None."""
+        proto_val = ValueProto()
+        result = RemoteOnlineStore._proto_value_to_transport_value(proto_val)
+        assert result is None
+
+
+class TestRemoteOnlineStoreWriteBatch:
+    """Tests for RemoteOnlineStore.online_write_batch."""
+
+    @pytest.fixture
+    def remote_store(self):
+        return RemoteOnlineStore()
+
+    @pytest.fixture
+    def config(self):
+        return RepoConfig(
+            project="test_project",
+            online_store=RemoteOnlineStoreConfig(
+                type="remote", path="http://localhost:6566"
+            ),
+            registry="dummy_registry",
+        )
+
+    @pytest.fixture
+    def feature_view(self):
+        entity = Entity(
+            name="user_id", description="User ID", value_type=ValueType.INT64
+        )
+        source = FileSource(path="test.parquet", timestamp_field="event_timestamp")
+        return FeatureView(
+            name="test_feature_view",
+            entities=[entity],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="user_id", dtype=Int64),
+                Field(name="feature1", dtype=String),
+                Field(name="feature2", dtype=UnixTimestamp),
+            ],
+            source=source,
+        )
+
+    @patch("feast.infra.online_stores.remote.post_remote_online_write")
+    def test_unix_timestamp_value_serialized_as_int(
+        self, mock_post, remote_store, config, feature_view
+    ):
+        """online_write_batch should send int64 epoch seconds in the
+        DataFrame for UnixTimestamp features."""
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_post.return_value = mock_response
+
+        entity_key = EntityKeyProto(
+            join_keys=["user_id"],
+            entity_values=[ValueProto(int64_val=42)],
+        )
+        feature_values = {
+            "feature1": ValueProto(string_val="hello"),
+            "feature2": ValueProto(unix_timestamp_val=1700000000),
+        }
+        event_ts = datetime(2023, 11, 15, 0, 0, 0)
+        created_ts = datetime(2023, 11, 14, 0, 0, 0)
+        data = [(entity_key, feature_values, event_ts, created_ts)]
+
+        remote_store.online_write_batch(
+            config=config, table=feature_view, data=data, progress=None
+        )
+
+        mock_post.assert_called_once()
+        req_body = mock_post.call_args[1]["req_body"]
+        df = req_body["df"]
+
+        # UnixTimestamp feature value must be a raw int, not a datetime
+        assert df["feature2"] == [1700000000]
+        assert isinstance(df["feature2"][0], int)
+
+        # Other feature types should remain unchanged
+        assert df["feature1"] == ["hello"]
+
+        # Event timestamps should be ISO strings as before
+        assert df["event_timestamp"] == ["2023-11-15T00:00:00"]
+
+    @pytest.fixture
+    def feature_view_custom_timestamps(self):
+        """A feature view whose batch source uses non-default timestamp columns."""
+        entity = Entity(
+            name="user_id", description="User ID", value_type=ValueType.INT64
+        )
+        source = FileSource(
+            path="test.parquet",
+            timestamp_field="ingested_at",
+            created_timestamp_column="created_at",
+        )
+        return FeatureView(
+            name="test_feature_view",
+            entities=[entity],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="user_id", dtype=Int64),
+                Field(name="feature1", dtype=String),
+            ],
+            source=source,
+        )
+
+    @patch("feast.infra.online_stores.remote.post_remote_online_write")
+    def test_timestamp_columns_use_batch_source_names(
+        self, mock_post, remote_store, config, feature_view_custom_timestamps
+    ):
+        """The request body must label the timestamps with the batch source's
+        configured column names, since that is how the server resolves them."""
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_post.return_value = mock_response
+
+        data = [
+            (
+                EntityKeyProto(
+                    join_keys=["user_id"], entity_values=[ValueProto(int64_val=42)]
+                ),
+                {"feature1": ValueProto(string_val="hello")},
+                datetime(2023, 11, 15, 0, 0, 0),
+                datetime(2023, 11, 14, 0, 0, 0),
+            )
+        ]
+
+        remote_store.online_write_batch(
+            config=config,
+            table=feature_view_custom_timestamps,
+            data=data,
+            progress=None,
+        )
+
+        df = mock_post.call_args[1]["req_body"]["df"]
+        assert df["ingested_at"] == ["2023-11-15T00:00:00"]
+        assert df["created_at"] == ["2023-11-14T00:00:00"]
+
+    @patch("feast.infra.online_stores.remote.post_remote_online_write")
+    def test_write_batch_payload_round_trips_through_server_conversion(
+        self, mock_post, remote_store, config, feature_view_custom_timestamps
+    ):
+        """The payload this client sends must be convertible by the server, which
+        rebuilds the frame and calls `_convert_arrow_fv_to_proto` on it."""
+        import pandas as pd
+        import pyarrow as pa
+
+        from feast.utils import _convert_arrow_fv_to_proto
+
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_post.return_value = mock_response
+
+        event_ts = datetime(2023, 11, 15, 0, 0, 0)
+        created_ts = datetime(2023, 11, 14, 0, 0, 0)
+        data = [
+            (
+                EntityKeyProto(
+                    join_keys=["user_id"], entity_values=[ValueProto(int64_val=42)]
+                ),
+                {"feature1": ValueProto(string_val="hello")},
+                event_ts,
+                created_ts,
+            )
+        ]
+
+        remote_store.online_write_batch(
+            config=config,
+            table=feature_view_custom_timestamps,
+            data=data,
+            progress=None,
+        )
+
+        # Mirror the server: rebuild the frame and run the standard conversion.
+        server_df = pd.DataFrame(mock_post.call_args[1]["req_body"]["df"])
+        rows = _convert_arrow_fv_to_proto(
+            pa.Table.from_pandas(server_df),
+            feature_view_custom_timestamps,
+            {"user_id": ValueType.INT64},
+        )
+
+        assert len(rows) == 1
+        _, features, out_event_ts, out_created_ts = rows[0]
+        assert features["feature1"].string_val == "hello"
+        assert out_event_ts.replace(tzinfo=None) == event_ts
+        assert out_created_ts.replace(tzinfo=None) == created_ts
+
+
+class TestRemoteOnlineStoreUpdateInfra:
+    @pytest.fixture
+    def config(self):
+        return RepoConfig(
+            project="test_project",
+            registry="dummy_registry",
+            online_store=RemoteOnlineStoreConfig(path="http://localhost:6566"),
+        )
+
+    @pytest.fixture
+    def entity(self):
+        return Entity(name="user_id", value_type=ValueType.INT64)
+
+    @pytest.fixture
+    def feature_view(self, entity):
+        return FeatureView(
+            name="test_feature_view",
+            entities=[entity],
+            schema=[
+                Field(name="user_id", dtype=Int64),
+                Field(name="feature1", dtype=String),
+            ],
+            source=FileSource(path="test.parquet", timestamp_field="event_timestamp"),
+        )
+
+    def test_infra_object_round_trip(self, feature_view, entity):
+        batch = BatchFeatureView(
+            name="batch",
+            entities=[entity],
+            source=feature_view.batch_source,
+            schema=feature_view.schema,
+            online=True,
+            udf=lambda df: df,
+        )
+        for original in (feature_view, entity, batch):
+            decoded = decode_infra_object(encode_infra_object(original))
+            assert type(decoded) is type(original)
+            assert decoded.name == original.name
+            if isinstance(original, FeatureView):
+                assert decoded.schema == original.schema
+                assert decoded.online == original.online
+        assert decode_infra_object(encode_infra_object(batch)).udf is None
+
+    def test_rejects_unsupported_types(self):
+        with pytest.raises(ValueError, match="Cannot send"):
+            encode_infra_object(object())
+        with pytest.raises(ValueError, match="Unknown object type"):
+            decode_infra_object({"type": "NotAFeastObject", "proto": ""})
+
+    @pytest.mark.parametrize("type_name", ["FeatureView", "BatchFeatureView"])
+    @pytest.mark.parametrize("transformed", [False, True])
+    def test_authorization_uses_reconstructed_view_type(self, type_name, transformed):
+        proto = FeatureViewProto()
+        proto.spec.name = "new_view"
+        proto.spec.tags["team"] = "features"
+        if transformed:
+            proto.spec.feature_transformation.SetInParent()
+        authorize = Mock(side_effect=lambda identity: identity)
+        identity = decode_infra_object(
+            {
+                "type": type_name,
+                "proto": base64.b64encode(proto.SerializeToString()).decode("ascii"),
+            },
+            authorize=authorize,
+        )
+        assert type(identity) is (BatchFeatureView if transformed else FeatureView)
+        assert identity.name == "new_view"
+        assert identity.tags == identity.required_tags == {"team": "features"}
+        authorize.assert_called_once_with(identity)
+
+    @pytest.mark.parametrize("kind", ["StreamFeatureView", "OnDemandFeatureView"])
+    def test_decode_never_executes_untrusted_udf(self, kind, tmp_path):
+        marker = tmp_path / "must_not_exist"
+
+        class Payload:
+            def __reduce__(self):
+                return os.mkdir, (str(marker),)
+
+        if kind == "StreamFeatureView":
+            proto = StreamFeatureViewProto()
+            proto.spec.user_defined_function.body = pickle.dumps(Payload())
+        else:
+            proto = OnDemandFeatureViewProto()
+            proto.spec.mode = "pandas"
+            proto.spec.feature_transformation.user_defined_function.body_text = (
+                f"import os\nos.mkdir(r'{marker}')\ndef fn(df):\n    return df\n"
+            )
+        proto.spec.name = "untrusted"
+        try:
+            decode_infra_object(
+                {
+                    "type": kind,
+                    "proto": base64.b64encode(proto.SerializeToString()).decode(
+                        "ascii"
+                    ),
+                }
+            )
+        except (ValueError, TypeError, TypeCheckError):
+            pass  # Minimal protos may fail source validation after UDF decoding.
+        assert not marker.exists(), "Client-supplied UDF executed during decode"
+
+    @pytest.mark.parametrize("operation", ["update", "teardown"])
+    def test_forwards_infra_objects(self, operation, config, feature_view, entity):
+        args = (
+            {"tables": [feature_view], "entities": [entity]}
+            if operation == "teardown"
+            else {
+                "tables_to_keep": [feature_view],
+                "tables_to_delete": [feature_view],
+                "entities_to_keep": [entity],
+                "entities_to_delete": [entity],
+                "partial": True,
+            }
+        )
+        with patch("feast.infra.online_stores.remote.post_remote_infra") as post:
+            getattr(RemoteOnlineStore(), operation)(config=config, **args)
+        post.assert_called_once()
+        assert post.call_args.kwargs["endpoint"] == f"{operation}-infra"
+        body = post.call_args.kwargs["req_body"]
+        for key, objects in args.items():
+            if key == "partial":
+                assert body[key] is True
+            else:
+                assert [decode_infra_object(p).name for p in body[key]] == [
+                    o.name for o in objects
+                ]
+
+    @pytest.mark.parametrize("operation", ["update", "teardown"])
+    @pytest.mark.parametrize("cert", ["", "/path/to/cert.pem"])
+    @pytest.mark.parametrize("status", [200, 503])
+    def test_infra_http_request(self, operation, cert, status, config):
+        config.online_store.cert = cert
+        session = Mock()
+        session.post.return_value = Mock(status_code=status, text="unavailable")
+        kwargs = dict(
+            session=session, config=config, endpoint=f"{operation}-infra", req_body={}
+        )
+        if status == 200:
+            post_remote_infra.__wrapped__(**kwargs)
+        else:
+            with pytest.raises(
+                RuntimeError, match=f"Unable to {operation} online store"
+            ):
+                post_remote_infra.__wrapped__(**kwargs)
+        session.post.assert_called_once_with(
+            f"http://localhost:6566/{operation}-infra",
+            params={"project": config.project},
+            json={},
+            verify=cert or True,
         )

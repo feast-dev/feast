@@ -50,18 +50,59 @@ spec:
     configMapKey: config           # key inside the ConfigMap (default: "config")
 ```
 
+### SparkApplication batch engine (optional)
+
+For Bring Your Own Spark on Kubernetes, use `spark_application` instead of in-process Spark.
+The Feast Operator auto-creates RBAC for this type. See
+[SparkApplication](../../reference/compute-engine/spark_application.md) for the full config reference.
+Build an image from the reference
+[Dockerfile](https://github.com/feast-dev/feast/blob/master/sdk/python/feast/infra/compute_engines/spark_application/Dockerfile)
+(or equivalent):
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: feast-spark-application-engine
+data:
+  config: |
+    type: spark_application
+    image: my-registry.example.com/feast-spark-driver:latest
+    namespace: feast
+    executor_instances: 2
+    driver_memory: "2g"
+    executor_memory: "2g"
+```
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: sample-spark-application
+spec:
+  feastProject: my_project
+  batchEngine:
+    configMapRef:
+      name: feast-spark-application-engine
+    configMapKey: config
+  # Optional: use the Spark driver image for feast-apply / init containers
+  # services:
+  #   initImage: my-registry.example.com/feast-spark-driver:latest
+```
+
 ### Engine types
 
 | `type` | Notes |
 |--------|-------|
 | `local` | Default; in-process Python, no extra infra |
 | `spark` | Apache Spark; requires a Spark operator or standalone cluster |
+| `spark_application` | Kubeflow Spark Operator `SparkApplication` CRs; requires Spark Operator + custom image; operator auto-creates RBAC |
 | `ray` | Ray cluster; requires a Ray operator |
 | `bytewax` | Bytewax streaming engine |
 | `snowflake.engine` | Snowflake Snowpark compute |
 
 > For engine-specific YAML options (Spark conf, Ray address, etc.) see the
-> [Feast SDK — Compute Engine](../reference/compute-engine/) docs.
+> [Feast SDK — Compute Engine](../../reference/compute-engine/) docs.
 
 ---
 
@@ -144,6 +185,19 @@ cronJob:
   startingDeadlineSeconds: 300     # skip if missed by > 5 minutes
 ```
 
+{% hint style="warning" %}
+**Default is `Allow`.** If you omit `concurrencyPolicy`, Kubernetes may start a new Job
+while a previous materialization is still running. For production, set **`Forbid`** so a
+new run is skipped until the current Job finishes. This matters on a **single cluster**
+whenever materialize duration can exceed the cron interval (for example a 4-hour job on an
+hourly schedule).
+{% endhint %}
+
+`Forbid` only serializes **this** CronJob. It does **not** stop a second writer such as
+manual `feast materialize`, CI, or another cluster’s CronJob. For the full picture
+(registry correctness vs online-key races, single- and multi-cluster scenarios), see
+[Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization).
+
 ### Job history retention
 
 ```yaml
@@ -162,6 +216,13 @@ cronJob:
   schedule: "0 2 * * *"
   suspend: true
 ```
+
+{% hint style="info" %}
+**Multi-site / DR:** keep the standby CronJob suspended (`suspend: true`) so only one site
+materializes. Pair with `Forbid` on the primary. See
+[Multi-Site Cross-Kubernetes Cluster Setup](../multi-site-cross-cluster-setup.md) and
+[Concurrent materialization](07-openlineage-and-materialization.md#concurrent-materialization).
+{% endhint %}
 
 ### Resource requests for the job pod
 
@@ -263,4 +324,4 @@ spec:
 
 - [API reference — `BatchEngineConfig`](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/docs/api/markdown/ref.md#batchengineconfig)
 - [API reference — `FeastCronJob`](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/docs/api/markdown/ref.md#feastcronjob)
-- [Feast SDK — Compute Engine](../reference/compute-engine/)
+- [Feast SDK — Compute Engine](../../reference/compute-engine/)

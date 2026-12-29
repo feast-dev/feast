@@ -34,7 +34,10 @@ from feast.wait import wait_retry_backoff  # noqa: E402
 from tests.universal.feature_repos.universal.data_source_creator import (
     DataSourceCreator,
 )
-from tests.utils.auth_permissions_util import include_auth_config
+from tests.utils.auth_permissions_util import (
+    SHARED_KEYCLOAK_URL_ENV,
+    include_auth_config,
+)
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
 from tests.utils.ssl_certifcates_util import generate_self_signed_cert
 
@@ -151,7 +154,7 @@ class DeltaFileSourceCreator(FileDataSourceCreator):
 class DeltaS3FileSourceCreator(FileDataSourceCreator):
     def __init__(self, project_name: str, *args, **kwargs):
         super().__init__(project_name)
-        self.minio = MinioContainer()
+        self.minio = MinioContainer(image="pgsty/minio:RELEASE.2026-08-04T00-00-00Z")
         self.minio.start()
         client = self.minio.get_client()
         if not client.bucket_exists("test"):
@@ -255,7 +258,7 @@ class S3FileDataSourceCreator(DataSourceCreator):
     bucket = "feast-test"
     access_key = "AKIAIOSFODNN7EXAMPLE"
     secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-    minio_image = "minio/minio:RELEASE.2021-08-17T20-53-08Z"
+    minio_image = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
 
     def __init__(self, _: str):
         self._setup_minio()
@@ -514,6 +517,8 @@ auth:
 
     @staticmethod
     def xdist_groups() -> list[str]:
+        if os.environ.get(SHARED_KEYCLOAK_URL_ENV):
+            return []
         return ["keycloak"]
 
     @staticmethod

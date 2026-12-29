@@ -38,13 +38,18 @@ class DataFrameBackend(ABC):
     filter(df: Any, expr: str) -> Any
         Apply a filter expression (string-based) to the DataFrame.
 
+    filter_by_mask(df: Any, mask: Any) -> Any
+        Keep the rows of the DataFrame for which the boolean mask is true.
+
     to_timedelta_value(delta: timedelta) -> Any
         Convert a Python timedelta object to a backend-compatible value
         that can be subtracted from a timestamp column.
 
-    drop_duplicates(df: Any, keys: List[str], sort_by: List[str], ascending: bool = False) -> Any
-        Deduplicate the DataFrame by key columns, keeping the first row
-        by descending or ascending sort order.
+    drop_duplicates(df: Any, keys: List[str], sort_by: List[str], ascending: bool = False, keep: int = 1) -> Any
+        Deduplicate the DataFrame by key columns, keeping the first row per key by
+        descending or ascending sort order. When ``keep`` is greater than 1, keep
+        every row within the first ``keep`` distinct ``sort_by[0]`` values per key,
+        so duplicate rows of one event do not each consume a slot.
 
     rename_columns(df: Any, columns: Dict[str, str]) -> Any
         Rename columns in the DataFrame according to the provided mapping.
@@ -66,13 +71,18 @@ class DataFrameBackend(ABC):
     def filter(self, df, expr): ...
 
     @abstractmethod
+    def filter_by_mask(self, df, mask): ...
+
+    @abstractmethod
     def to_arrow(self, df): ...
 
     @abstractmethod
     def to_timedelta_value(self, delta: timedelta): ...
 
     @abstractmethod
-    def drop_duplicates(self, df, keys, sort_by, ascending: bool = False):
+    def drop_duplicates(
+        self, df, keys, sort_by, ascending: bool = False, keep: int = 1
+    ):
         pass
 
     @abstractmethod

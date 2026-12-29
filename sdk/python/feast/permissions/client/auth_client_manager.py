@@ -38,7 +38,10 @@ class AuthenticationClientManagerFactory(ABC):
             )
 
         if self.auth_config.type == AuthType.OIDC.value:
-            assert isinstance(self.auth_config, OidcClientAuthConfig)
+            if not isinstance(self.auth_config, OidcClientAuthConfig):
+                # A server config has no client credentials: fall back to
+                # FEAST_OIDC_TOKEN or the ServiceAccount token.
+                return OidcAuthClientManager(OidcClientAuthConfig(type="oidc"))
             return OidcAuthClientManager(self.auth_config)
         elif self.auth_config.type == AuthType.KUBERNETES.value:
             assert isinstance(self.auth_config, KubernetesAuthConfig)

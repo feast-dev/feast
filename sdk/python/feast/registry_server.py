@@ -1,7 +1,9 @@
 import logging
+import signal
+import threading
 from concurrent import futures
 from datetime import datetime, timezone
-from typing import Any, Callable, List, Optional, cast
+from typing import Any, Callable, Iterable, List, Optional, Tuple, Union, cast
 
 import grpc
 from google.protobuf.empty_pb2 import Empty
@@ -12,18 +14,21 @@ from feast import FeatureService, FeatureStore
 from feast.base_feature_view import BaseFeatureView
 from feast.data_source import DataSource
 from feast.entity import Entity
-from feast.errors import FeastObjectNotFoundException
+from feast.errors import FeastObjectNotFoundException, FeastPermissionError
 from feast.feast_object import FeastObject
 from feast.feature_view import FeatureView
 from feast.grpc_error_interceptor import ErrorInterceptor
 from feast.infra.infra_object import Infra
 from feast.infra.registry.base_registry import BaseRegistry
+from feast.infra.registry.registry import Registry
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.security_manager import (
     assert_permissions,
     assert_permissions_to_update,
+    get_security_manager,
+    is_auth_necessary,
     permitted_resources,
 )
 from feast.permissions.server.grpc import AuthInterceptor
@@ -43,6 +48,8 @@ from feast.stream_feature_view import StreamFeatureView
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+_SIGTERM_STOP_GRACE_SECONDS = 10
 
 
 def apply_pagination_and_sorting(
@@ -182,6 +189,91 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry = registry
         self.store = store
 
+    def _resolve_commit(self, commit: bool) -> bool:
+        # File/blob Registry queues commit=False mutations in cached_registry_proto,
+        # which any allow_cache=False read (e.g. Delete* handlers or concurrent RPCs)
+        # overwrites from backing storage. Persist each mutation eagerly for Registry
+        # while preserving caller semantics for SQL/Snowflake registries.
+        if isinstance(self.proxied_registry, Registry):
+            return True
+        return commit
+
+    _JOB_NAME_TEMPLATES: dict = {
+        "featureView": ["feast_apply_feature_view_{name}"],
+        "featureService": [
+            "feature_service_{name}",
+            "feast_apply_feature_service_{name}",
+        ],
+        "savedDataset": ["saved_dataset_{name}"],
+        "onDemandFeatureView": ["feast_apply_odfv_{name}"],
+    }
+
+    @property
+    def _openlineage_enabled(self) -> bool:
+        """Fast cached check: is OpenLineage configured and enabled?
+
+        Evaluated once per RegistryServer lifetime so Apply/Delete handlers
+        pay zero cost when OL is disabled.
+        """
+        cached = getattr(self, "_ol_enabled_cache", None)
+        if cached is not None:
+            return cached
+        enabled = False
+        try:
+            if self.store:
+                ol_cfg = getattr(self.store.config, "openlineage", None)
+                if ol_cfg is not None and getattr(ol_cfg, "enabled", False):
+                    enabled = True
+        except Exception:
+            pass
+        self._ol_enabled_cache = enabled
+        return enabled
+
+    def _emit_openlineage_for_objects(self, objects: list, project: str):
+        """Emit OpenLineage events for objects modified via API/gRPC.
+
+        Skips entirely when OL is disabled — no imports, no emitter access.
+        All errors are caught so registry operations never fail due to OL.
+        """
+        if not self._openlineage_enabled or not objects:
+            return
+        try:
+            emitter = self.store.openlineage_emitter
+            if emitter is not None:
+                emitter.emit_apply(objects, project)
+        except Exception as e:
+            logger.warning(f"Failed to emit OpenLineage events for API apply: {e}")
+
+    def _delete_openlineage_for_object(self, name: str, project: str, object_type: str):
+        """Remove OpenLineage data for a deleted Feast object.
+
+        Skips entirely when OL consumer is not active.
+        All errors are caught so registry deletes never fail due to OL.
+        """
+        if not self._openlineage_enabled:
+            return
+        try:
+            import feast.api.registry.rest as rest_module
+
+            ol_store = getattr(rest_module, "_ol_store_instance", None)
+            if ol_store is None:
+                return
+
+            ol_config = getattr(rest_module, "_ol_config", None)
+            namespace = (
+                ol_config.namespace if ol_config and ol_config.namespace else project
+            )
+
+            ol_store.delete_dataset(namespace, name)
+
+            for tpl in self._JOB_NAME_TEMPLATES.get(object_type, []):
+                ol_store.delete_job(namespace, tpl.format(name=name))
+
+        except Exception as e:
+            logger.warning(
+                f"Failed to delete OpenLineage data for {object_type}/{name}: {e}"
+            )
+
     def Proto(self, request: Empty, context) -> RegistryProto:
         """Build a RegistryProto from individually RBAC-filtered list calls.
 
@@ -202,6 +294,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 actions=AuthzedAction.DESCRIBE,
             )
 
+        def with_project(proto, project_name: str):
+            # Python objects never set spec.project; fill it on the fresh proto only.
+            if not proto.spec.project:
+                proto.spec.project = project_name
+            return proto
+
         registry_proto = RegistryProto()
 
         for project in describable(self.proxied_registry.list_projects()):
@@ -211,7 +309,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for entity in describable(
                 self.proxied_registry.list_entities(project=project_name)
             ):
-                registry_proto.entities.append(entity.to_proto())
+                registry_proto.entities.append(
+                    with_project(entity.to_proto(), project_name)
+                )
 
             for data_source in describable(
                 self.proxied_registry.list_data_sources(project=project_name)
@@ -221,36 +321,44 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for feature_view in describable(
                 self.proxied_registry.list_feature_views(project=project_name)
             ):
-                registry_proto.feature_views.append(feature_view.to_proto())
+                registry_proto.feature_views.append(
+                    with_project(feature_view.to_proto(), project_name)
+                )
 
             for stream_feature_view in describable(
                 self.proxied_registry.list_stream_feature_views(project=project_name)
             ):
                 registry_proto.stream_feature_views.append(
-                    stream_feature_view.to_proto()
+                    with_project(stream_feature_view.to_proto(), project_name)
                 )
 
             for on_demand_feature_view in describable(
                 self.proxied_registry.list_on_demand_feature_views(project=project_name)
             ):
                 registry_proto.on_demand_feature_views.append(
-                    on_demand_feature_view.to_proto()
+                    with_project(on_demand_feature_view.to_proto(), project_name)
                 )
 
             for label_view in describable(
                 self.proxied_registry.list_label_views(project=project_name)
             ):
-                registry_proto.label_views.append(label_view.to_proto())
+                registry_proto.label_views.append(
+                    with_project(label_view.to_proto(), project_name)
+                )
 
             for feature_service in describable(
                 self.proxied_registry.list_feature_services(project=project_name)
             ):
-                registry_proto.feature_services.append(feature_service.to_proto())
+                registry_proto.feature_services.append(
+                    with_project(feature_service.to_proto(), project_name)
+                )
 
             for saved_dataset in describable(
                 self.proxied_registry.list_saved_datasets(project=project_name)
             ):
-                registry_proto.saved_datasets.append(saved_dataset.to_proto())
+                registry_proto.saved_datasets.append(
+                    with_project(saved_dataset.to_proto(), project_name)
+                )
 
             for validation_reference in describable(
                 self.proxied_registry.list_validation_references(project=project_name)
@@ -262,7 +370,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             for permission in describable(
                 self.proxied_registry.list_permissions(project=project_name)
             ):
-                registry_proto.permissions.append(permission.to_proto())
+                registry_proto.permissions.append(
+                    with_project(permission.to_proto(), project_name)
+                )
 
         # Carry the registry's real last_updated/version_id rather than stamping "now":
         # this proto is rebuilt from individual list calls (for RBAC filtering), but it must
@@ -286,8 +396,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_entity(
             entity=entity,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
+        self._emit_openlineage_for_objects([entity], request.project)
 
         return Empty()
 
@@ -332,8 +443,11 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         self.proxied_registry.delete_entity(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
+        self._delete_openlineage_for_object(request.name, request.project, "entity")
         return Empty()
 
     def ApplyDataSource(
@@ -350,8 +464,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_data_source(
             data_source=data_source,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
+        self._emit_openlineage_for_objects([data_source], request.project)
 
         return Empty()
 
@@ -403,9 +518,107 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
         self.proxied_registry.delete_data_source(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
+        self._delete_openlineage_for_object(request.name, request.project, "dataSource")
         return Empty()
+
+    def ValidateDataSource(
+        self, request: RegistryServer_pb2.ValidateDataSourceRequest, context
+    ) -> RegistryServer_pb2.ValidateDataSourceResponse:
+        from datetime import datetime, timezone
+
+        data_source = cast(
+            DataSource,
+            assert_permissions(
+                resource=self.proxied_registry.get_data_source(
+                    name=request.name,
+                    project=request.project,
+                    allow_cache=request.allow_cache,
+                ),
+                actions=AuthzedAction.DESCRIBE,
+            ),
+        )
+
+        tested_at = datetime.now(timezone.utc).isoformat()
+
+        def _response(
+            status: str,
+            message: str,
+            columns: Optional[Iterable[Tuple[str, str]]] = None,
+        ) -> RegistryServer_pb2.ValidateDataSourceResponse:
+            return RegistryServer_pb2.ValidateDataSourceResponse(
+                name=request.name,
+                project=request.project,
+                status=status,
+                message=message,
+                tested_at=tested_at,
+                columns=[
+                    RegistryServer_pb2.ValidateDataSourceColumn(
+                        name=col_name, type=col_type
+                    )
+                    for col_name, col_type in (columns or [])
+                ],
+            )
+
+        if self.store is None or getattr(self.store, "config", None) is None:
+            return _response(
+                "unavailable",
+                "Connection testing is not available on this registry server "
+                "(no offline store configuration).",
+            )
+
+        config = self.store.config
+
+        try:
+            columns = [
+                (col_name, col_type)
+                for col_name, col_type in data_source.get_table_column_names_and_types(
+                    config
+                )
+            ]
+            if columns:
+                return _response(
+                    "success",
+                    f"Connection succeeded. Retrieved schema with {len(columns)} "
+                    f"column{'' if len(columns) == 1 else 's'}.",
+                    columns=columns,
+                )
+            return _response(
+                "not_applicable",
+                "Connectivity could not be verified for this source type: the "
+                "schema probe returned no columns without accessing storage.",
+            )
+        except NotImplementedError:
+            pass
+        except Exception as e:
+            logger.warning(
+                "Connection test failed for data source '%s' in project '%s': %s",
+                request.name,
+                request.project,
+                e,
+            )
+            return _response("failed", str(e))
+
+        try:
+            data_source.validate(config)
+            return _response("success", "Data source validated successfully.")
+        except NotImplementedError:
+            return _response(
+                "not_applicable",
+                "This source type has no external connection to test "
+                "(for example request or push sources).",
+            )
+        except Exception as e:
+            logger.warning(
+                "Validation failed for data source '%s' in project '%s': %s",
+                request.name,
+                request.project,
+                e,
+            )
+            return _response("failed", str(e))
 
     def GetFeatureView(
         self, request: RegistryServer_pb2.GetFeatureViewRequest, context
@@ -497,13 +710,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         else:
             raise ValueError(f"Unexpected feature view type: {feature_view_type}")
 
-        (
-            self.proxied_registry.apply_feature_view(
-                feature_view=feature_view,
-                project=request.project,
-                commit=request.commit,
-            ),
+        self.proxied_registry.apply_feature_view(
+            feature_view=feature_view,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
+        self._emit_openlineage_for_objects([feature_view], request.project)
 
         return Empty()
 
@@ -689,13 +901,24 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             name=request.name, project=request.project, allow_cache=False
         )
 
+        from feast.on_demand_feature_view import OnDemandFeatureView
+
+        fv_type = (
+            "onDemandFeatureView"
+            if isinstance(feature_view, OnDemandFeatureView)
+            else "featureView"
+        )
+
         assert_permissions(
             resource=cast(FeastObject, feature_view),
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_feature_view(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
+        self._delete_openlineage_for_object(request.name, request.project, fv_type)
         return Empty()
 
     def GetStreamFeatureView(
@@ -830,8 +1053,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_feature_service(
             feature_service=feature_service,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
+        self._emit_openlineage_for_objects([feature_service], request.project)
 
         return Empty()
 
@@ -902,7 +1126,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_feature_service(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
+        )
+        self._delete_openlineage_for_object(
+            request.name, request.project, "featureService"
         )
         return Empty()
 
@@ -917,11 +1146,13 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 project=request.project,
             ),
         )
+        self._validate_saved_dataset_storage(saved_dataset, request.project)
         self.proxied_registry.apply_saved_dataset(
             saved_dataset=saved_dataset,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
+        self._emit_openlineage_for_objects([saved_dataset], request.project)
 
         return Empty()
 
@@ -937,9 +1168,25 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DESCRIBE],
         ).to_proto()
 
+    def GetSavedDatasetByUuid(
+        self, request: RegistryServer_pb2.GetSavedDatasetByUuidRequest, context
+    ):
+        return assert_permissions(
+            self.proxied_registry.get_saved_dataset_by_uuid(
+                asset_uuid=request.uuid,
+                project=request.project,
+                allow_cache=request.allow_cache,
+            ),
+            actions=[AuthzedAction.DESCRIBE],
+        ).to_proto()
+
     def ListSavedDatasets(
         self, request: RegistryServer_pb2.ListSavedDatasetsRequest, context
     ):
+        namespace_filter = request.namespace if request.namespace else None
+        collection_filter = request.collection if request.collection else None
+        asset_type_filter = request.asset_type if request.asset_type else None
+        format_filter = request.storage_format if request.storage_format else None
         paginated_saved_datasets, pagination_metadata = apply_pagination_and_sorting(
             permitted_resources(
                 resources=cast(
@@ -948,6 +1195,36 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                         project=request.project,
                         allow_cache=request.allow_cache,
                         tags=dict(request.tags),
+                        namespace=namespace_filter,
+                        collection=collection_filter,
+                        asset_type=asset_type_filter,
+                        format=format_filter,
+                    ),
+                ),
+                actions=AuthzedAction.DESCRIBE,
+            ),
+            pagination=request.pagination,
+            sorting=request.sorting,
+        )
+
+        return RegistryServer_pb2.ListSavedDatasetsResponse(
+            saved_datasets=[
+                saved_dataset.to_proto() for saved_dataset in paginated_saved_datasets
+            ],
+            pagination=pagination_metadata,
+        )
+
+    def ListSavedDatasetsByLabel(
+        self, request: RegistryServer_pb2.ListSavedDatasetsByLabelRequest, context
+    ):
+        paginated_saved_datasets, pagination_metadata = apply_pagination_and_sorting(
+            permitted_resources(
+                resources=cast(
+                    list[FeastObject],
+                    self.proxied_registry.list_saved_datasets_by_label(
+                        project=request.project,
+                        label=request.label,
+                        allow_cache=request.allow_cache,
                     ),
                 ),
                 actions=AuthzedAction.DESCRIBE,
@@ -974,7 +1251,12 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_saved_dataset(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
+        )
+        self._delete_openlineage_for_object(
+            request.name, request.project, "savedDataset"
         )
 
         return Empty()
@@ -1012,6 +1294,394 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 pass
         return features, list(join_keys)
 
+    _REMOTE_OBJECT_STORE_SCHEMES = frozenset(
+        {"s3", "gs", "gcs", "abfs", "abfss", "wasbs", "hdfs"}
+    )
+
+    def _repo_path(self):
+        if not self.store:
+            return None
+        return getattr(self.store.config, "repo_path", None)
+
+    @staticmethod
+    def _uri_scheme(path: str) -> str:
+        from urllib.parse import urlparse
+
+        return (urlparse(path).scheme or "").lower()
+
+    def _normalize_local_file_uri(self, path: str) -> str:
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(path)
+        scheme = (parsed.scheme or "").lower()
+        if scheme != "file":
+            return path
+        local = unquote(parsed.path or "")
+        if not local:
+            raise ValueError(f"Invalid file URI: {path}")
+        if len(local) >= 3 and local[0] == "/" and local[2] == ":":
+            local = local[1:]
+        return local
+
+    def _resolve_local_filesystem_path(self, path: str, repo_path) -> str:
+        import os
+
+        from feast.infra.offline_stores.file_source import FileSource
+
+        local = self._normalize_local_file_uri(path)
+        return os.path.realpath(
+            FileSource.get_uri_for_file_path(repo_path=repo_path, uri=local)
+        )
+
+    def _assert_path_inside_repo(
+        self, resolved: str, repo_path, *, field_name: str = "path"
+    ) -> None:
+        import os
+
+        if repo_path is None:
+            raise ValueError(
+                f"Local {field_name} requires a configured feature repository path."
+            )
+        repo_real = os.path.realpath(str(repo_path))
+        try:
+            inside = os.path.commonpath([resolved, repo_real]) == repo_real
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError(
+                f"{field_name} must resolve to a location inside the "
+                "feature repository directory."
+            )
+
+    def _project_local_root(self, project: str, repo_path) -> str:
+        import os
+        from pathlib import Path
+
+        if repo_path is None:
+            raise ValueError(
+                "Local saved-dataset paths require a configured feature repository path."
+            )
+        if not project or project in (".", "..") or "/" in project or "\\" in project:
+            raise ValueError(f"Invalid project name for storage prefix: {project!r}")
+        return os.path.realpath(str(Path(repo_path) / project))
+
+    def _assert_under_project_storage_prefix(
+        self,
+        location: str,
+        project: str,
+        *,
+        field_name: str,
+        is_object_store_uri: bool = False,
+    ) -> None:
+        import os
+        from urllib.parse import urlparse
+
+        if is_object_store_uri:
+            parsed = urlparse(location)
+            key = (parsed.path or "").lstrip("/")
+            prefix = f"{project}/"
+            if not key.startswith(prefix):
+                raise ValueError(
+                    f"{field_name} must be under the project prefix "
+                    f"'{parsed.scheme}://{parsed.netloc}/{prefix}'."
+                )
+            return
+
+        project_root = self._project_local_root(project, self._repo_path())
+        try:
+            inside = os.path.commonpath([location, project_root]) == project_root
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError(
+                f"{field_name} must resolve under the project storage prefix "
+                f"'{project_root}'."
+            )
+
+    def _registered_data_source_locations(self, project: str, repo_path):
+        from urllib.parse import urlparse
+
+        registered_paths: set = set()
+        registered_tables: set = set()
+        path_to_source: dict = {}
+        for ds in self.proxied_registry.list_data_sources(
+            project=project, allow_cache=True
+        ):
+            ds_path = getattr(ds, "path", None) or getattr(
+                getattr(ds, "file_options", None), "uri", None
+            )
+            if ds_path:
+                scheme = self._uri_scheme(str(ds_path))
+                if scheme == "file" or not scheme:
+                    normalized = self._resolve_local_filesystem_path(
+                        str(ds_path), repo_path
+                    )
+                elif scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+                    normalized = str(ds_path)
+                else:
+                    parsed = urlparse(str(ds_path))
+                    if parsed.scheme and parsed.netloc:
+                        normalized = str(ds_path)
+                    else:
+                        normalized = self._resolve_local_filesystem_path(
+                            str(ds_path), repo_path
+                        )
+                registered_paths.add(normalized)
+                path_to_source[normalized] = ds
+            ds_table = getattr(ds, "table", None)
+            if ds_table:
+                registered_tables.add(str(ds_table))
+        return registered_paths, registered_tables, path_to_source
+
+    def _normalize_saved_dataset_storage_location(
+        self, storage, repo_path
+    ) -> Optional[str]:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        if isinstance(storage, SavedDatasetFileStorage):
+            uri = (storage.file_options.uri or "").strip()
+            if not uri:
+                return None
+            scheme = self._uri_scheme(uri)
+            if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+                return uri
+            if scheme and scheme != "file":
+                return uri
+            return self._resolve_local_filesystem_path(uri, repo_path)
+
+        for attr in ("table", "path"):
+            value = getattr(storage, attr, None)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        for options_attr in (
+            "bigquery_options",
+            "snowflake_options",
+            "redshift_options",
+            "spark_options",
+            "trino_options",
+            "athena_options",
+        ):
+            options = getattr(storage, options_attr, None)
+            if options is None:
+                continue
+            for attr in ("table", "path", "uri"):
+                value = getattr(options, attr, None)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        file_options = getattr(storage, "file_options", None)
+        if file_options is not None:
+            file_uri = getattr(file_options, "uri", None)
+            if isinstance(file_uri, str) and file_uri.strip():
+                return self._normalize_saved_dataset_storage_location(
+                    SavedDatasetFileStorage(path=file_uri.strip()), repo_path
+                )
+        return None
+
+    def _assert_storage_not_used_by_other_saved_dataset(
+        self,
+        project: str,
+        location: str,
+        *,
+        dataset_name: Optional[str],
+        field_name: str = "storage_path",
+    ) -> None:
+        repo_path = self._repo_path()
+        try:
+            projects = self.proxied_registry.list_projects(allow_cache=True)
+        except Exception:
+            projects = []
+        project_names = [p.name for p in projects] if projects else [project]
+        if project not in project_names:
+            project_names.append(project)
+
+        for project_name in project_names:
+            for other in self.proxied_registry.list_saved_datasets(
+                project=project_name, allow_cache=True
+            ):
+                if (
+                    dataset_name
+                    and other.name == dataset_name
+                    and project_name == project
+                ):
+                    continue
+                other_location = self._normalize_saved_dataset_storage_location(
+                    other.storage, repo_path
+                )
+                if other_location and other_location == location:
+                    raise ValueError(
+                        f"{field_name} is already used by saved dataset "
+                        f"'{other.name}' in project '{project_name}'."
+                    )
+
+    def _validate_saved_dataset_destination(
+        self,
+        storage_type: str,
+        storage_path: str,
+        project: str,
+        *,
+        dataset_name: Optional[str] = None,
+    ) -> str:
+        from feast.dataset_utils import build_saved_dataset_storage
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        path = (storage_path or "").strip()
+        if not path:
+            raise ValueError("storage_path must be provided.")
+
+        if not is_auth_necessary(get_security_manager()):
+            return path
+
+        repo_path = self._repo_path()
+        registered_paths, registered_tables, _ = self._registered_data_source_locations(
+            project, repo_path
+        )
+
+        storage = build_saved_dataset_storage(storage_type, path)
+        if isinstance(storage, SavedDatasetFileStorage):
+            resolved = self._validate_destination_file_path(
+                path,
+                project=project,
+                registered_paths=registered_paths,
+                field_name="storage_path",
+            )
+            self._assert_storage_not_used_by_other_saved_dataset(
+                project,
+                resolved,
+                dataset_name=dataset_name,
+                field_name="storage_path",
+            )
+            return resolved
+
+        if path in registered_tables:
+            raise ValueError(
+                "storage_path must not overwrite a registered data source table."
+            )
+        self._assert_storage_not_used_by_other_saved_dataset(
+            project,
+            path,
+            dataset_name=dataset_name,
+            field_name="storage_path",
+        )
+        return path
+
+    def _validate_destination_file_path(
+        self,
+        path: str,
+        *,
+        project: str,
+        registered_paths: set,
+        field_name: str,
+    ) -> str:
+        scheme = self._uri_scheme(path)
+        if scheme in {"http", "https"}:
+            raise ValueError(f"{field_name} must not use http(s) URLs.")
+        if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+            from urllib.parse import urlparse
+
+            if not urlparse(path).netloc:
+                raise ValueError(f"Invalid {field_name} object-store URI: {path}")
+            self._assert_under_project_storage_prefix(
+                path,
+                project,
+                field_name=field_name,
+                is_object_store_uri=True,
+            )
+            if path in registered_paths:
+                raise ValueError(
+                    f"{field_name} must not overwrite a registered data source."
+                )
+            return path
+        if scheme and scheme != "file":
+            raise ValueError(f"Unsupported {field_name} URI scheme: {scheme}")
+
+        repo_path = self._repo_path()
+        resolved = self._resolve_local_filesystem_path(path, repo_path)
+        self._assert_path_inside_repo(resolved, repo_path, field_name=field_name)
+        self._assert_under_project_storage_prefix(
+            resolved, project, field_name=field_name
+        )
+
+        if resolved in registered_paths:
+            raise ValueError(
+                f"{field_name} must not overwrite a registered data source."
+            )
+        return resolved
+
+    def _validate_entity_source_path(
+        self, entity_source_path: str, project: str
+    ) -> str:
+        path = (entity_source_path or "").strip()
+        if not path:
+            raise ValueError("entity_source_path must be provided.")
+
+        if not is_auth_necessary(get_security_manager()):
+            return path
+
+        scheme = self._uri_scheme(path)
+        if scheme in {"http", "https"}:
+            raise ValueError("entity_source_path must not use http(s) URLs.")
+
+        repo_path = self._repo_path()
+        registered_paths, _, path_to_source = self._registered_data_source_locations(
+            project, repo_path
+        )
+
+        if scheme in self._REMOTE_OBJECT_STORE_SCHEMES:
+            if path not in registered_paths:
+                raise ValueError(
+                    "entity_source_path object-store URI must match a registered "
+                    "data source."
+                )
+            assert_permissions(
+                resource=path_to_source[path],
+                actions=[AuthzedAction.READ_OFFLINE],
+            )
+            return path
+        if scheme and scheme != "file":
+            raise ValueError(f"Unsupported entity_source_path URI scheme: {scheme}")
+
+        resolved = self._resolve_local_filesystem_path(path, repo_path)
+        self._assert_path_inside_repo(
+            resolved, repo_path, field_name="entity_source_path"
+        )
+        if resolved in path_to_source:
+            assert_permissions(
+                resource=path_to_source[resolved],
+                actions=[AuthzedAction.READ_OFFLINE],
+            )
+            return resolved
+        self._assert_under_project_storage_prefix(
+            resolved, project, field_name="entity_source_path"
+        )
+        return resolved
+
+    def _validate_saved_dataset_storage(
+        self, saved_dataset: SavedDataset, project: str
+    ) -> None:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        if not is_auth_necessary(get_security_manager()):
+            return
+        storage = saved_dataset.storage
+        if isinstance(storage, SavedDatasetFileStorage):
+            self._validate_saved_dataset_destination(
+                storage_type="file",
+                storage_path=storage.file_options.uri,
+                project=project,
+                dataset_name=saved_dataset.name,
+            )
+            return
+
+        location = self._normalize_saved_dataset_storage_location(
+            storage, self._repo_path()
+        )
+        if location:
+            self._assert_storage_not_used_by_other_saved_dataset(
+                project,
+                location,
+                dataset_name=saved_dataset.name,
+            )
+
     def CreateDatasetFromRetrieval(
         self,
         request: RegistryServer_pb2.CreateDatasetFromRetrievalRequest,
@@ -1019,6 +1689,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     ):
         import pandas as pd
 
+        from feast import utils
         from feast.dataset_job_manager import DatasetJob, get_dataset_job_manager
         from feast.dataset_utils import (
             build_entity_df_from_inline,
@@ -1035,11 +1706,16 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             join_keys=[],
             storage=SavedDatasetFileStorage(path=""),
         )
-        assert_permissions(resource=dummy_dataset, actions=[AuthzedAction.CREATE])
+        assert_permissions_to_update(
+            resource=dummy_dataset,
+            getter=self.proxied_registry.get_saved_dataset,
+            project=request.project,
+        )
 
         store = self.store
         job_manager = get_dataset_job_manager()
         dataset_name = request.name.strip()
+        project = request.project.strip()
 
         entity_source_type = request.entity_source_type
         entity_keys = list(request.entity_keys)
@@ -1055,50 +1731,90 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         tags = dict(request.tags) if request.tags else {}
         allow_overwrite = request.allow_overwrite
 
+        requested_features: Union[List[str], FeatureService] = (
+            self.proxied_registry.get_feature_service(
+                feature_service_name, project, allow_cache=True
+            )
+            if feature_service_name
+            else (features_list or [])
+        )
+        fvs_to_read, odfvs_to_read = utils._get_feature_views_to_use(
+            self.proxied_registry,
+            project,
+            requested_features,
+            allow_cache=True,
+            hide_dummy_entity=False,
+        )
+        for fv_to_read in fvs_to_read:
+            assert_permissions(
+                resource=fv_to_read, actions=[AuthzedAction.READ_OFFLINE]
+            )
+        for odfv_to_read in odfvs_to_read:
+            assert_permissions(
+                resource=odfv_to_read, actions=[AuthzedAction.READ_OFFLINE]
+            )
+
+        safe_storage_path = self._validate_saved_dataset_destination(
+            storage_type=storage_type,
+            storage_path=storage_path,
+            project=project,
+            dataset_name=dataset_name,
+        )
+        safe_entity_source_path = None
+        if entity_source_type != "inline":
+            safe_entity_source_path = self._validate_entity_source_path(
+                entity_source_path or "",
+                project,
+            )
+
         def _execute_create(job: DatasetJob):
-            if entity_source_type == "inline":
-                entity_df = build_entity_df_from_inline(
-                    entity_keys=entity_keys,
-                    entity_values=entity_values,
-                    start_date=start_date,
-                    end_date=end_date,
-                    extra_columns=extra_columns,
+            token = store.set_current_project(project)
+            try:
+                if entity_source_type == "inline":
+                    entity_df = build_entity_df_from_inline(
+                        entity_keys=entity_keys,
+                        entity_values=entity_values,
+                        start_date=start_date,
+                        end_date=end_date,
+                        extra_columns=extra_columns,
+                    )
+                else:
+                    entity_df = pd.read_parquet(safe_entity_source_path)
+                    for col in ["event_timestamp", "datetime", "timestamp"]:
+                        if col in entity_df.columns:
+                            entity_df[col] = pd.to_datetime(entity_df[col])
+                            break
+                    if extra_columns:
+                        for col_line in extra_columns.strip().split("\n"):
+                            col_line = col_line.strip()
+                            if "=" in col_line:
+                                col_name, col_value = col_line.split("=", 1)
+                                col_name = col_name.strip()
+                                col_value = col_value.strip()
+                                if col_name:
+                                    entity_df[col_name] = coerce_value(col_value)
+
+                features = (
+                    store.get_feature_service(feature_service_name)
+                    if feature_service_name
+                    else features_list
                 )
-            else:
-                entity_df = pd.read_parquet(entity_source_path)
-                for col in ["event_timestamp", "datetime", "timestamp"]:
-                    if col in entity_df.columns:
-                        entity_df[col] = pd.to_datetime(entity_df[col])
-                        break
-                if extra_columns:
-                    for col_line in extra_columns.strip().split("\n"):
-                        col_line = col_line.strip()
-                        if "=" in col_line:
-                            col_name, col_value = col_line.split("=", 1)
-                            col_name = col_name.strip()
-                            col_value = col_value.strip()
-                            if col_name:
-                                entity_df[col_name] = coerce_value(col_value)
+                storage = build_saved_dataset_storage(storage_type, safe_storage_path)
 
-            features = (
-                store.get_feature_service(feature_service_name)
-                if feature_service_name
-                else features_list
-            )
-            storage = build_saved_dataset_storage(storage_type, storage_path.strip())
-
-            store.create_dataset_from_retrieval(
-                name=dataset_name,
-                entity_df=entity_df,
-                features=features,
-                storage=storage,
-                tags=tags,
-                allow_overwrite=allow_overwrite,
-            )
+                store.create_dataset_from_retrieval(
+                    name=dataset_name,
+                    entity_df=entity_df,
+                    features=features,
+                    storage=storage,
+                    tags=tags,
+                    allow_overwrite=allow_overwrite,
+                )
+            finally:
+                store.reset_current_project(token)
 
         job = job_manager.submit_job(
             name=dataset_name,
-            project=request.project.strip(),
+            project=project,
             task_fn=_execute_create,
             metadata={
                 "storage_type": storage_type,
@@ -1122,13 +1838,19 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         self._require_store()
 
-        dataset = self.store.registry.get_saved_dataset(
-            request.name, self.store.project
-        )
-        assert_permissions(resource=dataset, actions=[AuthzedAction.READ_OFFLINE])
+        project = request.project or self.store.project
+        token = self.store.set_current_project(project)
+        try:
+            dataset = self.store.registry.get_saved_dataset(
+                request.name, self.store.project
+            )
+            assert_permissions(resource=dataset, actions=[AuthzedAction.READ_OFFLINE])
+            self._validate_saved_dataset_storage(dataset, project)
 
-        limit = request.limit if request.limit > 0 else 10
-        df = self.store.retrieve_dataset_data(request.name, limit=limit)
+            limit = request.limit if request.limit > 0 else 10
+            df = self.store.retrieve_dataset_data(request.name, limit=limit)
+        finally:
+            self.store.reset_current_project(token)
 
         if df.empty:
             return RegistryServer_pb2.GetDatasetDataResponse(
@@ -1155,13 +1877,41 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             sample_size=len(df),
         )
 
+    def _saved_dataset_for_job_auth(self, name: str, project: str) -> SavedDataset:
+        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+
+        try:
+            return self.proxied_registry.get_saved_dataset(
+                name=name, project=project, allow_cache=True
+            )
+        except FeastObjectNotFoundException:
+            return SavedDataset(
+                name=name,
+                features=[],
+                join_keys=[],
+                storage=SavedDatasetFileStorage(path=""),
+            )
+
+    def _assert_dataset_job_describe(self, name: str, project: str) -> None:
+        sm = get_security_manager()
+        project_token = None
+        if sm is not None and project:
+            project_token = sm.set_current_project(project)
+        try:
+            assert_permissions(
+                resource=self._saved_dataset_for_job_auth(name, project),
+                actions=[AuthzedAction.DESCRIBE],
+            )
+        finally:
+            if sm is not None and project_token is not None:
+                sm.reset_current_project(project_token)
+
     def GetDatasetJobStatus(
         self,
         request: RegistryServer_pb2.GetDatasetJobStatusRequest,
         context,
     ):
         from feast.dataset_job_manager import get_dataset_job_manager
-        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
         job_manager = get_dataset_job_manager()
         job = job_manager.get_job(request.job_id)
@@ -1170,13 +1920,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
                 f"Dataset job '{request.job_id}' not found"
             )
 
-        dummy_dataset = SavedDataset(
-            name=job.name,
-            features=[],
-            join_keys=[],
-            storage=SavedDatasetFileStorage(path=""),
-        )
-        assert_permissions(resource=dummy_dataset, actions=[AuthzedAction.DESCRIBE])
+        self._assert_dataset_job_describe(job.name, job.project)
 
         return RegistryServer_pb2.GetDatasetJobStatusResponse(
             job_id=job.job_id,
@@ -1195,7 +1939,6 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     ):
         from feast.dataset_job_manager import JobStatus as JS
         from feast.dataset_job_manager import get_dataset_job_manager
-        from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 
         job_manager = get_dataset_job_manager()
         status_filter = None
@@ -1211,16 +1954,8 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
 
         permitted_jobs = []
         for j in jobs:
-            dummy_dataset = SavedDataset(
-                name=j.name,
-                features=[],
-                join_keys=[],
-                storage=SavedDatasetFileStorage(path=""),
-            )
             try:
-                assert_permissions(
-                    resource=dummy_dataset, actions=[AuthzedAction.DESCRIBE]
-                )
+                self._assert_dataset_job_describe(j.name, j.project)
                 permitted_jobs.append(j)
             except Exception:
                 continue
@@ -1244,18 +1979,25 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
     def ApplyValidationReference(
         self, request: RegistryServer_pb2.ApplyValidationReferenceRequest, context
     ):
-        validation_reference = cast(
-            ValidationReference,
-            assert_permissions_to_update(
-                resource=ValidationReference.from_proto(request.validation_reference),
-                getter=self.proxied_registry.get_validation_reference,
-                project=request.project,
-            ),
+        # Authorize against metadata only: from_proto() dill-loads the profiler,
+        # so building the full object before the permission check would run
+        # caller-supplied code pre-authorization.
+        validation_reference_meta = ValidationReference.from_proto(
+            request.validation_reference, skip_udf=True
+        )
+        assert_permissions_to_update(
+            resource=validation_reference_meta,
+            getter=self.proxied_registry.get_validation_reference,
+            project=request.project,
+        )
+
+        validation_reference = ValidationReference.from_proto(
+            request.validation_reference
         )
         self.proxied_registry.apply_validation_reference(
             validation_reference=validation_reference,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
 
         return Empty()
@@ -1312,7 +2054,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_validation_reference(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1339,7 +2083,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self, request: RegistryServer_pb2.ApplyMaterializationRequest, context
     ):
         assert_permissions(
-            resource=FeatureView.from_proto(request.feature_view),
+            resource=FeatureView.from_proto(request.feature_view, skip_udf=True),
             actions=[AuthzedAction.WRITE_ONLINE],
         )
 
@@ -1353,27 +2097,38 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             end_date=datetime.fromtimestamp(
                 request.end_date.seconds + request.end_date.nanos / 1e9, tz=timezone.utc
             ),
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
     def UpdateInfra(self, request: RegistryServer_pb2.UpdateInfraRequest, context):
-        project = self.proxied_registry.get_project(
-            name=request.project, allow_cache=True
+        # Create-or-update so first remote apply can write infra for a new project.
+        assert_permissions_to_update(
+            resource=Project(name=request.project),
+            getter=self.proxied_registry.get_project,
+            project=request.project,
         )
-        assert_permissions(resource=project, actions=[AuthzedAction.UPDATE])
         self.proxied_registry.update_infra(
             infra=Infra.from_proto(request.infra),
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
     def GetInfra(self, request: RegistryServer_pb2.GetInfraRequest, context):
-        project = self.proxied_registry.get_project(
-            name=request.project, allow_cache=True
-        )
-        assert_permissions(resource=project, actions=[AuthzedAction.DESCRIBE])
+        # plan() calls get_infra before the project is created on a shared remote
+        # registry. Mirror ListProjectMetadata: authorize when present, and for a
+        # missing project require CREATE (or allow when auth is off).
+        try:
+            project = self.proxied_registry.get_project(
+                name=request.project, allow_cache=True
+            )
+            assert_permissions(resource=project, actions=[AuthzedAction.DESCRIBE])
+        except FeastObjectNotFoundException:
+            assert_permissions(
+                resource=Project(name=request.project),
+                actions=[AuthzedAction.CREATE],
+            )
         return self.proxied_registry.get_infra(
             project=request.project, allow_cache=request.allow_cache
         ).to_proto()
@@ -1392,7 +2147,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         self.proxied_registry.apply_permission(
             permission=permission,
             project=request.project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1441,7 +2196,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             actions=[AuthzedAction.DELETE],
         )
         self.proxied_registry.delete_permission(
-            name=request.name, project=request.project, commit=request.commit
+            name=request.name,
+            project=request.project,
+            commit=self._resolve_commit(request.commit),
         )
 
         return Empty()
@@ -1457,7 +2214,7 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
         self.proxied_registry.apply_project(
             project=project,
-            commit=request.commit,
+            commit=self._resolve_commit(request.commit),
         )
         return Empty()
 
@@ -1471,17 +2228,26 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         ).to_proto()
 
     def ListProjects(self, request: RegistryServer_pb2.ListProjectsRequest, context):
-        paginated_projects, pagination_metadata = apply_pagination_and_sorting(
-            permitted_resources(
-                resources=cast(
-                    list[FeastObject],
-                    self.proxied_registry.list_projects(
-                        allow_cache=request.allow_cache,
-                        tags=dict(request.tags),
-                    ),
+        from feast.constants import PROTECTED_PROJECT_TAG
+
+        permitted_projects = permitted_resources(
+            resources=cast(
+                list[FeastObject],
+                self.proxied_registry.list_projects(
+                    allow_cache=request.allow_cache,
+                    tags=dict(request.tags),
                 ),
-                actions=AuthzedAction.DESCRIBE,
             ),
+            actions=AuthzedAction.DESCRIBE,
+        )
+
+        # Exclude protected projects after RBAC check
+        visible_projects = [
+            p for p in permitted_projects if p.tags.get(PROTECTED_PROJECT_TAG) != "true"
+        ]
+
+        paginated_projects, pagination_metadata = apply_pagination_and_sorting(
+            visible_projects,
             pagination=request.pagination,
             sorting=request.sorting,
         )
@@ -1499,7 +2265,9 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
             resource=project,
             actions=[AuthzedAction.DELETE],
         )
-        self.proxied_registry.delete_project(name=request.name, commit=request.commit)
+        self.proxied_registry.delete_project(
+            name=request.name, commit=self._resolve_commit(request.commit)
+        )
 
         return Empty()
 
@@ -1578,16 +2346,37 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
     def Commit(self, request, context):
-        for project in self.proxied_registry.list_projects(allow_cache=True):
-            assert_permissions(resource=project, actions=[AuthzedAction.UPDATE])
+        # Per-object mutations are authorized in Apply*/Delete* RPCs.
+        # Requiring UPDATE on every project breaks shared-registry multi-tenant
+        # commits (remote feastRef with different feastProjects). Require CREATE
+        # or UPDATE on at least one project when auth is enabled instead.
+        projects = cast(
+            list[FeastObject],
+            list(self.proxied_registry.list_projects(allow_cache=True)),
+        )
+        if projects and is_auth_necessary(get_security_manager()):
+            can_update = permitted_resources(
+                resources=projects, actions=AuthzedAction.UPDATE
+            )
+            can_create = permitted_resources(
+                resources=projects, actions=AuthzedAction.CREATE
+            )
+            if not can_update and not can_create:
+                raise FeastPermissionError(
+                    "Not authorized to commit registry changes: "
+                    "CREATE or UPDATE permission required on at least one project"
+                )
         self.proxied_registry.commit()
         return Empty()
 
     def Refresh(self, request, context):
-        project = self.proxied_registry.get_project(
-            name=request.project, allow_cache=True
+        # Use create-or-update authorization so first apply of a new project over
+        # a remote registry can refresh before the project exists yet.
+        assert_permissions_to_update(
+            resource=Project(name=request.project),
+            getter=self.proxied_registry.get_project,
+            project=request.project,
         )
-        assert_permissions(resource=project, actions=[AuthzedAction.UPDATE])
         self.proxied_registry.refresh(request.project)
         return Empty()
 
@@ -1708,6 +2497,57 @@ class RegistryServer(RegistryServer_pb2_grpc.RegistryServerServicer):
         )
 
 
+def _sync_protected_project_tag(store: FeatureStore):
+    """Sync the protected project tag based on FEAST_PROTECTED_PROJECT env var.
+
+    When FEAST_PROTECTED_PROJECT=true, tags the project as protected in the
+    shared registry. When the env var is absent or false, removes the tag
+    if it was previously set — allowing temporary protection that can be
+    reversed by removing the annotation from the FeatureStore CR.
+    """
+    import os
+
+    from feast.constants import FEAST_PROTECTED_PROJECT_ENV, PROTECTED_PROJECT_TAG
+
+    should_protect = os.environ.get(FEAST_PROTECTED_PROJECT_ENV, "").lower() == "true"
+
+    try:
+        existing = store.registry.get_project(name=store.project, allow_cache=False)
+    except Exception:
+        if should_protect:
+            from feast.project import Project
+
+            project = Project(
+                name=store.project,
+                tags={PROTECTED_PROJECT_TAG: "true"},
+            )
+            store.registry.apply_project(project, commit=True)
+            logger.info(
+                "Tagged project '%s' as protected (%s=true)",
+                store.project,
+                PROTECTED_PROJECT_TAG,
+            )
+        return
+
+    is_protected = existing.tags.get(PROTECTED_PROJECT_TAG) == "true"
+
+    if should_protect and not is_protected:
+        existing.tags[PROTECTED_PROJECT_TAG] = "true"
+        store.registry.apply_project(existing, commit=True)
+        logger.info(
+            "Tagged project '%s' as protected (%s=true)",
+            store.project,
+            PROTECTED_PROJECT_TAG,
+        )
+    elif not should_protect and is_protected:
+        del existing.tags[PROTECTED_PROJECT_TAG]
+        store.registry.apply_project(existing, commit=True)
+        logger.info(
+            "Removed protected tag from project '%s'",
+            store.project,
+        )
+
+
 def start_server(
     store: FeatureStore,
     port: int,
@@ -1715,6 +2555,8 @@ def start_server(
     tls_key_path: str = "",
     tls_cert_path: str = "",
 ):
+    _sync_protected_project_tag(store)
+
     auth_manager_type = str_to_auth_manager_type(store.config.auth_config.type)
     init_security_manager(auth_type=auth_manager_type, fs=store)
     init_auth_manager(
@@ -1760,9 +2602,21 @@ def start_server(
     server.start()
     if wait_for_termination:
         logger.info(f"Grpc server started at localhost:{port}")
+        _stop_server_on_sigterm(server)
         server.wait_for_termination()
     else:
         return server
+
+
+def _stop_server_on_sigterm(server: grpc.Server) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handle_sigterm(signum, frame):
+        logger.info("SIGTERM received, stopping the grpc registry server.")
+        server.stop(grace=_SIGTERM_STOP_GRACE_SECONDS)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
 
 def _grpc_interceptors(

@@ -27,6 +27,7 @@ from feast.data_source import DataSource, KafkaSource, KinesisSource, PushSource
 from feast.entity import Entity
 from feast.feature_view_projection import FeatureViewProjection
 from feast.field import Field
+from feast.online_config import OnlineConfig
 from feast.proto_utils import (
     mode_to_string,
     serialize_data_source,
@@ -48,6 +49,76 @@ from feast.value_type import ValueType
 from feast.version_utils import normalize_version_string
 
 warnings.simplefilter("once", DeprecationWarning)
+
+
+MATERIALIZATION_INTERVALS_RETENTION_MODES = (
+    "keep_all",
+    "coalesce",
+    "max_age_days",
+    "max_count",
+)
+
+
+def _merge_materialization_intervals(
+    intervals: List[Tuple[datetime, datetime]],
+) -> List[Tuple[datetime, datetime]]:
+    """Coalesce contiguous or overlapping materialization intervals.
+
+    Intervals are sorted by start time, then merged whenever one starts at or
+    before the running interval's end. The result is the minimal set of
+    disjoint ``(start, end)`` windows covering the same time, so for gap-free
+    incremental materialization the list collapses to a single entry. Merging
+    never drops the maximum end time, so ``most_recent_end_time`` is preserved.
+    """
+    if len(intervals) <= 1:
+        return list(intervals)
+
+    ordered = sorted(intervals, key=lambda interval: interval[0])
+    merged: List[Tuple[datetime, datetime]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end:
+            # Overlapping or contiguous: extend the running window.
+            if end > last_end:
+                merged[-1] = (last_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _apply_interval_retention(
+    intervals: List[Tuple[datetime, datetime]],
+    mode: str = "keep_all",
+    value: Optional[int] = None,
+) -> List[Tuple[datetime, datetime]]:
+    """Bound a materialization-interval list according to a retention policy.
+
+    ``mode`` is one of :data:`MATERIALIZATION_INTERVALS_RETENTION_MODES`. Every
+    mode keeps the interval with the maximum end time, so the materialization
+    cursor (``most_recent_end_time``) is never regressed.
+    """
+    if len(intervals) <= 1:
+        return list(intervals)
+
+    if mode == "coalesce":
+        return _merge_materialization_intervals(intervals)
+
+    if mode == "max_count":
+        if not value or value <= 0:
+            return list(intervals)
+        # Keep the most recent `value` windows by end time (includes the max end).
+        return sorted(intervals, key=lambda interval: interval[1])[-value:]
+
+    if mode == "max_age_days":
+        if not value or value <= 0:
+            return list(intervals)
+        latest_end = max(interval[1] for interval in intervals)
+        cutoff = latest_end - timedelta(days=value)
+        # latest_end always satisfies the cutoff, so the cursor is preserved.
+        return [interval for interval in intervals if interval[1] >= cutoff]
+
+    # keep_all (default): preserve every window.
+    return list(intervals)
 
 
 class FeatureViewState(enum.IntEnum):
@@ -129,6 +200,8 @@ class FeatureView(BaseFeatureView):
             can be inferred from the underlying data source.
         online: A boolean indicating whether online retrieval is enabled for this feature
             view.
+        online_config: Optional online retention and write semantics. Sequence mode is
+            declarative until implemented by an online store.
         description: A human-readable description.
         tags: A dictionary of key-value pairs to store arbitrary metadata.
         owner: The owner of the feature view, typically the email of the primary
@@ -149,6 +222,7 @@ class FeatureView(BaseFeatureView):
     entity_columns: List[Field]
     features: List[Field]
     online: bool
+    online_config: Optional[OnlineConfig]
     offline: bool
     description: str
     tags: Dict[str, str]
@@ -159,6 +233,8 @@ class FeatureView(BaseFeatureView):
     enable_validation: bool
     enabled: bool
     state: FeatureViewState
+    enable_tiling: bool
+    tiling_hop_size: Optional[timedelta]
     _raw_feature_transformation_proto: Optional[Message] = None
 
     def __init__(
@@ -171,6 +247,7 @@ class FeatureView(BaseFeatureView):
         entities: Optional[List[Entity]] = None,
         ttl: Optional[timedelta] = timedelta(days=0),
         online: bool = True,
+        online_config: Optional[OnlineConfig] = None,
         offline: bool = False,
         description: str = "",
         tags: Optional[Dict[str, str]] = None,
@@ -180,6 +257,8 @@ class FeatureView(BaseFeatureView):
         enable_validation: bool = False,
         version: str = "latest",
         enabled: bool = True,
+        enable_tiling: bool = False,
+        tiling_hop_size: Optional[timedelta] = None,
     ):
         """
         Creates a FeatureView object.
@@ -198,6 +277,8 @@ class FeatureView(BaseFeatureView):
                 can result in extremely computationally intensive queries.
             online (optional): A boolean indicating whether online retrieval is enabled for
                 this feature view.
+            online_config (optional): Online retention and write semantics for this feature
+                view. Defaults to the current latest-value behavior when omitted.
             offline (optional): A boolean indicating whether write to offline store is enabled for
                 this feature view.
             description (optional): A human-readable description.
@@ -223,6 +304,7 @@ class FeatureView(BaseFeatureView):
         self.enable_validation = enable_validation
         self.entities = [e.name for e in entities] if entities else [DUMMY_ENTITY_NAME]
         self.ttl = ttl
+        self.online_config = online_config
         schema = schema or []
         self.mode = mode
 
@@ -339,6 +421,36 @@ class FeatureView(BaseFeatureView):
         self.materialization_intervals = []
         self.enabled = enabled
         self.state = FeatureViewState.STATE_UNSPECIFIED
+        self.enable_tiling = enable_tiling
+        self.tiling_hop_size = tiling_hop_size
+
+        self._validate_tiling()
+
+    def _validate_tiling(self) -> None:
+        """Reject a tiling hop that is not smaller than the smallest window.
+
+        Tiling is only meaningful with windowed aggregations, and the hop must
+        be smaller than every aggregation window or the sawtooth tiling produces
+        incorrect results. Subclasses that carry ``aggregations`` (batch and
+        stream feature views) are validated here; a plain feature view has none
+        and is skipped.
+        """
+        aggregations = getattr(self, "aggregations", None)
+        if not (self.enable_tiling and aggregations):
+            return
+        effective_hop_size = self.tiling_hop_size or timedelta(minutes=5)
+        time_windows = [
+            agg.time_window for agg in aggregations if agg.time_window is not None
+        ]
+        if time_windows:
+            min_window_size = min(time_windows)
+            if effective_hop_size >= min_window_size:
+                raise ValueError(
+                    f"tiling_hop_size ({effective_hop_size}) must be smaller than "
+                    f"the minimum aggregation time_window ({min_window_size}). "
+                    f"If hop_size >= window_size, the tiling algorithm will produce "
+                    f"incorrect results."
+                )
 
     def __hash__(self):
         return super().__hash__()
@@ -353,6 +465,7 @@ class FeatureView(BaseFeatureView):
             schema=self.schema,
             tags=self.tags,
             online=self.online,
+            online_config=self.online_config,
             offline=self.offline,
             sink_source=self.batch_source if self.source_views else None,
             enable_validation=self.enable_validation,
@@ -361,6 +474,8 @@ class FeatureView(BaseFeatureView):
             owner=self.owner,
             org=self.org,
             enabled=self.enabled,
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=self.tiling_hop_size,
         )
 
         # This is deliberately set outside of the FV initialization as we do not have the Entity objects.
@@ -369,6 +484,7 @@ class FeatureView(BaseFeatureView):
         fv.entity_columns = copy.copy(self.entity_columns)
         fv.projection = copy.copy(self.projection)
         fv.state = self.state
+        fv.current_version_number = self.current_version_number
         return fv
 
     def _schema_or_udf_changed(self, other: "BaseFeatureView") -> bool:
@@ -389,15 +505,13 @@ class FeatureView(BaseFeatureView):
 
         # Skip UDF-related data source fields: batch_source, stream_source
         # (treat as deployment configuration, not schema changes)
-        # Skip configuration: ttl, online, offline, enable_validation
+        # Skip configuration: ttl, online, online_config, offline, enable_validation
         # Skip metadata: materialization_intervals (excluded in current equality)
         return False
 
     def __eq__(self, other):
         if not isinstance(other, FeatureView):
-            raise TypeError(
-                "Comparisons should only involve FeatureView class objects."
-            )
+            return False
 
         if not super().__eq__(other):
             return False
@@ -406,6 +520,7 @@ class FeatureView(BaseFeatureView):
             sorted(self.entities) != sorted(other.entities)
             or self.ttl != other.ttl
             or self.online != other.online
+            or self.online_config != other.online_config
             or self.offline != other.offline
             or self.batch_source != other.batch_source
             or self.stream_source != other.stream_source
@@ -416,6 +531,9 @@ class FeatureView(BaseFeatureView):
             or normalize_version_string(self.version)
             != normalize_version_string(other.version)
             or self.org != other.org
+            or self.enable_tiling != other.enable_tiling
+            or self.tiling_hop_size != other.tiling_hop_size
+            or getattr(self, "aggregations", []) != getattr(other, "aggregations", [])
         ):
             return False
 
@@ -438,6 +556,9 @@ class FeatureView(BaseFeatureView):
             ValueError: The feature view does not have a name or does not have entities.
         """
         super().ensure_valid()
+
+        if self.online_config is not None:
+            self.online_config.validate()
 
         if not self.entities:
             raise ValueError("Feature view has no entities.")
@@ -491,6 +612,28 @@ class FeatureView(BaseFeatureView):
             for interval in existing_materialization_intervals:
                 self.materialization_intervals.append((interval[0], interval[1]))
 
+    def add_materialization_interval(
+        self,
+        start_date: datetime,
+        end_date: datetime,
+        retention_mode: str = "keep_all",
+        retention_value: Optional[int] = None,
+    ) -> None:
+        """Record a materialized ``[start_date, end_date]`` window.
+
+        The window is appended, then the list is bounded by the given retention
+        policy (see :func:`_apply_interval_retention` and
+        ``RegistryConfig.materialization_intervals_retention_mode``). The default
+        ``keep_all`` preserves the historical behavior of appending every run;
+        other modes bound growth so the serialized registry stays small and fast
+        to deserialize. All modes preserve ``most_recent_end_time``.
+        """
+        self.materialization_intervals = _apply_interval_retention(
+            [*self.materialization_intervals, (start_date, end_date)],
+            retention_mode,
+            retention_value,
+        )
+
     def to_proto(self) -> FeatureViewProto:
         """
         Converts a feature view object to its protobuf representation.
@@ -540,6 +683,11 @@ class FeatureView(BaseFeatureView):
                 self.feature_transformation
             )
 
+        tiling_hop_size_duration = None
+        if self.tiling_hop_size is not None:
+            tiling_hop_size_duration = Duration()
+            tiling_hop_size_duration.FromTimedelta(self.tiling_hop_size)
+
         return FeatureViewSpecProto(
             name=self.name,
             entities=self.entities,
@@ -551,6 +699,11 @@ class FeatureView(BaseFeatureView):
             org=self.org,
             ttl=(ttl_duration if ttl_duration is not None else None),
             online=self.online,
+            online_config=(
+                self.online_config.to_proto()
+                if self.online_config is not None
+                else None
+            ),
             offline=self.offline,
             batch_source=batch_source_proto,
             stream_source=stream_source_proto,
@@ -560,6 +713,9 @@ class FeatureView(BaseFeatureView):
             enable_validation=self.enable_validation,
             version=self.version,
             disabled=not self.enabled,
+            aggregations=[agg.to_proto() for agg in getattr(self, "aggregations", [])],
+            enable_tiling=self.enable_tiling,
+            tiling_hop_size=tiling_hop_size_duration,
         )
 
     def to_proto_meta(self):
@@ -635,11 +791,36 @@ class FeatureView(BaseFeatureView):
             )
             for view_spec in feature_view_proto.spec.source_views
         ]
+        online_config = (
+            OnlineConfig.from_proto(feature_view_proto.spec.online_config)
+            if feature_view_proto.spec.HasField("online_config")
+            else None
+        )
+
+        from feast.aggregation import Aggregation
+        from feast.batch_feature_view import BatchFeatureView
 
         has_transformation = feature_view_proto.spec.HasField("feature_transformation")
 
-        if has_transformation and cls == FeatureView:
-            from feast.batch_feature_view import BatchFeatureView
+        # A FeatureViewSpec with aggregations can only be a BatchFeatureView
+        # (stream views use their own proto), so recover that type here.
+        aggregations = [
+            Aggregation.from_proto(agg_proto)
+            for agg_proto in feature_view_proto.spec.aggregations
+        ]
+        tiling_hop_size = (
+            feature_view_proto.spec.tiling_hop_size.ToTimedelta()
+            if feature_view_proto.spec.HasField("tiling_hop_size")
+            and feature_view_proto.spec.tiling_hop_size.ToNanoseconds() != 0
+            else None
+        )
+
+        # BatchFeatureView.from_proto must restore the transformation too, or
+        # `feast apply` compares a new UDF against a stored copy that has none.
+        if (has_transformation or aggregations) and cls in (
+            FeatureView,
+            BatchFeatureView,
+        ):
             from feast.transformation.factory import get_transformation_class_from_type
             from feast.transformation.python_transformation import PythonTransformation
             from feast.transformation.substrait_transformation import (
@@ -684,6 +865,7 @@ class FeatureView(BaseFeatureView):
                 owner=feature_view_proto.spec.owner,
                 org=feature_view_proto.spec.org,
                 online=feature_view_proto.spec.online,
+                online_config=online_config,
                 offline=feature_view_proto.spec.offline,
                 ttl=(
                     timedelta(days=0)
@@ -696,6 +878,9 @@ class FeatureView(BaseFeatureView):
                 feature_transformation=transformation
                 if not skip_udf
                 else feature_transformation_proto,  # type: ignore[arg-type]
+                aggregations=aggregations,
+                enable_tiling=feature_view_proto.spec.enable_tiling,
+                tiling_hop_size=tiling_hop_size,
             )
             if skip_udf:
                 feature_view._raw_feature_transformation_proto = (
@@ -713,6 +898,7 @@ class FeatureView(BaseFeatureView):
                 owner=feature_view_proto.spec.owner,
                 org=feature_view_proto.spec.org,
                 online=feature_view_proto.spec.online,
+                online_config=online_config,
                 offline=feature_view_proto.spec.offline,
                 ttl=(
                     timedelta(days=0)
@@ -747,6 +933,11 @@ class FeatureView(BaseFeatureView):
 
         # Restore enable_validation from proto field.
         feature_view.enable_validation = feature_view_proto.spec.enable_validation
+
+        # Tiling flags can also live on a plain feature view (aggregations are
+        # restored via the constructor above).
+        feature_view.enable_tiling = feature_view_proto.spec.enable_tiling
+        feature_view.tiling_hop_size = tiling_hop_size
 
         # Restore enabled from proto's inverted 'disabled' field.
         # Proto bool defaults to False, so old protos without this field

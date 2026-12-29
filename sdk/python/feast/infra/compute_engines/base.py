@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Sequence, Union
+from typing import TYPE_CHECKING, List, Optional, Sequence, Union
 
 import pyarrow as pa
 
@@ -17,7 +17,11 @@ from feast.infra.offline_stores.offline_store import OfflineStore, RetrievalJob
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.on_demand_feature_view import OnDemandFeatureView
+from feast.online_config import uses_append_write_mode
 from feast.stream_feature_view import StreamFeatureView
+
+if TYPE_CHECKING:
+    from feast.openlineage.identity import LineageParentContext
 
 
 class ComputeEngine(ABC):
@@ -85,14 +89,77 @@ class ComputeEngine(ABC):
         """
         pass
 
+    @property
+    def supports_batch(self) -> bool:
+        """Whether this engine can accept all tasks in a single materialize() call.
+
+        When True, feature_store.py collects all FV tasks upfront and submits
+        them in one batch.  When False (default), the standard per-FV loop
+        through ``provider.materialize_single_feature_view()`` is used.
+        """
+        return False
+
+    @property
+    def applies_materialization(self) -> bool:
+        """If True, the engine already wrote watermarks/state (e.g. driver pod)."""
+        return False
+
+    @property
+    def supports_append_materialization(self) -> bool:
+        """Whether materialize() can write sequence-mode feature views.
+
+        Such engines must keep every event per entity (up to max_length) and
+        write them with OnlineStore.online_append.
+        """
+        return False
+
+    def _validate_append_materialization(
+        self, tasks: List[MaterializationTask]
+    ) -> None:
+        """Fail before reading any data if a sequence-mode view can't be materialized."""
+        for task in tasks:
+            feature_view = task.feature_view
+            if not getattr(feature_view, "online", False) or not uses_append_write_mode(
+                feature_view
+            ):
+                continue
+            if not self.supports_append_materialization:
+                raise NotImplementedError(
+                    f"Compute engine {type(self).__name__} can't materialize feature "
+                    f"view {feature_view.name}, which uses online_config "
+                    "mode='sequence'. Use the local, ray, spark or flink compute engine."
+                )
+            store_append = getattr(type(self.online_store), "online_append", None)
+            if store_append is None or store_append is OnlineStore.online_append:
+                raise NotImplementedError(
+                    f"Online store {type(self.online_store).__name__} does not support "
+                    f"online_append, which feature view {feature_view.name} needs "
+                    "because it uses online_config mode='sequence'."
+                )
+
     def materialize(
         self,
         registry: BaseRegistry,
         tasks: Union[MaterializationTask, List[MaterializationTask]],
+        *,
+        lineage_parent: Optional["LineageParentContext"] = None,
         **kwargs,
     ) -> List[MaterializationJob]:
+        """Materialize features for the given tasks.
+
+        Args:
+            registry: Feature registry
+            tasks: One or more materialization tasks
+            lineage_parent: Optional OpenLineage parent run. Engines that emit
+                their own lineage (e.g. SparkApplication) should attach this as
+                a parentRun; others ignore it.
+            **kwargs: Engine-specific options
+        """
         if isinstance(tasks, MaterializationTask):
             tasks = [tasks]
+        self._validate_append_materialization(tasks)
+        if lineage_parent is not None:
+            kwargs["lineage_parent"] = lineage_parent
         return [self._materialize_one(registry, task, **kwargs) for task in tasks]
 
     def _materialize_one(

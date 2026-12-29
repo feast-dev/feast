@@ -1,17 +1,27 @@
+import re
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 import pandas as pd
 import pyarrow
 import pytest
+from google.api_core.exceptions import PreconditionFailed
 
 from feast.infra.offline_stores.bigquery import (
     BigQueryOfflineStore,
     BigQueryOfflineStoreConfig,
     BigQueryRetrievalJob,
+    _bq_ensure_monitoring_tables,
+    _set_table_expiration,
 )
 from feast.infra.offline_stores.bigquery_source import BigQuerySource
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+from feast.monitoring.monitoring_utils import (
+    MON_TABLE_FEATURE,
+    MON_TABLE_FEATURE_SERVICE,
+    MON_TABLE_FEATURE_VIEW,
+    MON_TABLE_JOB,
+)
 from feast.repo_config import RepoConfig
 
 
@@ -155,6 +165,69 @@ def test_pull_all_from_table_or_query_partition_pruning(mock_get_bigquery_client
 
 
 @patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
+def test_pull_all_empty_feature_columns_selects_all(mock_get_bigquery_client):
+    """BatchFeatureView pandas/python UDF mode passes an empty feature list to
+    signal "read all source columns" (FeatureBuilder.get_column_info)."""
+    mock_get_bigquery_client.return_value = Mock()
+    test_repo_config = RepoConfig(
+        registry="gs://ml-test/repo/registry.db",
+        project="test",
+        provider="gcp",
+        online_store=SqliteOnlineStoreConfig(type="sqlite"),
+        offline_store=BigQueryOfflineStoreConfig(type="bigquery", dataset="feast"),
+    )
+    test_data_source = BigQuerySource(
+        table="project:dataset.table",
+        timestamp_field="event_timestamp",
+    )
+    retrieval_job = BigQueryOfflineStore.pull_all_from_table_or_query(
+        config=test_repo_config,
+        data_source=test_data_source,
+        join_key_columns=["driver_id"],
+        feature_name_columns=[],
+        timestamp_field="event_timestamp",
+        start_date=datetime(2021, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2021, 1, 2, tzinfo=timezone.utc),
+    )
+    actual_query = retrieval_job.to_sql()
+    normalized = " ".join(actual_query.split())
+    assert "SELECT * FROM" in normalized
+    assert "`driver_id`" not in normalized.split("FROM")[0]
+
+
+@patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
+def test_pull_latest_empty_feature_columns_selects_all(mock_get_bigquery_client):
+    """BatchFeatureView pandas/python UDF mode passes an empty feature list to
+    signal "read all source columns" (FeatureBuilder.get_column_info)."""
+    mock_get_bigquery_client.return_value = Mock()
+    test_repo_config = RepoConfig(
+        registry="gs://ml-test/repo/registry.db",
+        project="test",
+        provider="gcp",
+        online_store=SqliteOnlineStoreConfig(type="sqlite"),
+        offline_store=BigQueryOfflineStoreConfig(type="bigquery", dataset="feast"),
+    )
+    test_data_source = BigQuerySource(
+        table="project:dataset.table",
+        timestamp_field="event_timestamp",
+    )
+    retrieval_job = BigQueryOfflineStore.pull_latest_from_table_or_query(
+        config=test_repo_config,
+        data_source=test_data_source,
+        join_key_columns=["driver_id"],
+        feature_name_columns=[],
+        timestamp_field="event_timestamp",
+        created_timestamp_column=None,
+        start_date=datetime(2021, 1, 1, tzinfo=timezone.utc),
+        end_date=datetime(2021, 1, 2, tzinfo=timezone.utc),
+    )
+    actual_query = retrieval_job.to_sql()
+    normalized = " ".join(actual_query.split())
+    assert "SELECT * EXCEPT(_feast_row)" in normalized
+    assert "SELECT *, ROW_NUMBER()" in normalized
+
+
+@patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
 def test_pull_latest_date_type_timestamp_field(mock_get_bigquery_client):
     mock_get_bigquery_client.return_value = Mock()
     test_repo_config = RepoConfig(
@@ -248,6 +321,57 @@ def test_pull_latest_date_type_with_partition_column(mock_get_bigquery_client):
     assert "DATE('2021-01-02')" in actual_query
     assert "_PARTITIONDATE >= '2021-01-01'" in actual_query
     assert "_PARTITIONDATE <= '2021-01-02'" in actual_query
+
+
+class TestSetTableExpiration:
+    def test_succeeds_on_first_attempt(self):
+        client = Mock()
+        table = Mock()
+        client.get_table.return_value = table
+        client.update_table.return_value = table
+
+        result = _set_table_expiration(client, "project.dataset.table")
+
+        assert result is table
+        client.get_table.assert_called_once_with(table="project.dataset.table")
+        client.update_table.assert_called_once_with(table, ["expires"])
+
+    def test_retries_on_stale_etag_then_succeeds(self):
+        """
+        Simulates the race where `update_table`'s conditional PATCH is rejected
+        because the table's etag changed after `get_table` fetched it (e.g. BigQuery
+        still finalizing the table's metadata right after the upload job completed).
+        A refetched table should be retried against until it succeeds.
+        """
+        client = Mock()
+        stale_table = Mock(name="stale_table")
+        fresh_table = Mock(name="fresh_table")
+        client.get_table.side_effect = [stale_table, fresh_table]
+        client.update_table.side_effect = [
+            PreconditionFailed("did not meet condition IF_MATCH"),
+            fresh_table,
+        ]
+
+        result = _set_table_expiration(client, "project.dataset.table")
+
+        assert result is fresh_table
+        assert client.get_table.call_count == 2
+        assert client.update_table.call_count == 2
+        # The retry must act on the refetched table, not the stale one that
+        # triggered the PreconditionFailed.
+        client.update_table.assert_called_with(fresh_table, ["expires"])
+
+    def test_gives_up_after_max_attempts(self):
+        client = Mock()
+        client.get_table.return_value = Mock()
+        client.update_table.side_effect = PreconditionFailed(
+            "did not meet condition IF_MATCH"
+        )
+
+        with pytest.raises(PreconditionFailed):
+            _set_table_expiration(client, "project.dataset.table")
+
+        assert client.update_table.call_count == 5
 
 
 def test_bigquery_source_date_type_proto_roundtrip():
@@ -372,3 +496,52 @@ class TestOfflineWriteBatch:
         job_config = call_kwargs[1]["job_config"]
         assert job_config.parquet_options is not None
         assert job_config.parquet_options.enable_list_inference is True
+
+
+@patch("feast.infra.offline_stores.bigquery._get_bigquery_client")
+def test_ensure_monitoring_tables_primary_key_inside_column_list(
+    mock_get_bigquery_client,
+):
+    """BigQuery only accepts table constraints inside the table element list.
+
+    ``CREATE TABLE t (...) PRIMARY KEY (...) NOT ENFORCED`` is rejected at parse
+    time, so each PRIMARY KEY clause must come before the closing parenthesis.
+    """
+    mock_client = Mock()
+    mock_get_bigquery_client.return_value = mock_client
+    test_repo_config = RepoConfig(
+        registry="gs://ml-test/repo/registry.db",
+        project="test",
+        provider="gcp",
+        online_store=SqliteOnlineStoreConfig(type="sqlite"),
+        offline_store=BigQueryOfflineStoreConfig(
+            type="bigquery", project_id="my-project", dataset="my_dataset"
+        ),
+    )
+
+    _bq_ensure_monitoring_tables(test_repo_config)
+
+    create_ddls = [
+        call.args[0]
+        for call in mock_client.query.call_args_list
+        if "CREATE TABLE" in call.args[0]
+    ]
+    created_tables = {
+        re.search(r"`my-project\.my_dataset\.(\w+)`", ddl).group(1)
+        for ddl in create_ddls
+    }
+    assert created_tables == {
+        MON_TABLE_FEATURE,
+        MON_TABLE_FEATURE_VIEW,
+        MON_TABLE_FEATURE_SERVICE,
+        MON_TABLE_JOB,
+    }
+    for ddl in create_ddls:
+        statement = ddl.strip()
+        assert statement.endswith(")"), (
+            f"Nothing may follow the table element list:\n{ddl}"
+        )
+        element_list = statement[statement.index("(") + 1 : -1]
+        assert re.search(r"PRIMARY KEY \([^)]*\) NOT ENFORCED\s*$", element_list), (
+            f"PRIMARY KEY ... NOT ENFORCED must be inside the element list:\n{ddl}"
+        )

@@ -32,10 +32,14 @@ class FlinkFeatureBuilder(FeatureBuilder):
         table_env: Any,
         task: Union[MaterializationTask, HistoricalRetrievalTask],
         split_num: int,
+        streaming: bool = False,
+        windowing_mode: str = "tiling",
     ) -> None:
         super().__init__(registry, task.feature_view, task)
         self.table_env = table_env
         self.split_num = split_num
+        self.streaming = streaming
+        self.windowing_mode = windowing_mode
 
     def _should_join_entity_df(self) -> bool:
         return isinstance(self.task, HistoricalRetrievalTask) and (
@@ -87,6 +91,7 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.split_num,
             self.task.start_time,
             self.task.end_time,
+            allow_pull_latest=self._can_pull_latest(view),
         )
         self.nodes.append(node)
         return node
@@ -101,6 +106,10 @@ class FlinkFeatureBuilder(FeatureBuilder):
             view.aggregations,
             self.table_env,
             self.split_num,
+            timestamp_col=column_info.timestamp_column,
+            hop_size=getattr(view, "tiling_hop_size", None),
+            created_timestamp_col=column_info.created_timestamp_column,
+            windowing_mode=self.windowing_mode,
             inputs=[input_node],
         )
         self.nodes.append(node)
@@ -142,6 +151,8 @@ class FlinkFeatureBuilder(FeatureBuilder):
             self.table_env,
             self.split_num,
             inputs=[input_node],
+            keep=self._dedup_keep(view),
+            streaming=self.streaming,
         )
         self.nodes.append(node)
         return node

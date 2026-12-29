@@ -1,5 +1,6 @@
 import os
 import subprocess
+from typing import TYPE_CHECKING
 
 import yaml
 from keycloak import KeycloakAdmin
@@ -14,7 +15,14 @@ from feast.wait import wait_retry_backoff
 from tests.utils.cli_repo_creator import CliRunner
 from tests.utils.http_server import check_port_open
 
+if TYPE_CHECKING:
+    from testcontainers.keycloak import KeycloakContainer
+
 PROJECT_NAME = "feast_test_project"
+
+KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:24.0.1"
+
+SHARED_KEYCLOAK_URL_ENV = "FEAST_TEST_SHARED_KEYCLOAK_URL"
 
 
 def include_auth_config(file_path, auth_config: str):
@@ -284,3 +292,16 @@ def setup_permissions_on_keycloak(keycloak_admin: KeycloakAdmin):
         "credentials": [{"value": "password", "type": "password", "temporary": False}],
     }
     keycloak_admin.create_user(no_roles_user)
+
+
+def start_keycloak_container() -> "KeycloakContainer":
+    from testcontainers.keycloak import KeycloakContainer
+
+    container = KeycloakContainer(KEYCLOAK_IMAGE)
+    try:
+        container.start()
+        setup_permissions_on_keycloak(container.get_client())
+    except Exception:
+        container.stop()
+        raise
+    return container

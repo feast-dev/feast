@@ -11,8 +11,10 @@ import {
   EuiToolTip,
   EuiIcon,
   EuiCopy,
+  EuiLink,
 } from "@elastic/eui";
 import { useNavigate, useParams } from "react-router-dom";
+import { assetTypeBadgeLabel, getCatalogFields } from "./catalogFields";
 
 const STORAGE_TYPE_CONFIG: Record<
   string,
@@ -103,6 +105,10 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
   const tags = spec.tags || {};
   const featureServiceName =
     spec.featureServiceName || spec.feature_service_name;
+  const namespace = spec.namespace || "";
+  const collection = spec.collection || "";
+  const description = spec.description || "";
+  const catalog = getCatalogFields(dataset);
   const createdTimestamp = meta.createdTimestamp || meta.created_timestamp;
   const storagePath = extractStoragePath(dataset);
   const storageType = detectStorageType(dataset);
@@ -169,6 +175,53 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
           </EuiFlexItem>
         </EuiFlexGroup>
 
+        {/* Description */}
+        {description && (
+          <EuiText size="xs" color="subdued" style={{ marginTop: 4 }}>
+            <p style={{ margin: 0, lineHeight: 1.4 }}>{description}</p>
+          </EuiText>
+        )}
+
+        {/* Catalog / organization badges */}
+        {(namespace ||
+          collection ||
+          catalog.assetType ||
+          catalog.format ||
+          catalog.labels.length > 0) && (
+          <>
+            <EuiSpacer size="s" />
+            <EuiFlexGroup gutterSize="xs" responsive={false} wrap>
+              {namespace && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="primary">{namespace}</EuiBadge>
+                </EuiFlexItem>
+              )}
+              {collection && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="accent">{collection}</EuiBadge>
+                </EuiFlexItem>
+              )}
+              {catalog.assetType && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="hollow">
+                    {assetTypeBadgeLabel(catalog.assetType)}
+                  </EuiBadge>
+                </EuiFlexItem>
+              )}
+              {catalog.format && (
+                <EuiFlexItem grow={false}>
+                  <EuiBadge color="default">{catalog.format}</EuiBadge>
+                </EuiFlexItem>
+              )}
+              {catalog.labels.slice(0, 3).map((label) => (
+                <EuiFlexItem grow={false} key={label}>
+                  <EuiBadge color="warning">{label}</EuiBadge>
+                </EuiFlexItem>
+              ))}
+            </EuiFlexGroup>
+          </>
+        )}
+
         <EuiSpacer size="m" />
 
         {/* Storage path */}
@@ -210,6 +263,28 @@ const DatasetCard: React.FC<DatasetCardProps> = ({
               </EuiText>
               <EuiText size="s">
                 <strong>{featureServiceName}</strong>
+              </EuiText>
+            </EuiFlexItem>
+          )}
+          {spec.dataSources && spec.dataSources.length > 0 && (
+            <EuiFlexItem grow={false}>
+              <EuiText size="xs" color="subdued">
+                Source
+              </EuiText>
+              <EuiText size="s">
+                {spec.dataSources.map((dsName: string, idx: number) => (
+                  <span key={dsName}>
+                    {idx > 0 && ", "}
+                    <EuiLink
+                      onClick={(e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        navigate(`/p/${datasetProject}/data-source/${dsName}`);
+                      }}
+                    >
+                      <strong>{dsName}</strong>
+                    </EuiLink>
+                  </span>
+                ))}
               </EuiText>
             </EuiFlexItem>
           )}

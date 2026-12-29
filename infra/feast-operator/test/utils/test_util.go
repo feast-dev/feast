@@ -31,11 +31,24 @@ const (
 	listCommand              = "list"
 )
 
+const featureStoreReadyPollInterval = 5 * time.Second
+
 // dynamically checks if all conditions of custom resource featurestore are in "Ready" state.
 func checkIfFeatureStoreCustomResourceConditionsInReady(featureStoreName, namespace string) error {
-	// Wait 10 seconds to lets the feature store status update
-	time.Sleep(1 * time.Minute)
+	deadline := time.Now().Add(Timeout)
+	for {
+		err := featureStoreCustomResourceConditionsReady(featureStoreName, namespace)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for FeatureStore=%s to be ready: %w", Timeout, featureStoreName, err)
+		}
+		time.Sleep(featureStoreReadyPollInterval)
+	}
+}
 
+func featureStoreCustomResourceConditionsReady(featureStoreName, namespace string) error {
 	cmd := exec.Command("kubectl", "get", FeatureStoreResourceName, featureStoreName, "-n", namespace, "-o", "json")
 
 	var out bytes.Buffer
@@ -52,6 +65,10 @@ func checkIfFeatureStoreCustomResourceConditionsInReady(featureStoreName, namesp
 	var resource feastdevv1.FeatureStore
 	if err := json.Unmarshal(out.Bytes(), &resource); err != nil {
 		return fmt.Errorf("failed to parse the resource JSON. Error: %v", err)
+	}
+
+	if len(resource.Status.Conditions) == 0 {
+		return fmt.Errorf(" FeatureStore=%s has no status conditions yet", featureStoreName)
 	}
 
 	// Validate all conditions
@@ -108,6 +125,32 @@ func CheckIfDeploymentExistsAndAvailable(namespace string, deploymentName string
 			errOutput.Reset()
 		}
 	}
+}
+
+// checkFeatureStoreReconcileError checks the FeatureStore CR status for reconciliation errors.
+// Returns an error with the failure reason if the CR is in a failed state, nil otherwise.
+func checkFeatureStoreReconcileError(namespace, featureStoreName string) error {
+	cmd := exec.Command("kubectl", "get", FeatureStoreResourceName, featureStoreName, "-n", namespace, "-o", "json")
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return nil
+	}
+
+	var resource feastdevv1.FeatureStore
+	if err := json.Unmarshal(out.Bytes(), &resource); err != nil {
+		return nil
+	}
+
+	for _, condition := range resource.Status.Conditions {
+		if condition.Status == "False" {
+			return fmt.Errorf("FeatureStore %s has failed condition: type=%s reason=%s message=%s",
+				featureStoreName, condition.Type, condition.Reason, condition.Message)
+		}
+	}
+	return nil
 }
 
 // validates if a service account exists using the kubectl CLI.
@@ -171,6 +214,27 @@ func checkIfKubernetesServiceExists(namespace, serviceName string) error {
 	// Check the output to confirm presence
 	if !strings.Contains(out.String(), serviceName) {
 		return fmt.Errorf("kubernetes service %s not found in namespace %s", serviceName, namespace)
+	}
+
+	return nil
+}
+
+// validates if a CronJob exists using the kubectl CLI.
+func checkIfCronJobExists(namespace, cronJobName string) error {
+	cmd := exec.Command("kubectl", "get", "cronjob", cronJobName, "-n", namespace)
+
+	var out bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to find CronJob %s in namespace %s. Error: %v. Stderr: %s",
+			cronJobName, namespace, err, stderr.String())
+	}
+
+	if !strings.Contains(out.String(), cronJobName) {
+		return fmt.Errorf("CronJob %s not found in namespace %s", cronJobName, namespace)
 	}
 
 	return nil
@@ -243,6 +307,12 @@ func validateTheFeatureStoreCustomResource(namespace string, featureStoreName st
 		"Error occurred while checking FeatureStore %s is having remote registry or not. \nError: %v\n",
 		featureStoreName, err))
 
+	By("Checking FeatureStore reconciliation status for early failures")
+	time.Sleep(15 * time.Second)
+	if reconcileErr := checkFeatureStoreReconcileError(namespace, featureStoreName); reconcileErr != nil {
+		Fail(fmt.Sprintf("FeatureStore reconciliation failed before deployment check: %v", reconcileErr))
+	}
+
 	k8sResourceNames := []string{feastResourceName}
 
 	if !hasRemoteRegistry {
@@ -252,6 +322,14 @@ func validateTheFeatureStoreCustomResource(namespace string, featureStoreName st
 	for _, deploymentName := range k8sResourceNames {
 		By(fmt.Sprintf("validate the feast deployment: %s is up and in availability state.", deploymentName))
 		err = CheckIfDeploymentExistsAndAvailable(namespace, deploymentName, timeout)
+		if err != nil {
+			if reconcileErr := checkFeatureStoreReconcileError(namespace, featureStoreName); reconcileErr != nil {
+				Fail(fmt.Sprintf(
+					"Deployment %s not available due to FeatureStore reconciliation error: %v",
+					deploymentName, reconcileErr,
+				))
+			}
+		}
 		Expect(err).ToNot(HaveOccurred(), fmt.Sprintf(
 			"Deployment %s is not available but expected to be available. \nError: %v\n",
 			deploymentName, err,
@@ -288,6 +366,14 @@ func validateTheFeatureStoreCustomResource(namespace string, featureStoreName st
 		fmt.Printf("kubernetes service %s is available\n", serviceName)
 	}
 
+	By(fmt.Sprintf("validate the feast CronJob: %s exists.", feastResourceName))
+	err = checkIfCronJobExists(namespace, feastResourceName)
+	Expect(err).ToNot(HaveOccurred(), fmt.Sprintf(
+		"CronJob %s does not exist in namespace %s. Error: %v",
+		feastResourceName, namespace, err,
+	))
+	fmt.Printf("CronJob %s exists in namespace %s\n", feastResourceName, namespace)
+
 	By(fmt.Sprintf("Checking FeatureStore customer resource: %s is in Ready Status.", featureStoreName))
 	err = checkIfFeatureStoreCustomResourceConditionsInReady(featureStoreName, namespace)
 	Expect(err).ToNot(HaveOccurred(), fmt.Sprintf(
@@ -309,10 +395,15 @@ func GetTestDeploySimpleCRFunc(testDir string, crYaml string, featureStoreName s
 		validateTheFeatureStoreCustomResource(namespace, featureStoreName, feastResourceName, feastK8sResourceNames, Timeout)
 
 		By("deleting the feast deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace)
-		_, cmdOutputerr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputerr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(crYaml, namespace, testDir)).NotTo(HaveOccurred())
 	}
+}
+
+func deleteFeatureStoreCR(crYaml string, namespace string, testDir string) error {
+	cmd := exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace,
+		"--cascade=foreground", "--timeout="+Timeout.String())
+	_, err := Run(cmd, testDir)
+	return err
 }
 
 // GetTestWithRemoteRegistryFunc - returns a CR deployment with a remote registry function
@@ -346,14 +437,10 @@ func GetTestWithRemoteRegistryFunc(testDir string, crYaml string, remoteRegistry
 		validateTheFeatureStoreCustomResource(remoteRegistryNs, remoteFeatureStoreName, remoteFeastResourceName, feastK8sResourceNames, Timeout)
 
 		By("deleting the feast remote registry deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", remoteRegistryCRYaml, "-n", remoteRegistryNs)
-		_, cmdOutputErr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputErr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(remoteRegistryCRYaml, remoteRegistryNs, testDir)).NotTo(HaveOccurred())
 
 		By("deleting the feast deployment")
-		cmd = exec.Command("kubectl", "delete", "-f", crYaml, "-n", namespace)
-		_, cmdOutputErr = Run(cmd, testDir)
-		ExpectWithOffset(1, cmdOutputErr).NotTo(HaveOccurred())
+		ExpectWithOffset(1, deleteFeatureStoreCR(crYaml, namespace, testDir)).NotTo(HaveOccurred())
 	}
 }
 
@@ -382,18 +469,22 @@ func DeployOperatorFromCode(testDir string, skipBuilds bool) {
 		var feastLocalImage = "localhost/feastdev/feature-server:dev"
 
 		if !skipBuilds {
-			By("building the manager(Operator) image")
-			cmd = exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
-			_, err = Run(cmd, testDir)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			if os.Getenv("E2E_IMAGES_PREBUILT") == "true" {
+				By("using the prebuilt manager(Operator) and feast images")
+			} else {
+				By("building the manager(Operator) image")
+				cmd = exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectimage))
+				_, err = Run(cmd, testDir)
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+
+				By("building the feast image")
+				cmd = exec.Command("make", "feast-ci-dev-docker-img")
+				_, err = Run(cmd, testDir)
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			}
 
 			By("loading the the manager(Operator) image on Kind")
 			err = LoadImageToKindClusterWithName(projectimage, testDir)
-			ExpectWithOffset(1, err).NotTo(HaveOccurred())
-
-			By("building the feast image")
-			cmd = exec.Command("make", "feast-ci-dev-docker-img")
-			_, err = Run(cmd, testDir)
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
 
 			By("Tag the local feast image for the integration tests")
@@ -489,10 +580,23 @@ func CreateNamespace(namespace string, testDir string) error {
 
 // DeleteNamespace - Delete the namespace for tests
 func DeleteNamespace(namespace string, testDir string) error {
-	cmd := exec.Command("kubectl", "delete", "ns", namespace, "--timeout=180s")
+	cmd := exec.Command("kubectl", "delete", "ns", namespace, "--wait=false")
 	output, err := Run(cmd, testDir)
 	if err != nil {
 		return fmt.Errorf("failed to delete namespace %s: %v\nOutput: %s", namespace, err, output)
+	}
+
+	cmd = exec.Command("kubectl", "delete", "pods", "--all", "-n", namespace,
+		"--grace-period=0", "--force", "--ignore-not-found")
+	if output, err := Run(cmd, testDir); err != nil {
+		_, _ = fmt.Fprintf(GinkgoWriter, "failed to force-delete pods in namespace %s: %v\nOutput: %s\n",
+			namespace, err, output)
+	}
+
+	cmd = exec.Command("kubectl", "wait", "--for=delete", "namespace/"+namespace, "--timeout=180s")
+	output, err = Run(cmd, testDir)
+	if err != nil {
+		return fmt.Errorf("namespace %s was not deleted: %v\nOutput: %s", namespace, err, output)
 	}
 	return nil
 }

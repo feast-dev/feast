@@ -76,9 +76,9 @@ var _ = Describe("FeatureStore Controller - Feast service TLS", func() {
 								},
 							},
 							OfflineStore: &feastdevv1.OfflineStore{
-								Server: &feastdevv1.ServerConfigs{
+								Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 									TLS: tlsConfigs,
-								},
+								}},
 							},
 							Registry: &feastdevv1.Registry{
 								Local: &feastdevv1.LocalRegistryConfig{
@@ -375,9 +375,9 @@ var _ = Describe("FeatureStore Controller - Feast service TLS", func() {
 						},
 					},
 					OfflineStore: &feastdevv1.OfflineStore{
-						Server: &feastdevv1.ServerConfigs{
+						Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{
 							TLS: tlsConfigs,
-						},
+						}},
 					},
 					Registry: &feastdevv1.Registry{
 						Remote: &feastdevv1.RemoteRegistryConfig{
@@ -485,7 +485,7 @@ var _ = Describe("Test mountCustomCABundle functionality", func() {
 			Services: &feastdevv1.FeatureStoreServices{
 				Registry:     &feastdevv1.Registry{Local: &feastdevv1.LocalRegistryConfig{Server: &feastdevv1.RegistryServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{}}}},
 				OnlineStore:  &feastdevv1.OnlineStore{Server: &feastdevv1.ServerConfigs{}},
-				OfflineStore: &feastdevv1.OfflineStore{Server: &feastdevv1.ServerConfigs{}},
+				OfflineStore: &feastdevv1.OfflineStore{Server: &feastdevv1.OfflineServerConfigs{ServerConfigs: feastdevv1.ServerConfigs{}}},
 				UI:           &feastdevv1.ServerConfigs{},
 			},
 		},

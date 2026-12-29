@@ -24,6 +24,11 @@ import useResourceQuery, {
   featureViewListPath,
   dataSourceListPath,
 } from "../../queries/useResourceQuery";
+import {
+  getCatalogFields,
+  projectScopedFilePlaceholder,
+  projectScopedPathHelp,
+} from "./catalogFields";
 
 interface EditDatasetModalProps {
   dataset: any;
@@ -31,6 +36,62 @@ interface EditDatasetModalProps {
   onSubmit: (data: any) => Promise<void>;
   isSubmitting: boolean;
   error?: string | null;
+}
+
+export interface DatasetPayloadFields {
+  datasetName: string;
+  features: string[];
+  joinKeys: string[];
+  storagePath: string;
+  storageType: string;
+  tags: Record<string, string>;
+  fullFeatureNames: boolean;
+  labels: string[];
+  storageFileFormat?: string;
+  featureServiceName?: string;
+  namespace?: string;
+  collection?: string;
+  description?: string;
+  assetType?: string;
+  format?: string;
+  displayName?: string;
+  uuid?: string;
+  metadataLocation?: string;
+}
+
+/**
+ * Build the SavedDataset override payload sent on an edit.
+ *
+ * The existing catalog metadata pointer (`metadataLocation`) must be carried
+ * through unchanged: the modal has no field for it, and the REST registration
+ * handler re-infers an omitted `metadata_location` from the storage path, so
+ * dropping it would silently replace a real pointer with the storage
+ * directory/table path when the user only edits, say, labels.
+ */
+export function buildDatasetPayload(fields: DatasetPayloadFields) {
+  return {
+    name: fields.datasetName,
+    project: "",
+    features: fields.features,
+    join_keys: fields.joinKeys,
+    storage_path: fields.storagePath,
+    storage_type: fields.storageType,
+    storage_file_format:
+      fields.storageType === "spark" ? fields.storageFileFormat : undefined,
+    tags: fields.tags,
+    full_feature_names: fields.fullFeatureNames,
+    feature_service_name: fields.featureServiceName || undefined,
+    namespace: fields.namespace || undefined,
+    collection: fields.collection || undefined,
+    description: fields.description || undefined,
+    asset_type: fields.assetType || undefined,
+    format: fields.format || undefined,
+    display_name: fields.displayName || undefined,
+    labels: fields.labels,
+    uuid: fields.uuid || undefined,
+    metadata_location: fields.metadataLocation || undefined,
+    allow_override: true,
+  };
 }
 
 interface StorageTypeDef {
@@ -47,7 +108,7 @@ const ALL_STORAGE_TYPES: StorageTypeDef[] = [
     value: "file",
     label: "File (Parquet / CSV)",
     description: "Local or remote file path (S3, GCS, HDFS)",
-    placeholder: "s3://my-bucket/datasets/training_v1.parquet",
+    placeholder: "s3://my-bucket/{project}/datasets/training_v1.parquet",
     helpText: "Path to the data file accessible by the Feast server.",
     sourceTypeMatch: ["BATCH_FILE"],
   },
@@ -100,6 +161,33 @@ const ALL_STORAGE_TYPES: StorageTypeDef[] = [
     sourceTypeMatch: ["BATCH_ATHENA"],
   },
   {
+    value: "postgres",
+    label: "PostgreSQL",
+    description: "PostgreSQL table reference",
+    placeholder: "schema.table_name",
+    helpText:
+      "PostgreSQL table reference. Data is read via the PostgreSQL offline store.",
+    sourceTypeMatch: ["CUSTOM_SOURCE"],
+  },
+  {
+    value: "clickhouse",
+    label: "ClickHouse",
+    description: "ClickHouse table reference",
+    placeholder: "database.table_name",
+    helpText:
+      "ClickHouse table reference. Data is read via the ClickHouse offline store.",
+    sourceTypeMatch: ["CUSTOM_SOURCE"],
+  },
+  {
+    value: "couchbase",
+    label: "Couchbase Columnar",
+    description: "Couchbase Columnar collection reference",
+    placeholder: "database.scope.collection",
+    helpText:
+      "Couchbase Columnar reference in format: database.scope.collection",
+    sourceTypeMatch: ["CUSTOM_SOURCE"],
+  },
+  {
     value: "custom",
     label: "Custom",
     description: "Custom storage configuration",
@@ -128,6 +216,11 @@ function detectDataSourceTypes(dataSources: any[]): Set<string> {
     if (ds.spec?.trinoOptions || ds.trinoOptions) types.add("BATCH_TRINO");
     if (ds.spec?.athenaOptions || ds.athenaOptions) types.add("BATCH_ATHENA");
     if (ds.spec?.customOptions || ds.customOptions) types.add("CUSTOM_SOURCE");
+    const classType =
+      ds.spec?.dataSourceClassType || ds.dataSourceClassType || "";
+    if (classType.includes("postgres")) types.add("CUSTOM_SOURCE");
+    if (classType.includes("clickhouse")) types.add("CUSTOM_SOURCE");
+    if (classType.includes("couchbase")) types.add("CUSTOM_SOURCE");
   }
   return types;
 }
@@ -160,7 +253,25 @@ function detectStorageType(dataset: any): string {
   if (storage.sparkStorage) return "spark";
   if (storage.trinoStorage) return "trino";
   if (storage.athenaStorage) return "athena";
-  if (storage.customStorage) return "custom";
+  if (storage.customStorage) {
+    try {
+      const config = storage.customStorage.configuration || "";
+      const parsed = typeof config === "string" ? JSON.parse(config) : config;
+      if (parsed.database && parsed.scope && parsed.collection)
+        return "couchbase";
+      if (parsed.table) {
+        const classType =
+          dataset?.spec?.dataSourceClassType ||
+          dataset?.dataSourceClassType ||
+          "";
+        if (classType.includes("postgres")) return "postgres";
+        if (classType.includes("clickhouse")) return "clickhouse";
+      }
+    } catch {
+      // fall through
+    }
+    return "custom";
+  }
   return "file";
 }
 
@@ -178,6 +289,14 @@ function extractStoragePath(dataset: any): string {
   if (storage.customStorage?.configuration)
     return storage.customStorage.configuration;
   return "";
+}
+
+function extractStorageFileFormat(dataset: any): string {
+  const storage = dataset?.spec?.storage;
+  if (storage?.sparkStorage?.fileFormat) return storage.sparkStorage.fileFormat;
+  if (storage?.sparkStorage?.file_format)
+    return storage.sparkStorage.file_format;
+  return "parquet";
 }
 
 const EditDatasetModal = ({
@@ -304,9 +423,23 @@ const EditDatasetModal = ({
     [featureServicesRaw],
   );
 
+  const initialCatalog = getCatalogFields(dataset);
+
   // Form state
   const [storagePath, setStoragePath] = useState(extractStoragePath(dataset));
   const [storageType, setStorageType] = useState(detectStorageType(dataset));
+  const [namespace, setNamespace] = useState(spec.namespace || "");
+  const [collection, setCollection] = useState(spec.collection || "");
+  const [description, setDescription] = useState(spec.description || "");
+  const [assetType, setAssetType] = useState(initialCatalog.assetType);
+  const [catalogFormat, setCatalogFormat] = useState(initialCatalog.format);
+  const [displayName, setDisplayName] = useState(initialCatalog.displayName);
+  const [labelsInput, setLabelsInput] = useState<EuiComboBoxOptionOption[]>(
+    initialCatalog.labels.map((label) => ({ label })),
+  );
+  const [storageFileFormat, setStorageFileFormat] = useState(
+    extractStorageFileFormat(dataset),
+  );
   const [featuresInput, setFeaturesInput] = useState<EuiComboBoxOptionOption[]>(
     (spec.features || []).map((f: string) => ({ label: f })),
   );
@@ -329,9 +462,23 @@ const EditDatasetModal = ({
   const [submitted, setSubmitted] = useState(false);
 
   // Get current storage type config
-  const currentStorageConfig =
+  const baseStorageConfig =
     ALL_STORAGE_TYPES.find((st) => st.value === storageType) ||
     ALL_STORAGE_TYPES[0];
+  const currentStorageConfig =
+    storageType === "file" || storageType === "spark"
+      ? {
+          ...baseStorageConfig,
+          placeholder:
+            storageType === "file"
+              ? projectScopedFilePlaceholder(projectName)
+              : baseStorageConfig.placeholder.replace(
+                  "{project}",
+                  projectName || "{project}",
+                ),
+          helpText: `${baseStorageConfig.helpText} ${projectScopedPathHelp(projectName)}`,
+        }
+      : baseStorageConfig;
 
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -358,18 +505,26 @@ const EditDatasetModal = ({
       if (key.trim() && value.trim()) tagsObj[key.trim()] = value.trim();
     });
 
-    const payload = {
-      name: datasetName,
-      project: "",
+    const payload = buildDatasetPayload({
+      datasetName,
       features: featuresInput.map((o) => o.label),
-      join_keys: joinKeysInput.map((o) => o.label),
-      storage_path: storagePath.trim(),
-      storage_type: storageType,
+      joinKeys: joinKeysInput.map((o) => o.label),
+      storagePath: storagePath.trim(),
+      storageType,
+      storageFileFormat,
       tags: tagsObj,
-      full_feature_names: fullFeatureNames,
-      feature_service_name: featureServiceName || undefined,
-      allow_override: true,
-    };
+      fullFeatureNames,
+      featureServiceName,
+      namespace: namespace.trim(),
+      collection: collection.trim(),
+      description: description.trim(),
+      assetType: assetType.trim(),
+      format: catalogFormat.trim(),
+      displayName: displayName.trim(),
+      labels: labelsInput.map((o) => o.label).filter(Boolean),
+      uuid: initialCatalog.uuid,
+      metadataLocation: initialCatalog.metadataLocation,
+    });
     await onSubmit(payload);
   };
 
@@ -423,6 +578,20 @@ const EditDatasetModal = ({
         </EuiFlexItem>
         <EuiFlexItem>
           <EuiFormRow
+            label="Description"
+            helpText="Brief description of this dataset."
+          >
+            <EuiFieldText
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="e.g. Training data for driver fraud model"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
             label="Feature Service (optional)"
             helpText="Associate with a feature service for lineage."
           >
@@ -440,6 +609,120 @@ const EditDatasetModal = ({
               onCreateOption={(val) => setFeatureServiceName(val)}
               placeholder="Select or type..."
               isClearable
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiSpacer size="m" />
+
+      {/* Organization */}
+      <EuiTitle size="xxs">
+        <h4>Organization (optional)</h4>
+      </EuiTitle>
+      <EuiSpacer size="s" />
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Namespace"
+            helpText="Top-level grouping (e.g. fraud, underwriting, analytics)."
+          >
+            <EuiFieldText
+              value={namespace}
+              onChange={(e) => setNamespace(e.target.value)}
+              placeholder="e.g. fraud"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Collection"
+            helpText="Sub-grouping within the namespace (e.g. raw, curated, training)."
+          >
+            <EuiFieldText
+              value={collection}
+              onChange={(e) => setCollection(e.target.value)}
+              placeholder="e.g. training"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiSpacer size="s" />
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Asset Type"
+            helpText="Catalog kind (table, feature_retrieval, volume)."
+          >
+            <EuiSuperSelect
+              options={[
+                {
+                  value: "",
+                  inputDisplay: "(default)",
+                  dropdownDisplay: <span>(default / unset)</span>,
+                },
+                {
+                  value: "table",
+                  inputDisplay: "table",
+                  dropdownDisplay: <strong>table</strong>,
+                },
+                {
+                  value: "feature_retrieval",
+                  inputDisplay: "feature_retrieval",
+                  dropdownDisplay: <strong>feature_retrieval</strong>,
+                },
+                {
+                  value: "volume",
+                  inputDisplay: "volume",
+                  dropdownDisplay: <strong>volume</strong>,
+                },
+              ]}
+              valueOfSelected={assetType}
+              onChange={setAssetType}
+              fullWidth
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Format"
+            helpText="Storage/table format (e.g. iceberg, parquet, delta)."
+          >
+            <EuiFieldText
+              value={catalogFormat}
+              onChange={(e) => setCatalogFormat(e.target.value)}
+              placeholder="e.g. iceberg"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow label="Display Name">
+            <EuiFieldText
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Optional display name"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Labels"
+            helpText="Catalog labels for filtering (press Enter to add)."
+          >
+            <EuiComboBox
+              selectedOptions={labelsInput}
+              onChange={setLabelsInput}
+              onCreateOption={(val) =>
+                setLabelsInput([...labelsInput, { label: val }])
+              }
+              placeholder="e.g. gold, pii"
+              noSuggestions
             />
           </EuiFormRow>
         </EuiFlexItem>
@@ -489,6 +772,41 @@ const EditDatasetModal = ({
           fullWidth
         />
       </EuiFormRow>
+
+      {storageType === "spark" && (
+        <EuiFormRow
+          label="File Format"
+          helpText="Required for Spark path-based storage. Specifies the data file format."
+        >
+          <EuiSuperSelect
+            options={[
+              {
+                value: "parquet",
+                inputDisplay: "Parquet",
+                dropdownDisplay: <strong>Parquet</strong>,
+              },
+              {
+                value: "avro",
+                inputDisplay: "Avro",
+                dropdownDisplay: <strong>Avro</strong>,
+              },
+              {
+                value: "csv",
+                inputDisplay: "CSV",
+                dropdownDisplay: <strong>CSV</strong>,
+              },
+              {
+                value: "json",
+                inputDisplay: "JSON",
+                dropdownDisplay: <strong>JSON</strong>,
+              },
+            ]}
+            valueOfSelected={storageFileFormat}
+            onChange={setStorageFileFormat}
+            fullWidth
+          />
+        </EuiFormRow>
+      )}
 
       <EuiSpacer size="m" />
       <EuiHorizontalRule margin="s" />

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/feast-dev/feast/go/internal/feast/registry"
-	"go.opentelemetry.io/otel"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/spaolacci/murmur3"
@@ -23,8 +22,6 @@ import (
 	"github.com/rs/zerolog/log"
 	//redistrace "gopkg.in/DataDog/dd-trace-go.v1/contrib/redis/go-redis.v9"
 )
-
-var tracer = otel.Tracer("github.com/feast-dev/feast/go/onlinestore")
 
 type redisType int
 
@@ -59,6 +56,7 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 
 	var address []string
 	var password string
+	var username string
 	var tlsConfig *tls.Config
 	var db int // Default to 0
 
@@ -69,7 +67,7 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 	}
 	store.t = redisStoreType
 
-	// Parse connection_string and write it into conf.address, conf.password, and conf.ssl
+	// Parse connection_string and write it into conf.address, conf.username, conf.password, and conf.ssl
 	redisConnJson, ok := onlineStoreConfig["connection_string"]
 	if !ok {
 		// Default to "localhost:6379"
@@ -80,12 +78,14 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 	} else {
 		parts := strings.Split(redisConnStr, ",")
 		for _, part := range parts {
-			if strings.Contains(part, ":") {
-				address = append(address, part)
-			} else if strings.Contains(part, "=") {
+			// Check for options before addresses so that option values containing ':'
+			// (e.g. username=team:feast) are not mistaken for host:port addresses.
+			if strings.Contains(part, "=") {
 				kv := strings.SplitN(part, "=", 2)
 				if kv[0] == "password" {
 					password = kv[1]
+				} else if kv[0] == "username" {
+					username = kv[1]
 				} else if kv[0] == "ssl" {
 					result, err := strconv.ParseBool(kv[1])
 					if err != nil {
@@ -99,8 +99,10 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 						return nil, err
 					}
 				} else {
-					return nil, fmt.Errorf("unrecognized option in connection_string: %s. Must be one of 'password', 'ssl'", kv[0])
+					return nil, fmt.Errorf("unrecognized option in connection_string: %s. Must be one of 'password', 'username', 'ssl', 'db'", kv[0])
 				}
+			} else if strings.Contains(part, ":") {
+				address = append(address, part)
 			} else {
 				return nil, fmt.Errorf("unable to parse a part of connection_string: %s. Must contain either ':' (addresses) or '=' (options", part)
 			}
@@ -117,6 +119,7 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 		log.Info().Msgf("Using Redis: %s", address[0])
 		store.client = redis.NewClient(&redis.Options{
 			Addr:      address[0],
+			Username:  username,
 			Password:  password,
 			DB:        db,
 			TLSConfig: tlsConfig,
@@ -128,6 +131,7 @@ func NewRedisOnlineStore(project string, config *registry.RepoConfig, onlineStor
 		log.Info().Msgf("Using Redis Cluster: %s", address)
 		store.clusterClient = redis.NewClusterClient(&redis.ClusterOptions{
 			Addrs:     address,
+			Username:  username,
 			Password:  password,
 			TLSConfig: tlsConfig,
 			ReadOnly:  true,

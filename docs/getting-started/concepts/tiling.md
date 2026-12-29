@@ -227,6 +227,55 @@ customer_features = StreamFeatureView(
 
 ---
 
+### BatchFeatureView (Batch Scenarios)
+
+Tiling is defined the same way on a `BatchFeatureView`, so a single feature
+definition can declare windowed aggregations once and have them computed
+consistently by the batch compute engines during `feast materialize`:
+
+```python
+from feast import BatchFeatureView, Aggregation
+from feast.infra.offline_stores.file_source import FileSource
+from datetime import timedelta
+
+# BatchFeatureView takes the timestamp from its source, not a constructor kwarg.
+file_source = FileSource(path="transactions.parquet", timestamp_field="event_timestamp")
+
+customer_features = BatchFeatureView(
+    name="customer_transaction_features",
+    entities=[customer],
+    source=file_source,
+    mode="spark",
+    aggregations=[
+        Aggregation(column="amount", function="sum", time_window=timedelta(hours=1)),
+        Aggregation(column="amount", function="avg", time_window=timedelta(hours=1)),
+    ],
+    online=True,
+
+    # Tiling configuration (identical to StreamFeatureView)
+    enable_tiling=True,
+    tiling_hop_size=timedelta(minutes=5),
+)
+```
+
+The `aggregations`, `enable_tiling`, and `tiling_hop_size` fields are persisted
+on the feature view's registry spec, so they survive `feast apply`. The batch
+compute engines (Spark, Ray, Flink) run the same shared pandas tiling pipeline
+used for streaming, which keeps the materialized windowed values consistent with
+online-served values.
+
+The online tile store (request-time tile merge) is a streaming-only path. A
+batch view writes finalized window values under the ordinary entity key at
+materialization time, so its online writes and reads take the normal ingest and
+read paths, not the tile store. Batch tile production is a planned follow-up.
+
+**When to Enable:**
+- Batch data sources materialized on a schedule
+- A single definition shared between batch and streaming
+- Online/offline consistency guaranteed by the shared tiling pipeline
+
+---
+
 ### Key Parameters
 
 - `aggregations`: List of time-windowed aggregations to compute. Each `Aggregation` accepts:
@@ -235,9 +284,11 @@ customer_features = StreamFeatureView(
   - `time_window`: duration of the aggregation window
   - `slide_interval`: hop/slide size (defaults to `time_window`)
   - `name` *(optional)*: output feature name. Defaults to `{function}_{column}` (e.g., `sum_amount`). Set this to use a custom name (e.g., `name="sum_amount_1h"`).
-- `timestamp_field`: Column name for timestamps (required when aggregations are specified)
+- `timestamp_field`: Column name for timestamps (required when aggregations are specified). On a `StreamFeatureView` it is a constructor argument; on a `BatchFeatureView` it is set on the data source (e.g. `FileSource(..., timestamp_field=...)`).
 - `enable_tiling`: Enable tiling optimization (default: `False`)
-  - Set to `True` for **streaming scenarios**
+  - Set to `True` for **streaming scenarios** (maximum speedup) or on a
+    `BatchFeatureView` to compute windowed aggregations consistently at
+    materialization time
 - `tiling_hop_size`: Time interval between tiles (default: 5 minutes)
   - Smaller = more granular tiles, potentially higher memory during processing window
   - Larger = less granular tiles, potentially lower memory during processing window
@@ -245,7 +296,24 @@ customer_features = StreamFeatureView(
 ### Compute Engine Requirements
 
 - **Spark Compute Engine**: Fully supported for streaming and batch
-- **Ray Compute Engine**: Fully supported for streaming and batch
+- **Ray Compute Engine**: Fully supported for streaming and batch; tiled windows
+  run distributed per entity (`groupby().map_groups()`). See the
+  [Ray engine reference](../../reference/compute-engine/ray.md#windowed-aggregations-tiling).
+- **Flink Compute Engine**: Supports time-windowed aggregations in two modes,
+  selected by `windowing_mode` on the Flink engine config:
+  - `tiling` (default): runs the shared pandas tiling (cumulative tile ->
+    windowed -> dedup), identical to the Spark and Ray engines, so online and
+    offline values stay consistent by construction. Requires no Flink time
+    attribute and runs wherever PyFlink runs, but collects the data (not
+    distributed).
+  - `native`: computes each `time_window` with distributed Flink SQL. Since
+    online and offline serving keep only the latest window per entity, each
+    window is evaluated at a single cutoff -- the tiling horizon, the first hop
+    boundary (`tiling_hop_size`, default 5 minutes) after the last event -- as a
+    grouped aggregation over the trailing window. It emits one row per entity at
+    that common cutoff, so an entity with no events in the window decays to the
+    same value the tiling path produces. Being a plain grouped aggregation (no
+    windowing TVF), it needs no rowtime/watermark time attribute.
 - **Local Compute Engine**: Does NOT support time-windowed aggregations
 
 ---
@@ -260,7 +328,8 @@ Tiling in Feast uses a **simple, pure pandas architecture** that works with any 
 ┌─────────────────┐
 │ Engine DataFrame│ (Spark/Ray/etc)
 └────────┬────────┘
-         │ .toPandas() / .to_pandas()
+         │ Spark: groupBy(entity keys).applyInPandas(), on the executors
+         │ Ray: .to_pandas()
          ▼
 ┌─────────────────┐
 │ Pandas DataFrame│
@@ -277,12 +346,18 @@ Tiling in Feast uses a **simple, pure pandas architecture** that works with any 
 │   Windowed      │ (pandas with final aggregations)
 │ Aggregations    │
 └────────┬────────┘
-         │ spark.createDataFrame() / ray.from_pandas()
+         │ Spark: applyInPandas() output schema / Ray: ray.from_pandas()
          ▼
 ┌─────────────────┐
 │ Engine DataFrame│
 └─────────────────┘
 ```
+
+On Spark, the pandas steps run on the executors, one entity at a time, so the
+input never has to fit in driver memory. Before tiling, Spark reads the earliest
+and latest event timestamp of the input, and every entity is tiled over that
+range of hops (the orchestrator's `hop_range` argument). This gives the same
+result as tiling the whole input at once.
 
 
 ## Summary

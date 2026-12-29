@@ -65,6 +65,11 @@ class BaseRegistry(ABC):
     feature views, and data sources).
     """
 
+    # Opt-in: keep serving a feature view's last-materialized values while it is
+    # MATERIALIZING. Registries built from a RegistryConfig set it from
+    # ``registry_config.serve_features_while_materializing``.
+    serve_features_while_materializing: bool = False
+
     # Entity operations
     @abstractmethod
     def apply_entity(self, entity: Entity, project: str, commit: bool = True):
@@ -698,6 +703,10 @@ class BaseRegistry(ABC):
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        namespace: Optional[str] = None,
+        collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         """
         Retrieves a list of all saved datasets in specified project
@@ -706,11 +715,50 @@ class BaseRegistry(ABC):
             project: Feast project
             allow_cache: Whether to allow returning this dataset from a cached registry
             tags: Filter by tags
+            namespace: Filter by logical namespace grouping
+            collection: Filter by collection sub-grouping within namespace
+            asset_type: Filter by catalog asset type (e.g. table, volume)
+            format: Filter by storage/table format (e.g. iceberg, parquet)
 
         Returns:
             Returns the list of SavedDatasets
         """
         raise NotImplementedError
+
+    def get_saved_dataset_by_uuid(
+        self, asset_uuid: str, project: str, allow_cache: bool = False
+    ) -> SavedDataset:
+        """Look up a SavedDataset by stable ``uuid``.
+
+        Default implementation scans ``list_saved_datasets`` (file / Snowflake /
+        unmigrated SQL). SqlRegistry overrides with an indexed lookup when
+        catalog columns are present.
+        """
+        from feast.errors import SavedDatasetNotFound
+
+        if not asset_uuid:
+            raise SavedDatasetNotFound(asset_uuid, project)
+        for dataset in self.list_saved_datasets(project, allow_cache=allow_cache):
+            if dataset.uuid == asset_uuid:
+                return dataset
+        raise SavedDatasetNotFound(asset_uuid, project)
+
+    def list_saved_datasets_by_label(
+        self, project: str, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        """List SavedDatasets that carry a given catalog label.
+
+        Default implementation filters ``list_saved_datasets`` in memory.
+        SqlRegistry overrides with the ``saved_dataset_labels`` side table when
+        available.
+        """
+        if not label:
+            return []
+        return [
+            dataset
+            for dataset in self.list_saved_datasets(project, allow_cache=allow_cache)
+            if label in (dataset.labels or [])
+        ]
 
     # Validation reference operations
     @abstractmethod
@@ -937,7 +985,7 @@ class BaseRegistry(ABC):
         Deletes a project or raises an ProjectNotFoundException exception if not found.
 
         Args:
-            project: Feast project name that needs to be deleted
+            name: Feast project name that needs to be deleted
             commit: Whether the change should be persisted immediately
         """
         raise NotImplementedError
@@ -1226,12 +1274,14 @@ class BaseRegistry(ABC):
                         "body"
                     ] = on_demand_feature_view.feature_transformation.substrait_plan
                 else:
-                    odfv_dict["spec"]["featureTransformation"]["userDefinedFunction"][
-                        "body"
-                    ] = None
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = None
+                    # The transformation proto sets only one of these oneof
+                    # fields (e.g. a Python UDF has no substraitPlan), so null
+                    # out whichever is present rather than assuming both.
+                    feature_transformation = odfv_dict["spec"]["featureTransformation"]
+                    if "userDefinedFunction" in feature_transformation:
+                        feature_transformation["userDefinedFunction"]["body"] = None
+                    if "substraitPlan" in feature_transformation:
+                        feature_transformation["substraitPlan"]["body"] = None
                 registry_dict["onDemandFeatureViews"].append(odfv_dict)
         for stream_feature_view in sorted(
             self.list_stream_feature_views(project=project),

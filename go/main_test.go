@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -23,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // MockServerStarter is a mock of ServerStarter interface for testing
@@ -209,4 +211,12 @@ func createSelfSignedTLSFiles(t *testing.T) (string, string) {
 	require.NoError(t, err)
 
 	return certFile.Name(), keyFile.Name()
+}
+
+// TestNewTracerProvider tests that newTracerProvider does not fail on a schema URL conflict
+func TestNewTracerProvider(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp, err := newTracerProvider(exp)
+	require.NoError(t, err)
+	assert.NoError(t, tp.Shutdown(context.Background()))
 }

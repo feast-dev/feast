@@ -104,6 +104,9 @@ class RemoteRegistry(BaseRegistry):
     ):
         self.auth_config = auth_config
         assert isinstance(registry_config, RemoteRegistryConfig)
+        self.serve_features_while_materializing = (
+            registry_config.serve_features_while_materializing
+        )
         self.channel = self._create_grpc_channel(registry_config)
         weakref.finalize(self, self.channel.close)
 
@@ -489,7 +492,7 @@ class RemoteRegistry(BaseRegistry):
         request = RegistryServer_pb2.ApplySavedDatasetRequest(
             saved_dataset=saved_dataset.to_proto(), project=project, commit=commit
         )
-        self.stub.ApplyFeatureService(request)
+        self.stub.ApplySavedDataset(request)
 
     def delete_saved_dataset(self, name: str, project: str, commit: bool = True):
         request = RegistryServer_pb2.DeleteSavedDatasetRequest(
@@ -506,16 +509,57 @@ class RemoteRegistry(BaseRegistry):
         response = self.stub.GetSavedDataset(request)
         return SavedDataset.from_proto(response)
 
+    def get_saved_dataset_by_uuid(
+        self, asset_uuid: str, project: str, allow_cache: bool = False
+    ) -> SavedDataset:
+        request = RegistryServer_pb2.GetSavedDatasetByUuidRequest(
+            uuid=asset_uuid, project=project, allow_cache=allow_cache
+        )
+        response = self.stub.GetSavedDatasetByUuid(request)
+        return SavedDataset.from_proto(response)
+
     def list_saved_datasets(
         self,
         project: str,
         allow_cache: bool = False,
         tags: Optional[dict[str, str]] = None,
+        namespace: Optional[str] = None,
+        collection: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        format: Optional[str] = None,
     ) -> List[SavedDataset]:
         request = RegistryServer_pb2.ListSavedDatasetsRequest(
-            project=project, allow_cache=allow_cache, tags=tags
+            project=project,
+            allow_cache=allow_cache,
+            tags=tags,
+            namespace=namespace or "",
+            collection=collection or "",
+            asset_type=asset_type or "",
+            storage_format=format or "",
         )
         response = self.stub.ListSavedDatasets(request)
+        datasets = [
+            SavedDataset.from_proto(saved_dataset)
+            for saved_dataset in response.saved_datasets
+        ]
+        # Keep client-side filters so upgraded clients still work against older
+        # registry servers that accept ListSavedDatasets but ignore proto
+        # fields 8/9 (asset_type / storage_format).
+        if asset_type is not None:
+            datasets = [d for d in datasets if d.asset_type == asset_type]
+        if format is not None:
+            datasets = [d for d in datasets if d.format == format]
+        return datasets
+
+    def list_saved_datasets_by_label(
+        self, project: str, label: str, allow_cache: bool = False
+    ) -> List[SavedDataset]:
+        request = RegistryServer_pb2.ListSavedDatasetsByLabelRequest(
+            project=project,
+            label=label,
+            allow_cache=allow_cache,
+        )
+        response = self.stub.ListSavedDatasetsByLabel(request)
         return [
             SavedDataset.from_proto(saved_dataset)
             for saved_dataset in response.saved_datasets

@@ -13,9 +13,10 @@ import {
 } from "@elastic/eui";
 import { useParams } from "react-router-dom";
 import useLoadDataset from "./useLoadDataset";
+import { getCatalogFields } from "./catalogFields";
 
 const DatasetUsageTab = () => {
-  const { datasetName } = useParams();
+  const { datasetName, projectName } = useParams();
 
   if (!datasetName) {
     throw new Error("Unable to get dataset name.");
@@ -36,6 +37,12 @@ const DatasetUsageTab = () => {
   }
 
   const name = data.spec?.name || datasetName;
+  const catalog = getCatalogFields(data);
+  const project = projectName || "my_project";
+
+  const uuidLookup = catalog.uuid
+    ? `\n# Or look up by stable catalog UUID\ndataset = store.get_saved_dataset_by_uuid("${catalog.uuid}")\n`
+    : "\n";
 
   const loadCode = `from feast import FeatureStore
 
@@ -43,7 +50,7 @@ store = FeatureStore(repo_path=".")
 
 # Load the saved dataset
 dataset = store.get_saved_dataset("${name}")
-
+${uuidLookup}
 # Convert to pandas DataFrame
 df = dataset.to_df()
 print(f"Loaded {len(df)} rows, {len(df.columns)} columns")
@@ -88,11 +95,11 @@ job = store.get_historical_features(
     ],
 )
 
-# Persist and register
+# Persist and register (with auth, keep paths under {project}/)
 dataset = store.create_saved_dataset(
     from_=job,
     name="${name}",
-    storage=SavedDatasetFileStorage(path="data/${name}.parquet"),
+    storage=SavedDatasetFileStorage(path="${project}/data/${name}.parquet"),
     tags={"team": "ml", "version": "1"},
 )`;
 

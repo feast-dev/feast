@@ -1,6 +1,6 @@
 import calendar
 import struct
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 from happybase import ConnectionPool
@@ -146,6 +146,9 @@ class HbaseOnlineStore(OnlineStore):
         hbase = HBaseConnector(self._get_conn(config))
         project = config.project
         table_name = self._table_id(project, table)
+        # None means every feature of the view, which is how online tiling
+        # reads its tiles.
+        selected = set(requested_features) if requested_features is not None else None
 
         result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
 
@@ -157,20 +160,25 @@ class HbaseOnlineStore(OnlineStore):
             )
             for entity_key in entity_keys
         ]
-        rows = hbase.rows(table_name, row_keys=row_keys)
+        # HBase only returns the rows that exist, so look each one up by key
+        # to keep the results aligned with entity_keys.
+        rows = dict(hbase.rows(table_name, row_keys=row_keys))
 
-        for _, row in rows:
+        for row_key in row_keys:
+            row = rows.get(row_key, {})
             res = {}
             res_ts = None
             for feature_name, feature_value in row.items():
                 f_name = HbaseConstants.get_feature_from_col(feature_name)
-                if requested_features is not None and f_name in requested_features:
+                if f_name == HbaseConstants.EVENT_TS:
+                    ts = struct.unpack(">L", feature_value)[0]
+                    res_ts = datetime.fromtimestamp(ts, tz=timezone.utc)
+                elif f_name == HbaseConstants.CREATED_TS:
+                    continue
+                elif selected is None or f_name in selected:
                     v = ValueProto()
                     v.ParseFromString(feature_value)
                     res[f_name] = v
-                if f_name is HbaseConstants.EVENT_TS:
-                    ts = struct.unpack(">L", feature_value)[0]
-                    res_ts = datetime.fromtimestamp(ts)
             if not res:
                 result.append((None, None))
             else:

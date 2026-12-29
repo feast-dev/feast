@@ -76,6 +76,8 @@ def test_non_entity_mode_preserves_multiple_timestamps(
     combinations are preserved, not just distinct entity keys. This is critical for
     proper point-in-time joins when an entity has multiple transactions.
     """
+    if not environment.data_source_creator.supports_offline_writes:
+        pytest.skip("The offline store does not write to this creator's sources")
     store = environment.feature_store
 
     (entities, datasets, data_sources) = universal_data_sources

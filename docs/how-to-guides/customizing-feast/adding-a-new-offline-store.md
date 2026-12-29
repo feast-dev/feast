@@ -50,7 +50,7 @@ To fully implement the interface for the offline store, you will need to impleme
 
 * `pull_latest_from_table_or_query` is invoked when running materialization (using the `feast materialize` or `feast materialize-incremental` commands, or the corresponding `FeatureStore.materialize()` method. This method pull data from the offline store, and the `FeatureStore` class takes care of writing this data into the online store.
 * `get_historical_features` is invoked when reading values from the offline store using the `FeatureStore.get_historical_features()` method. Typically, this method is used to retrieve features when training ML models.
-* (optional) `offline_write_batch` is a method that supports directly pushing a pyarrow table to a feature view. Given a feature view with a specific schema, this function should write the pyarrow table to the batch source defined. More details about the push api can be found [here](../docs/reference/data-sources/push.md). This method only needs implementation if you want to support the push api in your offline store.
+* (optional) `offline_write_batch` is a method that supports directly pushing a pyarrow table to a feature view. Given a feature view with a specific schema, this function should write the pyarrow table to the batch source defined. More details about the push api can be found [here](../../reference/data-sources/push.md). This method only needs implementation if you want to support the push api in your offline store.
 * (optional) `pull_all_from_table_or_query` is a method that pulls all the data from an offline store from a specified start date to a specified end date. This method is used for **SavedDatasets** and as a fallback compute path for the [Feature Quality Monitoring](../../how-to-guides/feature-monitoring.md) system (backends without native SQL push-down).
 * (optional) `write_logged_features` is a method that takes a pyarrow table or a path that points to a parquet file and writes the data to a defined source defined by `LoggingSource` and `LoggingConfig`. This method is only used internally for **SavedDatasets**.
 
@@ -262,62 +262,43 @@ class CustomFileRetrievalJob(RetrievalJob):
 
 Before this offline store can be used as the batch source for a feature view in a feature repo, a subclass of the `DataSource` [base class](https://rtd.feast.dev/en/master/index.html?highlight=DataSource#feast.data\_source.DataSource) needs to be defined. This class is responsible for holding information needed by specific feature views to support reading historical values from the offline store. For example, a feature view using Redshift as the offline store may need to know which table contains historical feature values.
 
-The data source class should implement two methods - `from_proto`, and `to_proto`.
+In this example, `CustomFileDataSource` inherits the `FileSource` constructor and uses the default Parquet format. Its only custom setting is the file path.
 
-For custom offline stores that are not being implemented in the main feature repo, the `custom_options` field should be used to store any configuration needed by the data source. In this case, the implementer is responsible for serializing this configuration into bytes in the `to_proto` method and reading the value back from bytes in the `from_proto` method.
+`DataSource.to_proto()` calls `_to_proto_impl()` to serialize the source. Set the type to `CUSTOM_SOURCE` and store the fully qualified class name so that Feast can import the class when it reads the registry. The example encodes the path as JSON bytes in `custom_options.configuration` and reads it back in `from_proto()`.
 
 {% code title="feast_custom_offline_store/file.py" %}
 ```python
-class CustomFileDataSource(FileSource):
-    """Custom data source class for local files"""
-    def __init__(
-        self,
-        timestamp_field: Optional[str] = "",
-        path: Optional[str] = None,
-        field_mapping: Optional[Dict[str, str]] = None,
-        created_timestamp_column: Optional[str] = "",
-        date_partition_column: Optional[str] = "",
-    ):
-            "Some functionality may still be unstable so functionality can change in the future.",
-            RuntimeWarning,
-        )
-        super(CustomFileDataSource, self).__init__(
-            timestamp_field=timestamp_field,
-            created_timestamp_column,
-            field_mapping,
-            date_partition_column,
-        )
-        self._path = path
+import json
 
+from feast import FileSource
+from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
+
+
+class CustomFileDataSource(FileSource):
+    def source_type(self) -> DataSourceProto.SourceType.ValueType:
+        return DataSourceProto.CUSTOM_SOURCE
+
+    def _to_proto_impl(self) -> DataSourceProto:
+        proto = super()._to_proto_impl()
+        proto.type = self.source_type()
+        proto.data_source_class_type = f"{type(self).__module__}.{type(self).__name__}"
+        config = json.dumps({"path": self.path})
+        proto.custom_options.configuration = config.encode("utf-8")
+        return proto
 
     @staticmethod
-    def from_proto(data_source: DataSourceProto):
-        custom_source_options = str(
-            data_source.custom_options.configuration, encoding="utf8"
-        )
-        path = json.loads(custom_source_options)["path"]
+    def from_proto(data_source: DataSourceProto) -> "CustomFileDataSource":
+        config = json.loads(data_source.custom_options.configuration)
         return CustomFileDataSource(
-            field_mapping=dict(data_source.field_mapping),
-            path=path,
+            path=config["path"],
+            name=data_source.name,
             timestamp_field=data_source.timestamp_field,
             created_timestamp_column=data_source.created_timestamp_column,
-            date_partition_column=data_source.date_partition_column,
+            field_mapping=dict(data_source.field_mapping),
+            description=data_source.description,
+            tags=dict(data_source.tags),
+            owner=data_source.owner,
         )
-
-    def to_proto(self) -> DataSourceProto:
-        config_json = json.dumps({"path": self.path})
-        data_source_proto = DataSourceProto(
-            type=DataSourceProto.CUSTOM_SOURCE,
-            custom_options=DataSourceProto.CustomSourceOptions(
-                configuration=bytes(config_json, encoding="utf8")
-            ),
-        )
-
-        data_source_proto.timestamp_field = self.timestamp_field
-        data_source_proto.created_timestamp_column = self.created_timestamp_column
-        data_source_proto.date_partition_column = self.date_partition_column
-
-        return data_source_proto
 ```
 {% endcode %}
 
@@ -351,20 +332,27 @@ offline_store: feast_custom_offline_store.file.CustomFileOfflineStore
 ```
 {% endcode %}
 
-Finally, the custom data source class can be use in the feature repo to define a data source, and refer to in a feature view definition.
+Finally, use the custom data source in a feature view. The path is relative to the feature repository.
 
 {% code title="feature_repo/repo.py" %}
 ```python
+from feast import Entity, FeatureView, Field, ValueType
+from feast.types import Float32
+from feast_custom_offline_store.file import CustomFileDataSource
+
+driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
 driver_hourly_stats = CustomFileDataSource(
-    path="feature_repo/data/driver_stats.parquet",
+    name="driver_hourly_stats_source",
+    path="data/driver_stats.parquet",
     timestamp_field="event_timestamp",
     created_timestamp_column="created",
 )
 
-
 driver_hourly_stats_view = FeatureView(
+    name="driver_hourly_stats",
+    entities=[driver],
+    schema=[Field(name="conv_rate", dtype=Float32)],
     source=driver_hourly_stats,
-    ...
 )
 ```
 {% endcode %}

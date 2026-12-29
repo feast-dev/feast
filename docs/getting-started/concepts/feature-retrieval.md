@@ -15,7 +15,7 @@ Each of these retrieval mechanisms accept:
 * some way of specifying entities (to fetch features for)
 * some way to specify the features to fetch (either via [feature services](feature-retrieval.md#feature-services), which group features needed for a model version, or [feature references](feature-retrieval.md#feature-references))
 
-Before beginning, you need to instantiate a local `FeatureStore` object that knows how to parse the registry (see [more details](https://docs.feast.dev/getting-started/concepts/registry))
+Before beginning, you need to instantiate a local `FeatureStore` object that knows how to parse the registry (see [more details](https://docs.feast.dev/getting-started/components/registry))
 
 For code examples of how the below work, inspect the generated repository from `feast init -t [YOUR TEMPLATE]` (`gcp`, `snowflake`, and `aws` are the most fully fleshed).
 
@@ -175,7 +175,7 @@ training_df = store.get_historical_features(
 If `start_date` is omitted, it defaults to `end_date` minus the feature view TTL. If `end_date` is omitted, it defaults to the current time. Point-in-time correctness is still preserved.
 
 {% hint style="warning" %}
-Entity-less retrieval is currently supported for the **Postgres**, **Dask**, **Spark**, and **Ray** offline stores. You cannot mix `entity_df` with `start_date`/`end_date` in the same call.
+Entity-less retrieval is currently supported for the **Postgres**, **Dask**, **Spark**, **Ray**, and **Trino** offline stores. You cannot mix `entity_df` with `start_date`/`end_date` in the same call.
 {% endhint %}
 
 For more details, see the [FAQ](../faq.md#how-do-i-run-get_historical_features-without-providing-an-entity-dataframe) and [this blog post on entity-less historical feature retrieval](https://feast.dev/blog/entity-less-historical-features-retrieval/).
@@ -434,3 +434,20 @@ print(json.dumps(r.json(), indent=4, sort_keys=True))
 ```
 
 </details>
+
+### Including event timestamps in Python
+
+`get_online_features()` returns an `OnlineResponse`. Its `to_dict()`, `to_df()`, and `to_arrow()` methods omit event timestamps by default. Set `include_event_timestamps=True` to add a timestamp column for each returned column, including join keys. The SDK appends `__ts` to each name.
+
+```python
+response = store.get_online_features(
+    features=["driver_hourly_stats:conv_rate"],
+    entity_rows=[{"driver_id": 1001}],
+)
+values = response.to_dict(include_event_timestamps=True)
+print(values["conv_rate__ts"])  # Event times in Unix seconds
+```
+
+If the response contains both `conv_rate` and a feature named `conv_rate__ts`, the timestamp and the feature would share a column name. A feature named `driver_id__ts` can also collide with the timestamp for the `driver_id` join key. In either case, requesting timestamps raises a `ValueError` that names the conflicting column. To keep the original values without timestamps, call `response.to_dict()` or set `include_event_timestamps=False`.
+
+If you use a [remote online store](../../reference/online-stores/remote.md), timestamp collision checks run in the client application's `feast` package. Upgrading the feature server alone leaves the client's behavior unchanged.

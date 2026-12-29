@@ -30,6 +30,7 @@ from pydantic import StrictStr
 
 from feast import Entity, FeatureView, RepoConfig
 from feast.infra.key_encoding_utils import serialize_entity_key
+from feast.infra.online_stores.helpers import compute_table_id
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
@@ -157,7 +158,13 @@ class HazelcastOnlineStore(OnlineStore):
             )
 
         client = self._get_client(online_store_config)
-        fv_map = client.get_map(_map_name(config.project, table))
+        fv_map = client.get_map(
+            _map_name(
+                config.project,
+                table,
+                config.registry.enable_online_feature_view_versioning,
+            )
+        )
 
         for entity_key, values, event_ts, created_ts in data:
             entity_key_str = base64.b64encode(
@@ -206,10 +213,17 @@ class HazelcastOnlineStore(OnlineStore):
 
         client = self._get_client(online_store_config)
         entries: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
-        fv_map = client.get_map(_map_name(config.project, table))
+        fv_map = client.get_map(
+            _map_name(
+                config.project,
+                table,
+                config.registry.enable_online_feature_view_versioning,
+            )
+        )
 
-        hz_keys = []
-        entity_keys_str = {}
+        # One list of map keys per requested entity, in request order, so the
+        # result stays aligned with entity_keys even if a key is repeated.
+        feature_keys_per_entity: List[List[str]] = []
         for entity_key in entity_keys:
             entity_key_str = base64.b64encode(
                 serialize_entity_key(
@@ -223,31 +237,40 @@ class HazelcastOnlineStore(OnlineStore):
                 ]
             else:
                 feature_keys = [entity_key_str + f.name for f in table.features]
-            hz_keys.extend(feature_keys)
-            entity_keys_str[entity_key_str] = feature_keys
+            feature_keys_per_entity.append(feature_keys)
 
-        data = fv_map.get_all(hz_keys).result()
-        entities = []
-        for key in hz_keys:
-            try:
-                data[key] = data[key].loads()
-                entities.append(data[key][D_ENTITY_KEY])
-            except KeyError:
-                continue
+        hz_keys = list(
+            dict.fromkeys(k for keys in feature_keys_per_entity for k in keys)
+        )
+        # get_all only returns the keys that exist in the map. Skip the round
+        # trip when there is nothing to look up.
+        data = (
+            {
+                key: value.loads()
+                for key, value in fv_map.get_all(hz_keys).result().items()
+            }
+            if hz_keys
+            else {}
+        )
 
-        for key in entity_keys_str:
-            if key in entities:
-                entry = {}
-                event_ts = None
-                for f_key in entity_keys_str[key]:
-                    row = data[f_key]
-                    value = ValueProto()
-                    value.ParseFromString(base64.b64decode(row[D_FEATURE_VALUE]))
-                    entry[row[D_FEATURE_NAME]] = value
-                    event_ts = datetime.fromtimestamp(row[D_EVENT_TS], tz=timezone.utc)
-                entries.append((event_ts, entry))
-            else:
+        for feature_keys in feature_keys_per_entity:
+            # A feature can be missing for an entity that has others, e.g. one
+            # added to the feature view after the entity was materialized.
+            rows = [data[f_key] for f_key in feature_keys if f_key in data]
+            if not rows:
                 entries.append((None, None))
+                continue
+            entry = {}
+            for row in rows:
+                value = ValueProto()
+                value.ParseFromString(base64.b64decode(row[D_FEATURE_VALUE]))
+                entry[row[D_FEATURE_NAME]] = value
+            # Features can be materialized at different times; report the
+            # most recent one rather than whichever row happens to come last.
+            event_ts = datetime.fromtimestamp(
+                max(row[D_EVENT_TS] for row in rows), tz=timezone.utc
+            )
+            entries.append((event_ts, entry))
         return entries
 
     def update(
@@ -269,8 +292,11 @@ class HazelcastOnlineStore(OnlineStore):
         project = config.project
 
         for table in tables_to_keep:
+            map_name = _map_name(
+                project, table, config.registry.enable_online_feature_view_versioning
+            )
             client.sql.execute(
-                f"""CREATE OR REPLACE MAPPING {_map_name(project, table)} (
+                f"""CREATE OR REPLACE MAPPING {map_name} (
                         __key VARCHAR,
                         {D_ENTITY_KEY} VARCHAR,
                         {D_FEATURE_NAME} VARCHAR,
@@ -287,12 +313,13 @@ class HazelcastOnlineStore(OnlineStore):
             ).result()
 
         for table in tables_to_delete:
-            client.sql.execute(
-                f"DELETE FROM {_map_name(config.project, table)}"
-            ).result()
-            client.sql.execute(
-                f"DROP MAPPING IF EXISTS {_map_name(config.project, table)}"
-            ).result()
+            map_name = _map_name(
+                config.project,
+                table,
+                config.registry.enable_online_feature_view_versioning,
+            )
+            client.sql.execute(f"DELETE FROM {map_name}").result()
+            client.sql.execute(f"DROP MAPPING IF EXISTS {map_name}").result()
 
     def teardown(
         self,
@@ -310,9 +337,18 @@ class HazelcastOnlineStore(OnlineStore):
         project = config.project
 
         for table in tables:
-            client.sql.execute(f"DELETE FROM {_map_name(config.project, table)}")
-            client.sql.execute(f"DROP MAPPING IF EXISTS {_map_name(project, table)}")
+            map_name = _map_name(
+                project, table, config.registry.enable_online_feature_view_versioning
+            )
+            client.sql.execute(f"DELETE FROM {map_name}")
+            client.sql.execute(f"DROP MAPPING IF EXISTS {map_name}")
 
 
-def _map_name(project: str, table: FeatureView) -> str:
-    return f"{project}_{table.name}"
+def _map_name(project: str, table: FeatureView, enable_versioning: bool = False) -> str:
+    """Hazelcast map backing a feature view.
+
+    Delegates to ``compute_table_id`` so that, with versioning enabled, each feature
+    view version gets its own map (``{project}_{name}_v{N}``). Hazelcast already
+    namespaced as ``{project}_{name}``, so the unversioned name is unchanged.
+    """
+    return compute_table_id(project, table, enable_versioning)

@@ -192,15 +192,15 @@ services:
 
 | `type` | Secret key | SDK docs |
 |--------|------------|---------|
-| `sqlite` | `sqlite` | [SQLite](../reference/online-stores/sqlite.md) |
-| `redis` | `redis` | [Redis](../reference/online-stores/redis.md) |
-| `postgres` | `postgres` | [Postgres](../reference/online-stores/postgres.md) |
-| `cassandra` | `cassandra` | [Cassandra](../reference/online-stores/cassandra.md) |
-| `hazelcast` | `hazelcast` | [Hazelcast](../reference/online-stores/hazelcast.md) |
-| `hbase` | `hbase` | [HBase](../reference/online-stores/hbase.md) |
-| `datastore` | `datastore` | [Datastore](../reference/online-stores/datastore.md) |
-| `dynamodb` | `dynamodb` | [DynamoDB](../reference/online-stores/dynamodb.md) |
-| `bigtable` | `bigtable` | [Bigtable](../reference/online-stores/bigtable.md) |
+| `sqlite` | `sqlite` | [SQLite](../../reference/online-stores/sqlite.md) |
+| `redis` | `redis` | [Redis](../../reference/online-stores/redis.md) |
+| `postgres` | `postgres` | [Postgres](../../reference/online-stores/postgres.md) |
+| `cassandra` | `cassandra` | [Cassandra](../../reference/online-stores/cassandra.md) |
+| `hazelcast` | `hazelcast` | [Hazelcast](../../reference/online-stores/hazelcast.md) |
+| `hbase` | `hbase` | [HBase](../../reference/online-stores/hbase.md) |
+| `datastore` | `datastore` | [Datastore](../../reference/online-stores/datastore.md) |
+| `dynamodb` | `dynamodb` | [DynamoDB](../../reference/online-stores/dynamodb.md) |
+| `bigtable` | `bigtable` | [Bigtable](../../reference/online-stores/bigtable.md) |
 
 > For all store-specific YAML keys (connection options, pool sizes, etc.) see the
 > linked SDK docs — the Secret value accepts the same keys.
@@ -215,7 +215,20 @@ services:
 
 For external DB-backed offline stores (BigQuery, Snowflake, Spark, Trino, etc.), use
 `persistence.store.type` and a Secret with the matching key. See
-[Offline Stores](../reference/offline-stores/) in the SDK docs.
+[Offline Stores](../../reference/offline-stores/) in the SDK docs.
+
+> **Important — contrib store drivers are not in the base image.**
+> The published `quay.io/feastdev/feature-server` image ships with `feast[minimal]`
+> (aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry,
+> grpcio, k8s, duckdb, mcp, milvus). Contrib offline stores such as **Trino, Iceberg,
+> Spark, Athena, ClickHouse**, and others are **not** included. Prefer
+> [`services.runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+> to install pip extras at pod start. Use a
+> [custom feature-server image](#building-a-custom-feature-server-image) when you need a
+> purpose-built runtime (for example Spark) or air-gapped baked-in deps. Spark can also
+> use a Spark base image plus
+> [`runtime.pythonPackages`](#spark-offline-store-without-a-feastspark-custom-image-optional)
+> as an optional alternative to a Feast+Spark custom image.
 
 ### Registry
 
@@ -376,7 +389,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Redis](../reference/online-stores/redis.md)
+SDK reference: [Redis](../../reference/online-stores/redis.md)
 
 ---
 
@@ -428,7 +441,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Postgres](../reference/online-stores/postgres.md)
+SDK reference: [Postgres](../../reference/online-stores/postgres.md)
 
 ---
 
@@ -469,7 +482,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Cassandra](../reference/online-stores/cassandra.md)
+SDK reference: [Cassandra](../../reference/online-stores/cassandra.md)
 
 ---
 
@@ -502,7 +515,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Snowflake](../reference/online-stores/snowflake.md)
+SDK reference: [Snowflake](../../reference/online-stores/snowflake.md)
 
 ---
 
@@ -531,7 +544,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [DynamoDB](../reference/online-stores/dynamodb.md)
+SDK reference: [DynamoDB](../../reference/online-stores/dynamodb.md)
 
 ---
 
@@ -560,7 +573,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Bigtable](../reference/online-stores/bigtable.md)
+SDK reference: [Bigtable](../../reference/online-stores/bigtable.md)
 
 ---
 
@@ -589,7 +602,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Datastore](../reference/online-stores/datastore.md)
+SDK reference: [Datastore](../../reference/online-stores/datastore.md)
 
 ---
 
@@ -621,7 +634,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [MySQL](../reference/online-stores/mysql.md)
+SDK reference: [MySQL](../../reference/online-stores/mysql.md)
 
 ---
 
@@ -652,7 +665,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [Hazelcast](../reference/online-stores/hazelcast.md)
+SDK reference: [Hazelcast](../../reference/online-stores/hazelcast.md)
 
 ---
 
@@ -682,7 +695,7 @@ services:
           name: feast-online-store
 ```
 
-SDK reference: [HBase](../reference/online-stores/hbase.md)
+SDK reference: [HBase](../../reference/online-stores/hbase.md)
 
 ---
 
@@ -693,14 +706,14 @@ Place the driver-specific YAML keys from the SDK docs under the matching Secret 
 
 | `type` | Secret key | SDK docs |
 |--------|------------|----------|
-| `sqlite` | `sqlite` | [SQLite](../reference/online-stores/sqlite.md) |
-| `singlestore` | `singlestore` | [SingleStore](../reference/online-stores/singlestore.md) |
-| `elasticsearch` | `elasticsearch` | [Elasticsearch](../reference/online-stores/elasticsearch.md) |
-| `qdrant` | `qdrant` | [Qdrant](../reference/online-stores/qdrant.md) |
-| `couchbase.online` | `couchbase.online` | [Couchbase](../reference/online-stores/couchbase.md) |
-| `milvus` | `milvus` | [Milvus](../reference/online-stores/milvus.md) |
-| `mongodb` | `mongodb` | [MongoDB](../reference/online-stores/mongodb.md) |
-| `hybrid` | `hybrid` | [Hybrid](../reference/online-stores/hybrid.md) |
+| `sqlite` | `sqlite` | [SQLite](../../reference/online-stores/sqlite.md) |
+| `singlestore` | `singlestore` | [SingleStore](../../reference/online-stores/singlestore.md) |
+| `elasticsearch` | `elasticsearch` | [Elasticsearch](../../reference/online-stores/elasticsearch.md) |
+| `qdrant` | `qdrant` | [Qdrant](../../reference/online-stores/qdrant.md) |
+| `couchbase.online` | `couchbase.online` | [Couchbase](../../reference/online-stores/couchbase.md) |
+| `milvus` | `milvus` | [Milvus](../../reference/online-stores/milvus.md) |
+| `mongodb` | `mongodb` | [MongoDB](../../reference/online-stores/mongodb.md) |
+| `hybrid` | `hybrid` | [Hybrid](../../reference/online-stores/hybrid.md) |
 
 ---
 
@@ -739,7 +752,7 @@ services:
           name: feast-offline-store
 ```
 
-SDK reference: [Snowflake](../reference/offline-stores/snowflake.md)
+SDK reference: [Snowflake](../../reference/offline-stores/snowflake.md)
 
 ---
 
@@ -768,7 +781,7 @@ services:
           name: feast-offline-store
 ```
 
-SDK reference: [BigQuery](../reference/offline-stores/bigquery.md)
+SDK reference: [BigQuery](../../reference/offline-stores/bigquery.md)
 
 ---
 
@@ -801,7 +814,7 @@ services:
           name: feast-offline-store
 ```
 
-SDK reference: [Postgres](../reference/offline-stores/postgres.md)
+SDK reference: [Postgres](../../reference/offline-stores/postgres.md)
 
 ---
 
@@ -809,15 +822,15 @@ SDK reference: [Postgres](../reference/offline-stores/postgres.md)
 
 | `type` | Secret key | SDK docs |
 |--------|------------|----------|
-| `redshift` | `redshift` | [Redshift](../reference/offline-stores/redshift.md) |
-| `spark` | `spark` | [Spark](../reference/offline-stores/spark.md) |
-| `trino` | `trino` | [Trino](../reference/offline-stores/trino.md) |
-| `athena` | `athena` | [Athena](../reference/offline-stores/athena.md) |
-| `mssql` | `mssql` | [MSSQL](../reference/offline-stores/mssql.md) |
-| `couchbase.offline` | `couchbase.offline` | [Couchbase](../reference/offline-stores/couchbase.md) |
-| `clickhouse` | `clickhouse` | [ClickHouse](../reference/offline-stores/clickhouse.md) |
-| `ray` | `ray` | [Ray](../reference/offline-stores/ray.md) |
-| `oracle` | `oracle` | [Oracle](../reference/offline-stores/oracle.md) |
+| `redshift` | `redshift` | [Redshift](../../reference/offline-stores/redshift.md) |
+| `spark` | `spark` | [Spark](../../reference/offline-stores/spark.md) |
+| `trino` | `trino` | [Trino](../../reference/offline-stores/trino.md) |
+| `athena` | `athena` | [Athena](../../reference/offline-stores/athena.md) |
+| `mssql` | `mssql` | [MSSQL](../../reference/offline-stores/mssql.md) |
+| `couchbase.offline` | `couchbase.offline` | [Couchbase](../../reference/offline-stores/couchbase.md) |
+| `clickhouse` | `clickhouse` | [ClickHouse](../../reference/offline-stores/clickhouse.md) |
+| `ray` | `ray` | [Ray](../../reference/offline-stores/ray.md) |
+| `oracle` | `oracle` | [Oracle](../../reference/offline-stores/oracle.md) |
 
 ---
 
@@ -855,7 +868,7 @@ services:
             name: feast-registry-store
 ```
 
-SDK reference: [SQL Registry](../reference/registries/sql.md)
+SDK reference: [SQL Registry](../../reference/registries/sql.md)
 
 ---
 
@@ -891,7 +904,7 @@ services:
             name: feast-registry-store
 ```
 
-SDK reference: [Snowflake Registry](../reference/registries/snowflake.md)
+SDK reference: [Snowflake Registry](../../reference/registries/snowflake.md)
 
 ---
 
@@ -985,6 +998,395 @@ See [Guide 6 — Batch & Jobs](06-batch-and-jobs.md) for full details.
 
 ---
 
+## Installing packages at pod start (`services.runtime.pythonPackages`)
+
+For most Feast store extras and small Python dependencies, you do **not** need a custom
+image. Set `services.runtime.pythonPackages` on the FeatureStore CR. The operator adds a
+`feast-pip-install` init container that installs the listed pip requirements into a shared
+emptyDir and sets `PYTHONPATH` on FeatureStore containers (and on the standalone OpenLineage
+lineage Deployment when `openlineage.consumer.lineageServer` is configured).
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: sample-python-packages
+spec:
+  feastProject: my_project
+  services:
+    runtime:
+      pythonPackages:
+        packages:
+          - feast[trino]==0.69.0
+          # - openlineage-python>=1.40.0
+          # - ray==2.47.1
+        # Optional: private / disconnected index
+        # env:
+        #   - name: PIP_INDEX_URL
+        #     value: https://pypi.example.com/simple
+        #   - name: UV_INDEX_URL
+        #     value: https://pypi.example.com/simple
+    onlineStore:
+      server: {}
+    offlineStore:
+      server: {}
+      persistence:
+        store:
+          type: trino
+          secretRef:
+            name: feast-offline-store
+```
+
+See the sample CR
+[`v1_featurestore_python_packages.yaml`](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/config/samples/v1_featurestore_python_packages.yaml).
+
+| Use `runtime.pythonPackages` when… | Prefer a custom image when… |
+|------------------------------------|-----------------------------|
+| Installing Feast extras (`feast[trino]`, Ray, OpenLineage client, small libs) | Heavy JVM / Spark-style runtimes that need a purpose-built image |
+| You want to avoid maintaining a per-customer feature-server image | Air-gapped installs that must not pull from PyPI at pod start |
+| Packages are pure Python / wheels compatible with the base image ABI | You also bake the feature repo into the image (`feastProjectDir.packaged`) |
+
+`services.initImage` still applies to `feast-pip-install` (same resolution as other init
+containers). Each pod installs independently, so HA replicas stay consistent.
+
+### Spark offline store without a Feast+Spark custom image (optional)
+
+**Recommended for production:** use a
+[custom feature-server image](#building-a-custom-feature-server-image) that already
+includes Java, Spark/`SPARK_HOME`, and a pinned Feast+PySpark stack—or run materialization
+via a [SparkApplication batch engine](06-batch-and-jobs.md#sparkapplication-batch-engine-optional).
+Those paths keep Spark and Feast versions aligned and avoid installing heavy wheels at every
+pod start.
+
+**Another option** (prototyping / avoiding a Feast-on-Spark rebuild): use a **Spark
+runtime image only where Spark is required**, and install Feast at pod start with
+`runtime.pythonPackages`. The Spark image supplies Java and PySpark for the offline
+(or in-pod Spark compute) path; pip adds Feast into the shared emptyDir.
+
+Who needs Spark / PySpark:
+
+The operator writes one shared `feature_store.yaml` for the pod. If
+`offline_store.type` is `spark`, **every** process that loads that repo config (registry,
+online, offline, `feast apply`) imports `SparkOfflineStore`, which imports **pyspark** at
+module load time. So registry/online need PySpark **importable** even though they do not
+normally start Spark jobs or serve offline queries.
+
+| Component | What it needs |
+|-----------|----------------|
+| Offline server (`type: spark`) | Full Spark runtime (Java + image PySpark) to run queries / sessions |
+| Registry / online (same repo with `offline_store: spark`) | **PySpark importable** (and usually Java if anything constructs a `SparkSession`). Easiest: same Spark image as offline. A feature-server image alone is not enough unless PySpark (matching Python) is on `PYTHONPATH`. |
+| `SparkSource` in feature definitions | Class itself is lighter; still plan for PySpark if apply/registry load a repo whose config uses the Spark offline store |
+| `batchEngine` `spark_application` | Spark runs in separate SparkApplication pods ([Guide 6](06-batch-and-jobs.md#sparkapplication-batch-engine-optional)); FeatureStore registry/online still need PySpark importable if `offline_store` is `spark` |
+| In-process `batchEngine` `spark` + CronJob materialize | Full Spark on the container CronJob execs into (often the first container) |
+
+`runtime.pythonPackages` installs into a **shared** emptyDir with `PYTHONPATH` on every
+container. Wheels must match that Python, so **`initImage` (pip install) and every
+`server.image` should use the same Python version**. Practical approaches:
+
+- Use the Spark image for **all** FeatureStore containers (simplest: PySpark + Java everywhere); or
+- Use feature-server for online/registry only if you also put a matching PySpark on
+  `PYTHONPATH` and keep Python versions aligned with `initImage`; or
+- Prefer a [custom Feast+Spark image](#building-a-custom-feature-server-image) / SparkApplication
+  for production.
+
+Other pitfalls:
+
+1. Install Feast extras for that **Python version**. Prefer `feast[grpcio,k8s]==…` rather than
+   blindly installing `feast[spark]` (may pull a **different PySpark** than the image). Keep
+   the image’s PySpark via `PYTHONPATH` under `$SPARK_HOME/python`.
+2. A Spark base image usually has **no** `feast` CLI on `PATH`. Put
+   `/opt/feast/user-packages/bin` on `PATH` for init containers and any server container that
+   runs the `feast` CLI from that image—via `services.initContainerConfigs.env` and
+   `server.env`. Preserve Java/Spark bins; do not set `PATH` to only the packages `bin`.
+3. Longer cold starts (pip every new pod); ensure package-index egress or set `PIP_INDEX_URL` /
+   `UV_INDEX_URL` on `pythonPackages.env`.
+
+Example (same Spark image on init, offline, online, and registry so PySpark imports succeed
+everywhere the shared `offline_store: spark` config is loaded):
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: spark-python-packages
+spec:
+  feastProject: sparktest
+  feastProjectDir:
+    init:
+      template: spark
+  services:
+    # Official Apache Spark image; mirror / pull-through if Docker Hub rate limits apply.
+    initImage: apache/spark:4.0.1
+    initContainerConfigs:
+      env:
+        - name: PATH
+          # Prepend packages bin; keep image Java/Spark paths
+          value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        - name: HOME
+          value: /tmp
+    runtime:
+      pythonPackages:
+        packages:
+          # Pin to a Feast release that supports the image Python version (3.10 on 4.0.1).
+          # Prefer a lean extra set for this pattern (cold start installs every pod).
+          # feast[minimal] also works (includes grpcio + k8s) but pulls many unused extras.
+          - feast[grpcio,k8s]==0.67.0
+        env:
+          - name: HOME
+            value: /tmp
+    offlineStore:
+      persistence:
+        store:
+          type: spark
+          secretRef:
+            name: feast-spark-offline
+      server:
+        image: apache/spark:4.0.1
+        env:
+          - name: JAVA_HOME
+            value: /opt/java/openjdk
+          - name: SPARK_HOME
+            value: /opt/spark
+          - name: PATH
+            value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          - name: PYTHONPATH
+            # py4j zip name varies by Spark tag — confirm under $SPARK_HOME/python/lib
+            value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+    onlineStore:
+      server:
+        image: apache/spark:4.0.1
+        env:
+          - name: JAVA_HOME
+            value: /opt/java/openjdk
+          - name: SPARK_HOME
+            value: /opt/spark
+          - name: PATH
+            value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          - name: PYTHONPATH
+            value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+    registry:
+      local:
+        server:
+          image: apache/spark:4.0.1
+          grpc: true
+          env:
+            - name: JAVA_HOME
+              value: /opt/java/openjdk
+            - name: SPARK_HOME
+              value: /opt/spark
+            - name: PATH
+              value: /opt/feast/user-packages/bin:/opt/java/openjdk/bin:/opt/spark/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            - name: PYTHONPATH
+              value: /opt/feast/user-packages:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip
+```
+
+`JAVA_HOME` / `SPARK_HOME` / PySpark paths above match the published `apache/spark` layout;
+confirm `py4j-*.zip` for your tag. Treat this pattern as an alternative to a baked Feast+Spark
+image, not as the default for production Spark workloads.
+
+---
+
+## Building a custom feature-server image
+
+The published `quay.io/feastdev/feature-server` image includes a curated subset of Feast
+extras. Contrib store drivers and additional Python packages are **not** included. Prefer
+[`services.runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+for light pip extras. Build a custom image when you need a purpose-built runtime (for
+example Spark), air-gapped baked-in dependencies, or packages that cannot be installed
+reliably at pod start. For Spark specifically, a custom image (or SparkApplication) remains
+the recommended path; see
+[Spark without a Feast+Spark custom image](#spark-offline-store-without-a-feastspark-custom-image-optional)
+only if you intentionally want to install Feast onto a Spark base image at pod start.
+
+> **You do not need to clone the Feast repository.** Extend the published base image and
+> install extra packages on top.
+
+### Writing the Dockerfile
+
+Create a `Dockerfile` in your own infrastructure repository (or the repository that holds
+your Feast feature definitions):
+
+```dockerfile
+FROM quay.io/feastdev/feature-server:0.65.0
+
+RUN uv pip install --no-cache-dir \
+    "feast[trino,redis,iceberg]==0.65.0"
+```
+
+Pin the Feast version in both the base image tag and the `pip install` command so the
+server and client libraries stay in sync. Add any other Python packages your feature
+transformations need (ML libraries, internal SDKs, etc.):
+
+```dockerfile
+FROM quay.io/feastdev/feature-server:0.65.0
+
+RUN uv pip install --no-cache-dir \
+    "feast[trino,redis,iceberg,mlflow]==0.65.0" \
+    "scikit-learn>=1.3,<2" \
+    "my-internal-sdk==1.2.3"
+```
+
+### Building and pushing via CI/CD
+
+The image build and push should run entirely in CI/CD — never from a developer laptop in
+a production workflow.
+
+```yaml
+# Example: GitHub Actions
+name: Build Feast Feature Server
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'feast/Dockerfile'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: registry.example.com
+          username: ${{ secrets.REGISTRY_USER }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - uses: docker/build-push-action@v5
+        with:
+          context: feast/
+          push: true
+          tags: registry.example.com/feast/feature-server:0.65.0-custom
+```
+
+### Referencing the custom image in the FeatureStore CR
+
+Point the operator at the custom image using `server.image` on each service that needs it.
+Also set `services.initImage` so the init containers (`feast-init` for git clone/staging
+and `feast-apply` for registry updates) use the same custom image — otherwise they run
+with the default image which lacks the contrib drivers:
+
+```yaml
+apiVersion: feast.dev/v1
+kind: FeatureStore
+metadata:
+  name: my-feature-store
+spec:
+  feastProject: my_project
+  feastProjectDir:
+    git:
+      url: https://github.com/my-org/feast-feature-repo
+      ref: <pinned-commit-sha>
+  services:
+    initImage: registry.example.com/feast/feature-server:0.65.0-custom
+    offlineStore:
+      server:
+        image: registry.example.com/feast/feature-server:0.65.0-custom
+      persistence:
+        store:
+          type: trino
+          secretRef:
+            name: feast-offline-store
+    onlineStore:
+      server:
+        image: registry.example.com/feast/feature-server:0.65.0-custom
+      persistence:
+        store:
+          type: redis
+          secretRef:
+            name: feast-online-store
+    registry:
+      local:
+        server:
+          image: registry.example.com/feast/feature-server:0.65.0-custom
+        persistence:
+          store:
+            type: sql
+            secretRef:
+              name: feast-data-stores
+```
+
+The `git` section above points to your **feature-definition repository** (not Feast's
+GitHub repository). The operator clones that repository at deployment time to load
+`feature_store.yaml` and feature definitions.
+
+Alternatively, set the image once for all services cluster-wide via the operator
+environment variable:
+
+```sh
+kubectl set env deployment/feast-operator-controller-manager \
+  RELATED_IMAGE_FEATURE_SERVER=registry.example.com/feast/feature-server:0.65.0-custom \
+  -n feast-operator-system
+```
+
+See [Guide 3 — Serving & Observability](03-serving-and-observability.md#container-image-and-resources)
+for the full image resolution priority chain.
+
+### Baking the feature repo into the custom image
+
+If the cluster cannot clone a Git repository at runtime (air-gapped environments), combine
+the custom dependencies with the feature repository in one image:
+
+```dockerfile
+FROM quay.io/feastdev/feature-server:0.65.0
+
+RUN uv pip install --no-cache-dir \
+    "feast[trino,redis,iceberg]==0.65.0"
+
+COPY feature_repo/ /opt/feast/feature_repo/
+```
+
+Then use the `packaged` provisioning mode so the operator reads the baked-in repo:
+
+```yaml
+spec:
+  feastProject: my_project
+  feastProjectDir:
+    packaged:
+      image: registry.example.com/feast/feature-server:0.65.0-custom
+      featureRepoPath: /opt/feast/feature_repo
+  services:
+    runFeastApplyOnInit: false      # apply is handled separately
+    offlineStore:
+      server: {}
+      persistence:
+        store:
+          type: trino
+          secretRef:
+            name: feast-offline-store
+```
+
+See [Guide 1 — Project Provisioning](01-project-provisioning.md#option-c--use-a-repository-packaged-in-an-image-feastprojectdirpackaged)
+for full `packaged` details.
+
+### Included extras in the base image
+
+For reference, the base `quay.io/feastdev/feature-server` image installs `feast[minimal]`,
+which expands to:
+
+```
+feast[aws, gcp, snowflake, redis, go, mysql, postgres-c, opentelemetry, grpcio, k8s, duckdb, mcp, milvus]
+```
+
+The `minimal` extra is defined in the Feast
+[`pyproject.toml`](https://github.com/feast-dev/feast/blob/stable/pyproject.toml).
+
+Extras **not** included in `minimal` (install via
+[`runtime.pythonPackages`](#installing-packages-at-pod-start-servicesruntimepythonpackages)
+or a [custom image](#building-a-custom-feature-server-image)):
+
+| Extra | Offline store |
+|-------|---------------|
+| `trino` | [Trino](../../reference/offline-stores/trino.md) |
+| `spark` | [Spark](../../reference/offline-stores/spark.md) (custom image / SparkApplication recommended; [pythonPackages on a Spark image](#spark-offline-store-without-a-feastspark-custom-image-optional) is an optional alternative) |
+| `athena` | [Athena](../../reference/offline-stores/athena.md) |
+| `mssql` | [MSSQL](../../reference/offline-stores/mssql.md) |
+| `clickhouse` | [ClickHouse](../../reference/offline-stores/clickhouse.md) |
+| `oracle` | [Oracle](../../reference/offline-stores/oracle.md) |
+| `couchbase` | [Couchbase](../../reference/offline-stores/couchbase.md) |
+| `iceberg` | Apache Iceberg |
+| `mlflow` | MLflow model registry |
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
@@ -1005,6 +1407,6 @@ See [Guide 6 — Batch & Jobs](06-batch-and-jobs.md) for full details.
 - [Sample: DB persistence (Postgres)](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/config/samples/v1_featurestore_db_persistence.yaml)
 - [Sample: PVC persistence](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/config/samples/v1_featurestore_pvc_persistence.yaml)
 - [Sample: object store (GCS)](https://github.com/feast-dev/feast/blob/stable/infra/feast-operator/config/samples/v1_featurestore_gcs.yaml)
-- [Feast SDK — Online Stores](../reference/online-stores/)
-- [Feast SDK — Offline Stores](../reference/offline-stores/)
-- [Feast SDK — Registries](../reference/registries/)
+- [Feast SDK — Online Stores](../../reference/online-stores/)
+- [Feast SDK — Offline Stores](../../reference/offline-stores/)
+- [Feast SDK — Registries](../../reference/registries/)

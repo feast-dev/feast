@@ -34,6 +34,10 @@ import { useDataMode } from "../../contexts/DataModeContext";
 import { restPost } from "../../queries/restApiClient";
 import TagsEditor, { TagEntry } from "../../components/forms/TagsEditor";
 import JobStatusPanel from "./JobStatusPanel";
+import {
+  projectScopedFilePlaceholder,
+  projectScopedPathHelp,
+} from "./catalogFields";
 
 interface CreateDatasetFormProps {
   onClose: () => void;
@@ -53,7 +57,7 @@ const STORAGE_TYPES = [
   {
     value: "file",
     label: "File (Parquet)",
-    placeholder: "s3://bucket/path/output.parquet",
+    placeholder: "s3://bucket/{project}/path/output.parquet",
   },
   {
     value: "bigquery",
@@ -66,9 +70,28 @@ const STORAGE_TYPES = [
     placeholder: "database.schema.table",
   },
   { value: "redshift", label: "Redshift", placeholder: "schema.table" },
-  { value: "spark", label: "Spark", placeholder: "s3://bucket/path/" },
+  {
+    value: "spark",
+    label: "Spark",
+    placeholder: "s3://bucket/{project}/path/",
+  },
   { value: "trino", label: "Trino", placeholder: "catalog.schema.table" },
   { value: "athena", label: "Athena", placeholder: "database.table" },
+  {
+    value: "postgres",
+    label: "PostgreSQL",
+    placeholder: "schema.table_name",
+  },
+  {
+    value: "clickhouse",
+    label: "ClickHouse",
+    placeholder: "database.table_name",
+  },
+  {
+    value: "couchbase",
+    label: "Couchbase Columnar",
+    placeholder: "database.scope.collection",
+  },
 ];
 
 const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
@@ -103,8 +126,12 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
 
   // Step 3: Storage & metadata
   const [datasetName, setDatasetName] = useState("");
+  const [namespace, setNamespace] = useState("");
+  const [collection, setCollection] = useState("");
+  const [description, setDescription] = useState("");
   const [storageType, setStorageType] = useState("file");
   const [storagePath, setStoragePath] = useState("");
+  const [storageFileFormat, setStorageFileFormat] = useState("parquet");
   const [tags, setTags] = useState<TagEntry[]>([]);
   const [allowOverwrite] = useState(false);
 
@@ -199,6 +226,11 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
       if (dsType === 7) detectedTypes.add("spark");
       if (dsType === 8) detectedTypes.add("trino");
       if (dsType === 9) detectedTypes.add("athena");
+      const classType =
+        spec.dataSourceClassType || ds.dataSourceClassType || "";
+      if (classType.includes("postgres")) detectedTypes.add("postgres");
+      if (classType.includes("clickhouse")) detectedTypes.add("clickhouse");
+      if (classType.includes("couchbase")) detectedTypes.add("couchbase");
     }
 
     // Always include file as a fallback
@@ -245,8 +277,21 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
     return paths;
   }, [dataSourcesRaw]);
 
-  const currentStorageType =
+  const baseStorageType =
     STORAGE_TYPES.find((s) => s.value === storageType) || STORAGE_TYPES[0];
+  const currentStorageType =
+    storageType === "file" || storageType === "spark"
+      ? {
+          ...baseStorageType,
+          placeholder:
+            storageType === "file"
+              ? projectScopedFilePlaceholder(projectName)
+              : baseStorageType.placeholder.replace(
+                  "{project}",
+                  projectName || "{project}",
+                ),
+        }
+      : baseStorageType;
 
   // Submit create job
   const createMutation = useMutation(
@@ -256,6 +301,8 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
         project: projectName || "",
         storage_type: storageType,
         storage_path: storagePath.trim(),
+        storage_file_format:
+          storageType === "spark" ? storageFileFormat : undefined,
         entity_source_type: entitySourceType,
         allow_overwrite: allowOverwrite,
         tags: tags.reduce(
@@ -267,6 +314,10 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
           {} as Record<string, string>,
         ),
       };
+
+      if (namespace.trim()) payload.namespace = namespace.trim();
+      if (collection.trim()) payload.collection = collection.trim();
+      if (description.trim()) payload.description = description.trim();
 
       if (featureMode === "service" && selectedService.length > 0) {
         payload.feature_service_name = selectedService[0].label;
@@ -562,6 +613,47 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
         />
       </EuiFormRow>
 
+      <EuiFormRow
+        label="Description (optional)"
+        helpText="Brief description of this dataset."
+      >
+        <EuiFieldText
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="e.g. Training data for driver fraud model"
+          fullWidth
+        />
+      </EuiFormRow>
+
+      <EuiFlexGroup gutterSize="m">
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Namespace (optional)"
+            helpText="Top-level grouping (e.g. fraud, underwriting)."
+          >
+            <EuiFieldText
+              value={namespace}
+              onChange={(e) => setNamespace(e.target.value)}
+              placeholder="e.g. fraud"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+        <EuiFlexItem>
+          <EuiFormRow
+            label="Collection (optional)"
+            helpText="Sub-grouping within namespace (e.g. raw, curated)."
+          >
+            <EuiFieldText
+              value={collection}
+              onChange={(e) => setCollection(e.target.value)}
+              placeholder="e.g. training"
+            />
+          </EuiFormRow>
+        </EuiFlexItem>
+      </EuiFlexGroup>
+
+      <EuiSpacer size="m" />
+
       <EuiFlexGroup gutterSize="m">
         <EuiFlexItem grow={1}>
           <EuiFormRow label="Storage Type">
@@ -576,7 +668,11 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
         <EuiFlexItem grow={2}>
           <EuiFormRow
             label="Output Path"
-            helpText="Where to write the generated dataset."
+            helpText={
+              storageType === "file" || storageType === "spark"
+                ? `Where to write the generated dataset. ${projectScopedPathHelp(projectName)}`
+                : "Where to write the generated dataset."
+            }
           >
             <EuiFieldText
               value={storagePath}
@@ -587,6 +683,44 @@ const CreateDatasetForm = ({ onClose }: CreateDatasetFormProps) => {
           </EuiFormRow>
         </EuiFlexItem>
       </EuiFlexGroup>
+
+      {storageType === "spark" && (
+        <>
+          <EuiSpacer size="s" />
+          <EuiFormRow
+            label="File Format"
+            helpText="Required for Spark path-based storage. Specifies the output file format."
+          >
+            <EuiSuperSelect
+              options={[
+                {
+                  value: "parquet",
+                  inputDisplay: "Parquet",
+                  dropdownDisplay: <strong>Parquet</strong>,
+                },
+                {
+                  value: "avro",
+                  inputDisplay: "Avro",
+                  dropdownDisplay: <strong>Avro</strong>,
+                },
+                {
+                  value: "csv",
+                  inputDisplay: "CSV",
+                  dropdownDisplay: <strong>CSV</strong>,
+                },
+                {
+                  value: "json",
+                  inputDisplay: "JSON",
+                  dropdownDisplay: <strong>JSON</strong>,
+                },
+              ]}
+              valueOfSelected={storageFileFormat}
+              onChange={setStorageFileFormat}
+              fullWidth
+            />
+          </EuiFormRow>
+        </>
+      )}
 
       <EuiSpacer size="m" />
       <TagsEditor tags={tags} onChange={setTags} />

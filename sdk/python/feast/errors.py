@@ -121,11 +121,14 @@ class FeatureServiceNotFoundException(FeastObjectNotFoundException):
 
 
 class FeatureViewNotFoundException(FeastObjectNotFoundException):
-    def __init__(self, name, project=None):
+    def __init__(self, name, project=None, suggestions: Optional[List[str]] = None):
         if project:
-            super().__init__(f"Feature view {name} does not exist in project {project}")
+            message = f"Feature view {name} does not exist in project {project}"
         else:
-            super().__init__(f"Feature view {name} does not exist")
+            message = f"Feature view {name} does not exist"
+        if suggestions:
+            message += f". Did you mean: {', '.join(suggestions)}?"
+        super().__init__(message)
 
 
 class FeatureViewVersionNotFound(FeastObjectNotFoundException):
@@ -142,8 +145,19 @@ class VersionedOnlineReadNotSupported(FeastError):
     def __init__(self, store_name: str, version: int):
         super().__init__(
             f"Versioned feature reads (@v{version}) are not yet supported by {store_name}. "
-            f"Currently only SQLite, PostgreSQL, MySQL, FAISS, Redis, and DynamoDB support version-qualified feature references. "
+            f"Currently only SQLite, PostgreSQL, MySQL, FAISS, Redis, DynamoDB, Milvus, and Hazelcast support version-qualified feature references. "
         )
+
+
+class SequenceReadNotSupported(FeastError):
+    def __init__(self, feature_view_names: List[str]):
+        super().__init__(
+            "sequence_length > 1 needs feature views with online_config "
+            f"mode='sequence', but these do not use it: {', '.join(feature_view_names)}."
+        )
+
+    def http_status_code(self) -> int:
+        return HttpStatusCode.HTTP_422_UNPROCESSABLE_ENTITY
 
 
 class FeatureViewPinConflict(FeastError):
@@ -566,6 +580,10 @@ class ZeroColumnQueryResult(FeastError):
 
 
 class FeastPermissionError(FeastError, PermissionError):
+    # Stable, machine-readable code so API clients can branch on the kind of
+    # denial without parsing the message text.
+    error_code: str = "ACCESS_DENIED"
+
     def __init__(self, details: str):
         super().__init__(f"Permission error:\n{details}")
 
@@ -576,3 +594,16 @@ class FeastPermissionError(FeastError, PermissionError):
 
     def http_status_code(self) -> int:
         return HttpStatusCode.HTTP_403_FORBIDDEN
+
+
+class FeastProjectPermissionsNotConfiguredError(FeastPermissionError):
+    """Raised when the registry enforces permissions (some project defines them)
+    but the requested project has none of its own, so no policy can grant access.
+
+    This is distinct from an ordinary denial: the remedy is to configure
+    permissions for the project (or apply an ``AllowAll`` permission to open it),
+    not to grant the current user a role. API clients branch on ``error_code``
+    to surface that difference (e.g. prompt an admin to create permissions).
+    """
+
+    error_code: str = "PROJECT_PERMISSIONS_NOT_CONFIGURED"

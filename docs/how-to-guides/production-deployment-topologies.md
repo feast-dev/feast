@@ -34,6 +34,7 @@
   * [Stateless vs stateful](#stateless-vs-stateful-components)
   * [Scalability](#scalability-guidelines)
 * [Topology Comparison](#topology-comparison)
+* [Multi-Site / Cross-Cluster](#multi-site--cross-cluster)
 * [Next Steps](#next-steps)
 
 ---
@@ -54,6 +55,7 @@ Beyond the core topologies, this guide also covers:
 * [Infrastructure-Specific Recommendations](#infrastructure-specific-recommendations) — store choices for AWS, GCP, and on-premise
 * [Hybrid Store Configuration](#hybrid-store-configuration) — routing to multiple backends from a single deployment
 * [Performance Considerations](#performance-considerations) — tuning for production workloads
+* [Multi-Site / Cross-Cluster](#multi-site--cross-cluster) — active/standby Feast across Kubernetes clusters (see the dedicated guide)
 
 {% hint style="info" %}
 **Prerequisites:** All topologies assume a running Kubernetes cluster with the [Feast Operator installed](./feast-on-kubernetes.md#deploy-feast-feature-servers-on-kubernetes). Familiarity with Feast [concepts](../getting-started/concepts/overview.md) and [components](../getting-started/components/overview.md) is recommended.
@@ -645,6 +647,10 @@ Not all Feast components carry the same recovery urgency. The table below ranks 
 | **Standard** | Automated PostgreSQL backups (daily + WAL archiving) | Redis RDB snapshots or AOF persistence | Per cloud provider SLA |
 | **Enterprise** | Managed DB replication (multi-AZ); cross-region replicas for DR | Managed Redis with automatic failover (ElastiCache Multi-AZ, Memorystore HA) | Managed warehouse replication (Redshift cross-region, BigQuery cross-region) |
 
+{% hint style="info" %}
+**Multi-site (cross-cluster) DR:** Replicating the registry DB and online store is necessary but not sufficient. You must also keep **`feast apply` and materialization single-writer** across clusters (`cronJob.suspend`, Feast RBAC, and optional locks). See [Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md).
+{% endhint %}
+
 ### Sample FeatureStore CR (per tenant)
 
 ```yaml
@@ -975,7 +981,7 @@ auth:
 ```
 
 {% hint style="warning" %}
-**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**. Resources that do not match any configured permission are unsecured. Always define explicit coverage for all critical resources.
+**Permission granting order:** Feast uses an *affirmative* decision strategy — if **any** matching permission grants access, the request is allowed. Access is denied only when **all** matching permissions deny the user. If no permission matches a resource + action combination, access is **denied**: a direct request fails with a permission error, and in list operations the resource is omitted from the results — an unmatched resource is never returned or left open. This applies once the registry defines permissions; a registry with no permissions at all grants authenticated users full access (see [Shared and multi-project registries](../getting-started/architecture/rbac.md#shared-and-multi-project-registries)). Always define explicit coverage for all critical resources.
 {% endhint %}
 
 ### Recommended RBAC by topology
@@ -1066,12 +1072,15 @@ Production environments in regulated industries (finance, government, defense) o
 
 ### Default init container behavior
 
-When `feastProjectDir` is set on the FeatureStore CR, the operator creates up to two init containers:
+When `feastProjectDir` is set on the FeatureStore CR, the operator creates up to two init containers unless `services.disableInitContainers` is `true`:
 
-1. **`feast-init`** — bootstraps the feature repository by running either `git clone` (if `feastProjectDir.git` is set) or `feast init` (if `feastProjectDir.init` is set), then writes the generated `feature_store.yaml` into the repo directory.
+1. **`feast-init`** — bootstraps the feature repository by running `git clone`, `feast init`, or copying a repository from `feastProjectDir.packaged.featureRepoPath`. It then writes the operator-generated `feature_store.yaml` into the initialized repository.
 2. **`feast-apply`** — runs `feast apply` to register feature definitions in the registry. Controlled by `runFeastApplyOnInit` (defaults to `true`). Skipped when `disableInitContainers` is `true`.
 
-In air-gapped environments, `git clone` will fail because the cluster cannot reach external Git repositories. The solution is to **pre-bake** the feature repository into a custom container image and disable the init containers entirely.
+In air-gapped environments, use `feastProjectDir.packaged` to identify a feature repository baked into an image. The operator supports two lifecycle modes:
+
+* Keep init containers enabled to refresh shared storage from the image, generate configuration from the FeatureStore CR, and optionally run `feast apply`.
+* Set `services.disableInitContainers: true` to run directly from the baked path and treat its `feature_store.yaml` as authoritative.
 
 ### Air-gapped deployment workflow
 
@@ -1086,12 +1095,12 @@ graph TD
     end
 
     subgraph InternalRegistry["Internal Container Registry"]
-        Mirror["registry.internal.example.com<br/>/feast/feature-server:v0.61"]
+        Mirror["registry.internal.example.com<br/>/feast/feature-server:release"]
     end
 
     subgraph AirGappedCluster["Air-Gapped Kubernetes Cluster"]
         SA["ServiceAccount<br/>(imagePullSecrets)"]
-        CR["FeatureStore CR<br/>disableInitContainers: true<br/>image: registry.internal..."]
+        CR["FeatureStore CR<br/>feastProjectDir.packaged<br/>disableInitContainers: true"]
         Deploy["Feast Deployment<br/>(no init containers)"]
         SA --> Deploy
         CR --> Deploy
@@ -1105,8 +1114,8 @@ graph TD
 
 1. **Build a custom container image** that bundles the feature repository and all Python dependencies into the Feast base image.
 2. **Push** the image to your internal container registry.
-3. **Set `services.disableInitContainers: true`** on the FeatureStore CR to skip `git clone` / `feast init` and `feast apply`.
-4. **Override the image** on each service using the per-service `image` field.
+3. **Configure `feastProjectDir.packaged`** with the image and the canonical absolute path to the bundled repository. Do not use `.`, `..`, repeated separators, or a trailing separator, and keep the path outside operator-mounted locations such as `/feast-data` so it cannot overlap the staged repository.
+4. **Choose the lifecycle:** leave init containers enabled for operator-managed configuration and `feast apply`, or set `services.disableInitContainers: true` to use the baked repository and configuration directly.
 5. **Set `imagePullPolicy: IfNotPresent`** (or `Never` if images are pre-loaded on nodes).
 6. **Configure `imagePullSecrets`** on the namespace's ServiceAccount — the FeatureStore CRD does not expose an `imagePullSecrets` field, so use the standard Kubernetes approach of attaching secrets to the ServiceAccount that the pods run under.
 
@@ -1119,6 +1128,10 @@ metadata:
   name: airgap-production
 spec:
   feastProject: my_project
+  feastProjectDir:
+    packaged:
+      image: registry.internal.example.com/feast/feature-server:release
+      featureRepoPath: /opt/feast/feature_repo
   services:
     disableInitContainers: true
     onlineStore:
@@ -1128,7 +1141,6 @@ spec:
           secretRef:
             name: feast-online-store
       server:
-        image: registry.internal.example.com/feast/feature-server:v0.61
         imagePullPolicy: IfNotPresent
         resources:
           requests:
@@ -1145,9 +1157,13 @@ spec:
             secretRef:
               name: feast-registry-store
         server:
-          image: registry.internal.example.com/feast/feature-server:v0.61
           imagePullPolicy: IfNotPresent
 ```
+
+The packaged image is the default for every Feast service and for the `feast-init` and
+`feast-apply` init containers. A per-service `image` still takes precedence for that
+service, and `services.initImage` takes precedence for both init containers. Remove
+`disableInitContainers: true` to use operator-managed staging and startup apply instead.
 
 {% hint style="info" %}
 **Pre-populating the registry:** With init containers disabled, `feast apply` does not run on pod startup. You can populate the registry by:
@@ -1287,7 +1303,7 @@ activity_features = FeatureView(
     entities=[user_entity],
     source=RedshiftSource(                                 # Routes to Redshift
         table="user_activity",
-        event_timestamp_column="event_ts",
+        timestamp_field="event_ts",
     ),
 )
 ```
@@ -1514,9 +1530,28 @@ For detailed scaling configuration, see [Scaling Feast](./scaling-feast.md).
 
 ---
 
+## Multi-Site / Cross-Cluster
+
+The topologies above assume a **single Kubernetes cluster** (with multi-zone HA inside that cluster). For **two or more clusters** sharing a Feast project (regional DR, hot standby serving), use an **active / standby control plane** over a **network-reachable shared data plane**:
+
+* Shared **SQL registry** persistence reachable from every site (not an in-cluster-only primary Service)
+* Shared or replicated **online** store (any [supported online store](../reference/online-stores/README.md); Redis Cluster is a common example) for low failover RTO
+* Shared **offline** backend as needed for materialization / historical retrieval (any [supported offline store](../reference/offline-stores/README.md))
+* **Primary** site only: scheduled `feast apply` / `feast materialize-incremental` (`cronJob.suspend: false`, `concurrencyPolicy: Forbid`)
+* **Standby** site: online + registry servers for serving; **`cronJob.suspend: true`**
+* Feast auth enabled; grant `WRITE_ONLINE` only to the materializer identity
+* Upstream **Feast UI** on the primary site (REST registry enabled)
+
+Full guidance, component tables, sample primary/standby CRs, RBAC examples, optional distributed locks, and a failover runbook:
+
+→ **[Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md)**
+
+---
+
 ## Next Steps
 
 * [Feast on Kubernetes](./feast-on-kubernetes.md) — install the Feast Operator and deploy your first FeatureStore CR
+* [Multi-Site Cross-Kubernetes Cluster Setup](./multi-site-cross-cluster-setup.md) — active/standby Feast across Kubernetes clusters
 * [Scaling Feast](./scaling-feast.md) — detailed HPA, registry scaling, and materialization engine configuration
 * [Online Server Performance Tuning](./online-server-performance-tuning.md) — worker counts, timeouts, keep-alive, and server-level tuning
 * [Starting Feast Servers in TLS Mode](./starting-feast-servers-tls-mode.md) — enable TLS for secure communication

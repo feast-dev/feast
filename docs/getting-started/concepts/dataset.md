@@ -1,6 +1,6 @@
 # \[Alpha] Saved dataset
 
-Feast datasets allow for conveniently saving dataframes that include both features and entities to be subsequently used for data analysis and model training. Data Quality Monitoring was the original motivation for creating the dataset concept. Note that the Great Expectations-based validation that used saved datasets is now deprecated in favor of Feast's built-in [Feature Quality Monitoring](../../how-to-guides/feature-monitoring.md) system, which does not require saved datasets.
+Feast datasets allow for conveniently saving dataframes that include both features and entities to be subsequently used for data analysis and model training. Data Quality Monitoring was the original motivation for creating the dataset concept.
 
 Dataset's metadata is stored in the Feast registry and raw data (features, entities, additional input keys and timestamp) is stored in the [offline store](../components/offline-store.md).
 
@@ -28,20 +28,35 @@ historical_job = store.get_historical_features(
 dataset = store.create_saved_dataset(
     from_=historical_job,
     name='my_training_dataset',
-    storage=SavedDatasetBigQueryStorage(table_ref='<gcp-project>.<gcp-dataset>.my_training_dataset'),
+    storage=SavedDatasetBigQueryStorage(table='<gcp-project>.<gcp-dataset>.my_training_dataset'),
     tags={'author': 'oleksii'}
 )
 
 dataset.to_df()
 ```
 
-Saved dataset can be retrieved later using the `get_saved_dataset` method in the feature store:
+`create_saved_dataset` also fills catalog metadata when unset: a stable `uuid`, `asset_type=feature_retrieval`, and best-effort `format` / `metadata_location` (and lakehouse hierarchy when storage carries Iceberg/Delta/Hudi/Lance `TableFormat`). Iceberg `catalog` + `namespace` map to SavedDataset `namespace` + `collection`.
+
+For open-table assets (not feature-retrieval persist), call `fill_open_table_catalog_defaults()` before `apply_saved_dataset` so `asset_type` defaults to `table` instead of `feature_retrieval`. You can look datasets up by uuid or label, and filter lists by catalog fields:
 
 ```python
+# Lakehouse table registration
+dataset = SavedDataset(
+    name="customers",
+    features=[],
+    join_keys=[],
+    storage=storage,
+)
+dataset.fill_open_table_catalog_defaults()
+store.registry.apply_saved_dataset(dataset, store.project)
+
 dataset = store.get_saved_dataset('my_training_dataset')
+dataset = store.get_saved_dataset_by_uuid(dataset.uuid)
+store.list_saved_datasets(asset_type="table", format="iceberg")
+store.list_saved_datasets_by_label("gold")
 dataset.to_df()
 ```
 
 ***
 
-Check out our [tutorial on validating historical features](../../tutorials/validating-historical-features.md) to see how this concept can be applied in a real-world use case.
+To monitor feature distributions and null rates in batch data, see [Feature Quality Monitoring](../../how-to-guides/feature-monitoring.md).

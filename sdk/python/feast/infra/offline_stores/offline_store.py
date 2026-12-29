@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import time
 import warnings
 from abc import ABC
@@ -22,6 +23,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -89,8 +91,20 @@ def _extract_retrieval_metadata(job: "RetrievalJob") -> tuple:
     return [], 0
 
 
+def _is_missing_value(value: Any) -> bool:
+    """Return True for the values pandas uses to mark a missing entry."""
+    if value is None or value is pd.NaT or value is pd.NA:
+        return True
+    return isinstance(value, float) and math.isnan(value)
+
+
 class RetrievalJob(ABC):
     """A RetrievalJob manages the execution of a query to retrieve data from the offline store."""
+
+    # Columns that were fetched only as inputs to the requested on demand feature
+    # views. They are dropped from the result once the transformations have run,
+    # so that only the requested features are returned.
+    _unrequested_odfv_input_columns: FrozenSet[str] = frozenset()
 
     def to_df(
         self,
@@ -217,33 +231,7 @@ class RetrievalJob(ABC):
                 )
 
         if self.on_demand_feature_views:
-            # Build a mapping of ODFV name to requested feature names
-            # This ensures we only return the features that were explicitly requested
-            odfv_feature_refs: Dict[str, set[str]] = {}
-            try:
-                metadata = self.metadata
-            except NotImplementedError:
-                metadata = None
-
-            if metadata and metadata.features:
-                for feature_ref in metadata.features:
-                    if ":" in feature_ref:
-                        view_name, feature_name = feature_ref.split(":", 1)
-                        # Check if this view_name matches any of the ODFVs
-                        for odfv in self.on_demand_feature_views:
-                            if (
-                                odfv.name == view_name
-                                or odfv.projection.name_to_use() == view_name
-                            ):
-                                if view_name not in odfv_feature_refs:
-                                    odfv_feature_refs[view_name] = set()
-                                # Store the feature name in the format that will appear in transformed_arrow
-                                expected_col_name = (
-                                    f"{odfv.projection.name_to_use()}__{feature_name}"
-                                    if self.full_feature_names
-                                    else feature_name
-                                )
-                                odfv_feature_refs[view_name].add(expected_col_name)
+            odfv_feature_refs = self._get_odfv_feature_refs()
 
             for odfv in self.on_demand_feature_views:
                 transformed_arrow = odfv.transform_arrow(
@@ -270,6 +258,14 @@ class RetrievalJob(ABC):
                         features_table = features_table.append_column(
                             col, transformed_arrow[col]
                         )
+
+            unrequested_columns = [
+                col
+                for col in features_table.column_names
+                if col in self._unrequested_odfv_input_columns
+            ]
+            if unrequested_columns:
+                features_table = features_table.drop_columns(unrequested_columns)
 
         if validation_reference:
             if not flags_helper.is_test():
@@ -314,8 +310,16 @@ class RetrievalJob(ABC):
         df = self.to_df(timeout=timeout)
         tensor_dict = {}
         for column in df.columns:
-            values = df[column].fillna(default_value).tolist()
-            first_non_null = next((v for v in values if v is not None), None)
+            # Infer the feature type from the retrieved values, not from the
+            # substituted ones: default_value stands in for a missing value and
+            # says nothing about the feature's actual type.
+            raw_values = df[column].tolist()
+            first_non_null = next(
+                (v for v in raw_values if not _is_missing_value(v)), default_value
+            )
+            # Replace missing entries directly rather than with fillna, which
+            # leaves pd.NA in nullable columns such as Float64 and Int64.
+            values = [default_value if _is_missing_value(v) else v for v in raw_values]
             if isinstance(first_non_null, (int, float, bool)):
                 tensor_dict[column] = torch.tensor(values, device=device)
             else:
@@ -393,6 +397,38 @@ class RetrievalJob(ABC):
         """
         raise NotImplementedError
 
+    def _get_odfv_feature_refs(self) -> Dict[str, set[str]]:
+        """
+        Returns a mapping of ODFV name to requested feature names, so that only the
+        features that were explicitly requested are returned.
+        """
+        odfv_feature_refs: Dict[str, set[str]] = {}
+        try:
+            metadata = self.metadata
+        except NotImplementedError:
+            metadata = None
+
+        if metadata and metadata.features:
+            for feature_ref in metadata.features:
+                if ":" in feature_ref:
+                    view_name, feature_name = feature_ref.split(":", 1)
+                    # Check if this view_name matches any of the ODFVs
+                    for odfv in self.on_demand_feature_views:
+                        if (
+                            odfv.name == view_name
+                            or odfv.projection.name_to_use() == view_name
+                        ):
+                            if view_name not in odfv_feature_refs:
+                                odfv_feature_refs[view_name] = set()
+                            # Store the feature name in the format that will appear in transformed_arrow
+                            expected_col_name = (
+                                f"{odfv.projection.name_to_use()}__{feature_name}"
+                                if self.full_feature_names
+                                else feature_name
+                            )
+                            odfv_feature_refs[view_name].add(expected_col_name)
+        return odfv_feature_refs
+
     @property
     def full_feature_names(self) -> bool:
         """Returns True if full feature names should be applied to the results of the query."""
@@ -450,6 +486,16 @@ class OfflineStore(ABC):
     Each offline store implementation is designed to work only with the corresponding data source. For example,
     the SnowflakeOfflineStore can handle SnowflakeSources but not FileSources.
     """
+
+    supports_filter_by_created_timestamp: bool = False
+    """Whether get_historical_features supports the filter_by_created_timestamp flag."""
+
+    def ensure_filter_by_created_timestamp_supported(self) -> None:
+        """Raises NotImplementedError if this store does not support filter_by_created_timestamp."""
+        if not self.supports_filter_by_created_timestamp:
+            raise NotImplementedError(
+                f"filter_by_created_timestamp is not supported by {type(self).__name__}"
+            )
 
     @staticmethod
     def pull_latest_from_table_or_query(
@@ -513,6 +559,10 @@ class OfflineStore(ABC):
         Keyword Args:
             start_date: Start date for the timestamp range when retrieving features without entity_df.
             end_date: End date for the timestamp range when retrieving features without entity_df. By default, the current time is used.
+            filter_by_created_timestamp: If True, only feature values whose created timestamp (the
+                ``created_timestamp_column`` of the batch source) is at or before the entity row's event
+                timestamp are considered. Only passed through when a store declares
+                ``supports_filter_by_created_timestamp``.
 
         Returns:
             A RetrievalJob that can be executed to get the features.

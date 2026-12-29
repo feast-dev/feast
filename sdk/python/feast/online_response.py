@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import uuid as uuid_module
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeAlias, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import pandas as pd
 import pyarrow as pa
@@ -25,13 +25,38 @@ from feast.type_map import feast_value_type_to_python_type
 from feast.value_type import ValueType
 
 if TYPE_CHECKING:
-    import torch
-
-    TorchTensor: TypeAlias = torch.Tensor
+    from torch import Tensor as TorchTensor
 else:
-    TorchTensor: TypeAlias = Any
+    TorchTensor = Any
 
 TIMESTAMP_POSTFIX: str = "__ts"
+
+# The Arrow type to_arrow() infers for a feature's values when some are present,
+# used when every value is missing so the column type does not depend on the batch.
+_ALL_MISSING_ARROW_TYPES: Dict[Optional[ValueType], pa.DataType] = {
+    ValueType.INT32: pa.int64(),
+    ValueType.INT64: pa.int64(),
+    ValueType.FLOAT: pa.float64(),
+    ValueType.DOUBLE: pa.float64(),
+    ValueType.STRING: pa.string(),
+    ValueType.BYTES: pa.binary(),
+    ValueType.PDF_BYTES: pa.binary(),
+    ValueType.IMAGE_BYTES: pa.binary(),
+    ValueType.BOOL: pa.bool_(),
+    ValueType.UNIX_TIMESTAMP: pa.timestamp("us", tz="UTC"),
+    ValueType.UUID: pa.string(),
+    ValueType.TIME_UUID: pa.string(),
+    ValueType.INT32_LIST: pa.list_(pa.int64()),
+    ValueType.INT64_LIST: pa.list_(pa.int64()),
+    ValueType.FLOAT_LIST: pa.list_(pa.float64()),
+    ValueType.DOUBLE_LIST: pa.list_(pa.float64()),
+    ValueType.STRING_LIST: pa.list_(pa.string()),
+    ValueType.BYTES_LIST: pa.list_(pa.binary()),
+    ValueType.BOOL_LIST: pa.list_(pa.bool_()),
+    ValueType.UNIX_TIMESTAMP_LIST: pa.list_(pa.timestamp("us", tz="UTC")),
+    ValueType.UUID_LIST: pa.list_(pa.string()),
+    ValueType.TIME_UUID_LIST: pa.list_(pa.string()),
+}
 
 
 class OnlineResponse:
@@ -67,12 +92,25 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dictionary
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
         response: Dict[str, List[Any]] = {}
+        feature_names = self.proto.metadata.feature_names.val
+        if include_event_timestamps:
+            # Report name collisions before decoding any values, in either column order.
+            feature_name_set = set(feature_names)
+            for feature_ref in feature_names:
+                timestamp_ref = feature_ref + TIMESTAMP_POSTFIX
+                if timestamp_ref in feature_name_set:
+                    raise ValueError(
+                        f"Event timestamp column '{timestamp_ref}' for '{feature_ref}' "
+                        "conflicts with an existing response column. "
+                        "Set include_event_timestamps=False to omit event timestamps."
+                    )
 
-        for feature_ref, feature_vector in zip(
-            self.proto.metadata.feature_names.val, self.proto.results
-        ):
+        for feature_ref, feature_vector in zip(feature_names, self.proto.results):
             feature_type = self._feature_types.get(feature_ref)
             response[feature_ref] = [
                 feast_value_type_to_python_type(v, feature_type)
@@ -93,6 +131,9 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the dataframe
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
 
         return pd.DataFrame(self.to_dict(include_event_timestamps))
@@ -103,9 +144,24 @@ class OnlineResponse:
 
         Args:
         include_event_timestamps: bool Optionally include feature timestamps in the table
+
+        Raises:
+            ValueError: If an event timestamp column conflicts with a response column.
         """
+        return self._to_arrow(include_event_timestamps, type_missing=True)
+
+    def _to_arrow(
+        self, include_event_timestamps: bool = False, type_missing: bool = False
+    ) -> pa.Table:
+        # On demand transformations read this table through pandas, where a typed
+        # all-missing column becomes NaN/NaT instead of None, so they keep the null type.
         result = self.to_dict(include_event_timestamps)
         result = _convert_uuids_for_arrow(result)
+        if type_missing:
+            for name, values in result.items():
+                arrow_type = _ALL_MISSING_ARROW_TYPES.get(self._feature_types.get(name))
+                if arrow_type is not None and all(v is None for v in values):
+                    result[name] = pa.nulls(len(values), type=arrow_type)
         return pa.Table.from_pydict(result)
 
     def to_tensor(
@@ -136,8 +192,11 @@ class OnlineResponse:
         tensor_dict: Dict[str, Union[TorchTensor, List[Any]]] = {}
         for key in feature_keys:
             raw_values = feature_dict[key]
+            # Infer the feature type from the retrieved values, not from the
+            # substituted ones: default_value is a stand-in for a missing entity
+            # and says nothing about the feature's actual type.
+            first_valid = next((v for v in raw_values if v is not None), default_value)
             values = [v if v is not None else default_value for v in raw_values]
-            first_valid = next((v for v in values if v is not None), None)
             if isinstance(first_valid, (int, float, bool)):
                 try:
                     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -153,6 +212,14 @@ class OnlineResponse:
         return tensor_dict
 
 
+def _first_collection_item(values: List[Any]) -> Any:
+    """Return the first non-None element of any list or set in ``values``."""
+    return next(
+        (e for v in values if isinstance(v, (list, set)) for e in v if e is not None),
+        None,
+    )
+
+
 def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any]]:
     """Convert uuid.UUID objects and sets to Arrow-compatible types."""
     for key, values in result.items():
@@ -162,7 +229,8 @@ def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any
                 str(v) if isinstance(v, uuid_module.UUID) else v for v in values
             ]
         elif isinstance(first_valid, list):
-            inner = next((e for e in first_valid if e is not None), None)
+            # The first list may be empty, so look past it for an element.
+            inner = _first_collection_item(values)
             if isinstance(inner, uuid_module.UUID):
                 result[key] = [
                     [str(e) if isinstance(e, uuid_module.UUID) else e for e in v]
@@ -171,7 +239,7 @@ def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any
                     for v in values
                 ]
         elif isinstance(first_valid, set):
-            inner = next((e for e in first_valid if e is not None), None)
+            inner = _first_collection_item(values)
             if isinstance(inner, uuid_module.UUID):
                 result[key] = [
                     [str(e) for e in v] if isinstance(v, set) else v for v in values

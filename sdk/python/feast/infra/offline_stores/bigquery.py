@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import tempfile
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -24,9 +25,16 @@ import pandas as pd
 import pyarrow
 import pyarrow.parquet
 from pydantic import StrictStr, field_validator
-from tenacity import Retrying, retry_if_exception_type, stop_after_delay, wait_fixed
+from tenacity import (
+    Retrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    stop_after_delay,
+    wait_fixed,
+)
 
 from feast import flags_helper
+from feast.credentials import get_connection_config_override
 from feast.data_source import DataSource
 from feast.errors import (
     BigQueryJobCancelled,
@@ -70,7 +78,7 @@ from .offline_utils import get_timestamp_filter_sql
 
 try:
     from google.api_core import client_info as http_client_info
-    from google.api_core.exceptions import NotFound
+    from google.api_core.exceptions import NotFound, PreconditionFailed
     from google.auth.exceptions import DefaultCredentialsError
     from google.cloud import bigquery
     from google.cloud.bigquery import Client, SchemaField, Table
@@ -137,6 +145,8 @@ class BigQueryOfflineStoreConfig(FeastConfigBaseModel):
 
 
 class BigQueryOfflineStore(OfflineStore):
+    supports_filter_by_created_timestamp = True
+
     @staticmethod
     def pull_latest_from_table_or_query(
         config: RepoConfig,
@@ -163,11 +173,19 @@ class BigQueryOfflineStore(OfflineStore):
         if created_timestamp_column:
             timestamps.append(created_timestamp_column)
         timestamp_desc_string = " DESC, ".join(timestamps) + " DESC"
-        field_string = ", ".join(
-            BigQueryOfflineStore._escape_query_columns(join_key_columns)
-            + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
-            + timestamps
-        )
+        # An empty feature_name_columns signals "read all source columns"
+        # (BatchFeatureView with a pandas/python UDF); see
+        # FeatureBuilder.get_column_info.
+        if not feature_name_columns:
+            inner_field_string = "*"
+            # The outer query must not expose the ROW_NUMBER helper column.
+            field_string = "* EXCEPT(_feast_row)"
+        else:
+            inner_field_string = field_string = ", ".join(
+                BigQueryOfflineStore._escape_query_columns(join_key_columns)
+                + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
+                + timestamps
+            )
         project_id = (
             config.offline_store.billing_project_id or config.offline_store.project_id
         )
@@ -193,7 +211,7 @@ class BigQueryOfflineStore(OfflineStore):
                 {field_string}
                 {f", {repr(DUMMY_ENTITY_VAL)} AS {DUMMY_ENTITY_ID}" if not join_key_columns else ""}
             FROM (
-                SELECT {field_string},
+                SELECT {inner_field_string},
                 ROW_NUMBER() OVER({partition_by_join_key_string} ORDER BY {timestamp_desc_string}) AS _feast_row
                 FROM {from_expression}
                 WHERE {timestamp_filter}
@@ -234,11 +252,17 @@ class BigQueryOfflineStore(OfflineStore):
         timestamp_fields = [timestamp_field]
         if created_timestamp_column:
             timestamp_fields.append(created_timestamp_column)
-        field_string = ", ".join(
-            BigQueryOfflineStore._escape_query_columns(join_key_columns)
-            + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
-            + timestamp_fields
-        )
+        # An empty feature_name_columns signals "read all source columns"
+        # (BatchFeatureView with a pandas/python UDF); see
+        # FeatureBuilder.get_column_info.
+        if not feature_name_columns:
+            field_string = "*"
+        else:
+            field_string = ", ".join(
+                BigQueryOfflineStore._escape_query_columns(join_key_columns)
+                + BigQueryOfflineStore._escape_query_columns(feature_name_columns)
+                + timestamp_fields
+            )
         cast_style: Literal["date_func", "timestamp_func"] = (
             "date_func"
             if data_source.timestamp_field_type == "DATE"
@@ -273,6 +297,7 @@ class BigQueryOfflineStore(OfflineStore):
         registry: BaseRegistry,
         project: str,
         full_feature_names: bool = False,
+        filter_by_created_timestamp: bool = False,
         **kwargs: Any,
     ) -> RetrievalJob:
         # TODO: Add entity_df validation in order to fail before interacting with BigQuery
@@ -388,6 +413,7 @@ class BigQueryOfflineStore(OfflineStore):
                 entity_df_columns=entity_schema_keys,
                 query_template=MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN,
                 full_feature_names=full_feature_names,
+                filter_by_created_timestamp=filter_by_created_timestamp,
             )
 
             try:
@@ -688,7 +714,7 @@ def _bq_scalar_param_type(column: str) -> str:
         return "BOOL"
     if column == "metric_date":
         return "DATE"
-    if column == "computed_at":
+    if column in ("computed_at", "max_event_timestamp"):
         return "TIMESTAMP"
     if column in {
         "row_count",
@@ -884,6 +910,7 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE}` (
   granularity STRING NOT NULL,
   data_source_type STRING NOT NULL,
   computed_at TIMESTAMP NOT NULL,
+  max_event_timestamp TIMESTAMP,
   is_baseline BOOL NOT NULL,
   feature_type STRING NOT NULL,
   row_count INT64,
@@ -898,9 +925,9 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE}` (
   p90 FLOAT64,
   p95 FLOAT64,
   p99 FLOAT64,
-  histogram STRING
+  histogram STRING,
+  PRIMARY KEY (project_id, feature_view_name, feature_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_view_name, feature_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     view_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_VIEW}` (
@@ -910,14 +937,15 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_VIEW}` (
   granularity STRING NOT NULL,
   data_source_type STRING NOT NULL,
   computed_at TIMESTAMP NOT NULL,
+  max_event_timestamp TIMESTAMP,
   is_baseline BOOL NOT NULL,
   total_row_count INT64,
   total_features INT64,
   features_with_nulls INT64,
   avg_null_rate FLOAT64,
-  max_null_rate FLOAT64
+  max_null_rate FLOAT64,
+  PRIMARY KEY (project_id, feature_view_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_view_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     service_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_SERVICE}` (
@@ -927,13 +955,14 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_FEATURE_SERVICE}` (
   granularity STRING NOT NULL,
   data_source_type STRING NOT NULL,
   computed_at TIMESTAMP NOT NULL,
+  max_event_timestamp TIMESTAMP,
   is_baseline BOOL NOT NULL,
   total_feature_views INT64,
   total_features INT64,
   avg_null_rate FLOAT64,
-  max_null_rate FLOAT64
+  max_null_rate FLOAT64,
+  PRIMARY KEY (project_id, feature_service_name, metric_date, granularity, data_source_type) NOT ENFORCED
 )
-PRIMARY KEY (project_id, feature_service_name, metric_date, granularity, data_source_type) NOT ENFORCED
 """
     job_ddl = f"""
 CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_JOB}` (
@@ -947,12 +976,17 @@ CREATE TABLE IF NOT EXISTS `{proj}.{ds}.{MON_TABLE_JOB}` (
   started_at TIMESTAMP,
   completed_at TIMESTAMP,
   error_message STRING,
-  result_summary STRING
+  result_summary STRING,
+  PRIMARY KEY (job_id) NOT ENFORCED
 )
-PRIMARY KEY (job_id) NOT ENFORCED
 """
     for ddl in (feature_ddl, view_ddl, service_ddl, job_ddl):
         client.query(ddl).result()
+    for tbl in (MON_TABLE_FEATURE, MON_TABLE_FEATURE_VIEW, MON_TABLE_FEATURE_SERVICE):
+        client.query(
+            f"ALTER TABLE `{proj}.{ds}.{tbl}` "
+            "ADD COLUMN IF NOT EXISTS max_event_timestamp TIMESTAMP"
+        ).result()
 
 
 def _bq_get_monitoring_max_timestamp(
@@ -1517,11 +1551,37 @@ def _upload_entity_df(
     block_until_done(client, job)
 
     # Ensure that the table expires after some time
-    table = client.get_table(table=table_name)
-    table.expires = _utc_now() + timedelta(minutes=30)
-    client.update_table(table, ["expires"])
+    table = _set_table_expiration(client, table_name)
 
     return table
+
+
+def _set_table_expiration(client: Client, table_name: str) -> Table:
+    """
+    Sets a table to expire 30 minutes from now, retrying on a stale etag.
+
+    `update_table` sends a conditional PATCH keyed on the table's etag, as returned by
+    the preceding `get_table` call. Shortly after the job that creates `table_name`
+    completes, BigQuery can still be asynchronously finalizing the table's metadata
+    (e.g. row counts, last modified time), which changes its etag. If that happens
+    between `get_table` and `update_table`, the PATCH is rejected with a
+    `PreconditionFailed` (412, "did not meet condition IF_MATCH") even though the table
+    itself was created successfully. Refetching the table for a fresh etag before
+    retrying resolves this.
+    """
+
+    def _try_set_expiration(client: Client, table_name: str) -> Table:
+        table = client.get_table(table=table_name)
+        table.expires = _utc_now() + timedelta(minutes=30)
+        return client.update_table(table, ["expires"])
+
+    retryer = Retrying(
+        wait=wait_fixed(1),
+        stop=stop_after_attempt(5),
+        retry=retry_if_exception_type(PreconditionFailed),
+        reraise=True,
+    )
+    return retryer(_try_set_expiration, client, table_name)
 
 
 def _get_entity_schema(
@@ -1582,8 +1642,40 @@ def _get_entity_df_event_timestamp_range(
 
 
 def _get_bigquery_client(
-    project: Optional[str] = None, location: Optional[str] = None
+    project: Optional[str] = None,
+    location: Optional[str] = None,
+    data_source=None,
 ) -> bigquery.Client:
+    override = get_connection_config_override(data_source) if data_source else None
+    emulator_host = os.getenv("BIGQUERY_EMULATOR_HOST")
+    if emulator_host:
+        from google.api_core.client_options import ClientOptions
+        from google.auth.credentials import AnonymousCredentials
+
+        return bigquery.Client(
+            project=(override or {}).get("project", project),
+            location=location,
+            credentials=AnonymousCredentials(),
+            client_options=ClientOptions(api_endpoint=emulator_host),
+            client_info=get_http_client_info(),
+        )
+    if override and "service_account_json" in override:
+        from google.oauth2 import service_account
+
+        try:
+            sa_info = json.loads(override["service_account_json"])
+        except json.JSONDecodeError as exc:
+            raise FeastProviderLoginError(
+                "The 'service_account_json' credential resolved from "
+                f"ConnectionRef is not valid JSON: {exc}"
+            )
+        credentials = service_account.Credentials.from_service_account_info(sa_info)
+        return bigquery.Client(
+            project=override.get("project", project),
+            location=location,
+            credentials=credentials,
+            client_info=get_http_client_info(),
+        )
     try:
         client = bigquery.Client(
             project=project, location=location, client_info=get_http_client_info()
@@ -1647,7 +1739,7 @@ CREATE TEMP TABLE entity_dataframe AS (
             {% if featureview.entities %}
             ,CONCAT(
                 {% for entity in featureview.entities %}
-                    CAST({{entity}} AS STRING),
+                    CAST(LENGTH(CAST({{entity}} AS STRING)) AS STRING), ':', CAST({{entity}} AS STRING),
                 {% endfor %}
                 CAST({{entity_df_event_timestamp_col}} AS STRING)
             ) AS {{featureview.name}}__entity_row_unique_id
@@ -1734,6 +1826,10 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
             AND subquery.event_timestamp >= Timestamp_sub(entity_dataframe.entity_timestamp, interval {{ featureview.ttl }} second)
             {% endif %}
 
+            {% if filter_by_created_timestamp and featureview.created_timestamp_column %}
+            AND subquery.created_timestamp <= entity_dataframe.entity_timestamp
+            {% endif %}
+
             {% for entity in featureview.entities %}
             AND subquery.{{ entity }} = entity_dataframe.{{ entity }}
             {% endfor %}
@@ -1761,10 +1857,7 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
     Thus we only need to compute the latest timestamp of each feature.
     */
     {{ featureview.name }}__latest AS (
-    SELECT
-        event_timestamp,
-        {% if featureview.created_timestamp_column %}created_timestamp,{% endif %}
-        {{featureview.name}}__entity_row_unique_id
+    SELECT *
     FROM
     (
         SELECT *,
@@ -1782,20 +1875,12 @@ CREATE TEMP TABLE {{ featureview.name }}__cleaned AS (
 )
 
 /*
- 4. Once we know the latest value of each feature for a given timestamp,
- we can join again the data back to the original "base" dataset
+ 4. `__latest` already holds the one row chosen for each entity row, with its
+ feature values. Joining it back to "base" on the timestamps would return every
+ row that ties on them, and repeat the entity row once per tied row.
 */
 
-    SELECT base.*
-    FROM {{ featureview.name }}__base as base
-    INNER JOIN {{ featureview.name }}__latest
-    USING(
-        {{featureview.name}}__entity_row_unique_id,
-        event_timestamp
-        {% if featureview.created_timestamp_column %}
-            ,created_timestamp
-        {% endif %}
-    )
+    SELECT * FROM {{ featureview.name }}__latest
 );
 
 

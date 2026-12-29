@@ -546,6 +546,133 @@ class TestValidateFeatureRefsVersioned:
             _validate_feature_refs(refs, full_feature_names=False)
 
 
+class TestCopyKeepsActiveVersion:
+    """Feature services and on demand views read from copies of the stored views."""
+
+    @staticmethod
+    def _make_view(kind):
+        from feast import BatchFeatureView, FeatureView, FileSource, PushSource
+        from feast.field import Field
+        from feast.on_demand_feature_view import OnDemandFeatureView
+        from feast.stream_feature_view import StreamFeatureView
+        from feast.types import Int64
+
+        source = FileSource(name="src", path="x.parquet", timestamp_field="ts")
+        schema = [Field(name="trips", dtype=Int64)]
+        if kind == "batch":
+            return BatchFeatureView(
+                name="stats",
+                source=source,
+                schema=schema,
+                mode="python",
+                feature_transformation=_dummy_transformation(),
+            )
+        if kind == "stream":
+            return StreamFeatureView(
+                name="stats",
+                source=PushSource(name="push", batch_source=source),
+                schema=schema,
+            )
+        fv = FeatureView(name="stats", source=source, schema=schema)
+        if kind == "feature_view":
+            return fv
+        return OnDemandFeatureView(
+            name="doubled",
+            sources=[fv],
+            schema=[Field(name="trips_x2", dtype=Int64)],
+            mode="python",
+            feature_transformation=_dummy_transformation(),
+        )
+
+    @pytest.mark.parametrize("kind", ["feature_view", "batch", "stream", "on_demand"])
+    def test_projection_keeps_current_version_number(self, kind):
+        view = self._make_view(kind)
+        view.current_version_number = 3
+        assert view.with_projection(view.projection).current_version_number == 3
+
+    def test_online_reads_use_the_active_version(self, tmp_path):
+        from datetime import datetime, timezone
+
+        import pandas as pd
+
+        from feast import Entity, FeatureService, FeatureStore, FeatureView, FileSource
+        from feast.field import Field
+        from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+        from feast.on_demand_feature_view import on_demand_feature_view
+        from feast.repo_config import RegistryConfig, RepoConfig
+        from feast.types import Float64, Int64
+        from feast.value_type import ValueType
+
+        store = FeatureStore(
+            config=RepoConfig(
+                project="test_project",
+                provider="local",
+                registry=RegistryConfig(
+                    path=str(tmp_path / "registry.db"),
+                    enable_online_feature_view_versioning=True,
+                ),
+                online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+                entity_key_serialization_version=3,
+            )
+        )
+        now = datetime.now(timezone.utc)
+        path = tmp_path / "stats.parquet"
+        pd.DataFrame({"driver_id": [1], "trips": [0], "ts": [now]}).to_parquet(path)
+        source = FileSource(name="src", path=str(path), timestamp_field="ts")
+        driver = Entity(
+            name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
+        )
+        schema = [
+            Field(name="driver_id", dtype=Int64),
+            Field(name="trips", dtype=Int64),
+        ]
+
+        # The second apply changes the schema, so version 1 becomes active.
+        for trips, new_fields in (
+            (100, []),
+            (200, [Field(name="rating", dtype=Float64)]),
+        ):
+            fv = FeatureView(
+                name="stats",
+                entities=[driver],
+                schema=schema + new_fields,
+                source=source,
+            )
+
+            @on_demand_feature_view(
+                sources=[fv[["trips"]]],
+                schema=[Field(name="trips_x2", dtype=Int64)],
+                mode="python",
+            )
+            def doubled(inputs):
+                return {"trips_x2": [value * 2 for value in inputs["trips"]]}
+
+            service = FeatureService(name="service", features=[fv[["trips"]], doubled])
+            store.apply([driver, fv, doubled, service])
+            row = {"driver_id": [1], "trips": [trips], "ts": [now]}
+            row.update({field.name: [1.0] for field in new_fields})
+            store.write_to_online_store("stats", pd.DataFrame(row))
+
+        for features in (
+            ["stats:trips", "doubled:trips_x2"],
+            ["doubled:trips_x2"],
+            store.get_feature_service("service"),
+        ):
+            response = store.get_online_features(
+                features=features,
+                entity_rows=[{"driver_id": 1}],
+                include_feature_view_version_metadata=True,
+            )
+            values = response.to_dict()
+            assert values["trips_x2"] == [400]
+            assert values.get("trips", [200]) == [200]
+            versions = {
+                fv.name: fv.version
+                for fv in response.proto.metadata.feature_view_metadata
+            }
+            assert versions["stats"] == 1
+
+
 def _dummy_transformation():
     from feast.transformation.python_transformation import PythonTransformation
 

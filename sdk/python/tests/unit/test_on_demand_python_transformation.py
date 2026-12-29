@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -25,6 +25,8 @@ from feast.field import Field
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.nlp_test_data import create_document_chunks_df
 from feast.on_demand_feature_view import on_demand_feature_view
+from feast.protos.feast.types.Value_pb2 import FloatList
+from feast.protos.feast.types.Value_pb2 import Value as ProtoValue
 from feast.types import (
     Array,
     Bool,
@@ -276,6 +278,65 @@ class TestOnDemandPythonTransformation(unittest.TestCase):
             + online_python_response["acc_rate"][0]
         )
 
+    def test_python_singleton_view_multiple_entity_rows(self):
+        entity_rows = [
+            {"driver_id": 1001},
+            {"driver_id": 1002},
+            {"driver_id": 1003},
+        ]
+
+        online_python_response = self.store.get_online_features(
+            entity_rows=entity_rows,
+            features=[
+                "driver_hourly_stats:conv_rate",
+                "driver_hourly_stats:acc_rate",
+                "python_singleton_view:conv_rate_plus_acc_python_singleton",
+            ],
+        ).to_dict()
+
+        # one transformed value per entity row, each from that row's own inputs
+        assert len(online_python_response["conv_rate_plus_acc_python_singleton"]) == 3
+        for i in range(3):
+            assert online_python_response["conv_rate_plus_acc_python_singleton"][i] == (
+                online_python_response["conv_rate"][i]
+                + online_python_response["acc_rate"][i]
+            )
+
+    def test_python_singleton_view_historical_features(self):
+        entity_df = pd.DataFrame(
+            {
+                "driver_id": [1001, 1002, 1003],
+                "event_timestamp": [_utc_now()] * 3,
+            }
+        )
+
+        for full_feature_names in (False, True):
+            prefix = "python_singleton_view__" if full_feature_names else ""
+            source_prefix = "driver_hourly_stats__" if full_feature_names else ""
+            df = self.store.get_historical_features(
+                entity_df=entity_df,
+                features=[
+                    "driver_hourly_stats:conv_rate",
+                    "driver_hourly_stats:acc_rate",
+                    "python_singleton_view:conv_rate_plus_acc_python_singleton",
+                    "python_singleton_view:conv_rate_plus_acc_python_singleton_array",
+                ],
+                full_feature_names=full_feature_names,
+            ).to_df()
+
+            # one transformed value per entity row, each from that row's own inputs
+            assert len(df) == 3
+            for _, row in df.iterrows():
+                assert row[f"{prefix}conv_rate_plus_acc_python_singleton"] == (
+                    pytest.approx(
+                        row[f"{source_prefix}conv_rate"]
+                        + row[f"{source_prefix}acc_rate"]
+                    )
+                )
+                assert list(
+                    row[f"{prefix}conv_rate_plus_acc_python_singleton_array"]
+                ) == [0.1, 0.2, 0.3]
+
     def test_python_pandas_parity(self):
         entity_rows = [
             {
@@ -320,6 +381,86 @@ class TestOnDemandPythonTransformation(unittest.TestCase):
             == online_python_response["conv_rate"][0]
             + online_python_response["acc_rate"][0]
         )
+
+    def test_python_view_with_full_feature_names(self):
+        request_source = RequestSource(
+            name="match_request", schema=[Field(name="match_count", dtype=Int64)]
+        )
+
+        @on_demand_feature_view(
+            sources=[request_source],
+            schema=[Field(name="matches", dtype=Array(Float32))],
+            mode="python",
+        )
+        def match_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            return {"matches": [[1.5] * n for n in inputs["match_count"]]}
+
+        self.store.apply([request_source, match_view])
+        response = self.store.get_online_features(
+            features=["match_view:matches"],
+            # The Python gRPC server passes request data as proto Values.
+            entity_rows=[{"match_count": ProtoValue(int64_val=0)}],
+            full_feature_names=True,
+        ).to_dict()
+
+        # An empty list converts only with its declared type, found by the long name.
+        assert response["match_view__matches"] == [[]]
+
+    def test_python_view_with_proto_request_data(self):
+        """The Python gRPC server passes request data as proto Values."""
+        request_source = RequestSource(
+            name="proto_request",
+            schema=[
+                Field(name="is_member", dtype=Bool),
+                Field(name="amount", dtype=Float64),
+                Field(name="requested_at", dtype=UnixTimestamp),
+                Field(name="weights", dtype=Array(Float32)),
+            ],
+        )
+
+        @on_demand_feature_view(
+            sources=[request_source],
+            schema=[Field(name="summary", dtype=String)],
+            mode="python",
+        )
+        def proto_request_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            columns = ("is_member", "amount", "requested_at", "weights")
+            return {
+                "summary": [
+                    "|".join(str(value) for value in row)
+                    for row in zip(*(inputs[column] for column in columns))
+                ]
+            }
+
+        self.store.apply([request_source, proto_request_view])
+
+        def summary(entity_row: dict[str, Any]) -> list[str]:
+            return self.store.get_online_features(
+                features=["proto_request_view:summary"], entity_rows=[entity_row]
+            ).to_dict()["summary"]
+
+        requested_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        from_python = summary(
+            {
+                "is_member": True,
+                "amount": 2.5,
+                "requested_at": requested_at,
+                "weights": [0.5, 1.5],
+            }
+        )
+        from_proto = summary(
+            {
+                "is_member": ProtoValue(bool_val=True),
+                "amount": ProtoValue(double_val=2.5),
+                "requested_at": ProtoValue(
+                    unix_timestamp_val=int(requested_at.timestamp())
+                ),
+                "weights": ProtoValue(float_list_val=FloatList(val=[0.5, 1.5])),
+            }
+        )
+
+        assert from_python[0].startswith("True|2.5|2026-01-02")
+        assert from_proto == from_python
 
     def test_python_docs_demo(self):
         entity_rows = [
@@ -573,7 +714,7 @@ class TestOnDemandPythonTransformationAllDataTypes(unittest.TestCase):
             "acc_rate",
             "avg_daily_trips",
             "conv_rate",
-            "created__",
+            "created",
             "driver_id",
             "event_timestamp",
         ]
@@ -632,7 +773,7 @@ class TestOnDemandPythonTransformationAllDataTypes(unittest.TestCase):
             "conv_rate",
             "conv_rate_plus_val1",
             "conv_rate_plus_val2",
-            "created__",
+            "created",
             "driver_id",
             "event_timestamp",
             "val_to_add",
@@ -668,7 +809,7 @@ class TestOnDemandPythonTransformationAllDataTypes(unittest.TestCase):
             "conv_rate_plus_val2",
             "driver_id",
             # It does not have the items below
-            # "created__",
+            # "created",
             # "event_timestamp",
             # "val_to_add",
             # "val_to_add_2",
@@ -810,9 +951,9 @@ def test_invalid_python_transformation_raises_type_error_on_apply():
     not (
         sys.version_info[0:2] in [(3, 10), (3, 11)]
         and platform.system() == "Darwin"
-        and MAC_VER != "14"
+        and int(MAC_VER) < 14
     ),
-    reason="Only works on Python 3.10 and 3.11 on macOS",
+    reason="Legacy write fixtures require Python 3.10/3.11 and macOS 13 or older",
 )
 class TestOnDemandTransformationsWithWrites(unittest.TestCase):
     def test_stored_writes(self):

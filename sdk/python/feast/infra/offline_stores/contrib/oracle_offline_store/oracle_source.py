@@ -2,6 +2,7 @@ import json
 from typing import Callable, Dict, Iterable, Optional, Tuple
 
 from feast import type_map
+from feast.credentials import ConnectionRef
 from feast.data_source import DataSource
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
 from feast.repo_config import RepoConfig
@@ -74,6 +75,7 @@ class OracleSource(DataSource):
         description: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
         owner: Optional[str] = None,
+        connection_ref: Optional[ConnectionRef] = None,
     ):
         """Creates an OracleSource object.
 
@@ -101,20 +103,16 @@ class OracleSource(DataSource):
             owner=owner,
             name=name,
             timestamp_field=event_timestamp_column,
+            connection_ref=connection_ref,
         )
 
     def __eq__(self, other):
         if not isinstance(other, OracleSource):
-            raise TypeError(
-                "Comparisons should only involve OracleSource class objects."
-            )
+            return False
 
         return (
-            self.name == other.name
+            super().__eq__(other)
             and self._oracle_options.table_ref == other._oracle_options.table_ref
-            and self.timestamp_field == other.timestamp_field
-            and self.created_timestamp_column == other.created_timestamp_column
-            and self.field_mapping == other.field_mapping
         )
 
     def __hash__(self):
@@ -144,6 +142,7 @@ class OracleSource(DataSource):
     @staticmethod
     def from_proto(data_source: DataSourceProto):
         options = json.loads(data_source.custom_options.configuration)
+        tags = dict(data_source.tags)
         return OracleSource(
             name=data_source.name,
             field_mapping=dict(data_source.field_mapping),
@@ -151,6 +150,10 @@ class OracleSource(DataSource):
             event_timestamp_column=data_source.timestamp_field,
             created_timestamp_column=data_source.created_timestamp_column,
             date_partition_column=data_source.date_partition_column,
+            description=data_source.description,
+            tags=tags,
+            owner=data_source.owner,
+            connection_ref=ConnectionRef.from_tags(tags),
         )
 
     def _to_proto_impl(self) -> DataSourceProto:
@@ -159,6 +162,9 @@ class OracleSource(DataSource):
             data_source_class_type="feast.infra.offline_stores.contrib.oracle_offline_store.oracle_source.OracleSource",
             field_mapping=self.field_mapping,
             custom_options=self._oracle_options.to_proto(),
+            description=self.description,
+            tags=self.tags,
+            owner=self.owner,
         )
 
         data_source_proto.timestamp_field = self.timestamp_field

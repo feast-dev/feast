@@ -26,12 +26,35 @@ The template provides a complete working example with sample datasets and demons
 
 The Ray offline store provides:
 - Ray-based data reading from file sources (Parquet, CSV, etc.)
+- Snapshot-correct Delta Lake reads for file sources that declare `file_format=DeltaFormat()`
 - Support for local, remote, and KubeRay (Kubernetes-managed) clusters
 - Integration with various storage backends (local files, S3, GCS, HDFS, Azure Blob)
 - Efficient data filtering and column selection
 - Timestamp-based data processing with timezone awareness
 - Enterprise-ready KubeRay cluster support via CodeFlare SDK
 - **GPU support**: schedule worker tasks on GPU nodes via `num_gpus` config (all modes including KubeRay)
+
+Delta Lake `FileSource`s (`file_format=DeltaFormat()`) are read with `ray.data.read_delta`
+through the table's current snapshot, so data files that an overwrite, delete, or compaction
+removed from the transaction log are not returned even before they are vacuumed from disk.
+Delta reads require Ray 2.58 or newer and the `feast[delta]` extra (`deltalake`).
+The installed Delta reader must support the table's reader protocol and features.
+This applies to reads through the Ray offline store, including pulls that the
+Ray compute engine delegates to that store.
+For distributed reads, install compatible Ray and Delta dependencies in the cluster
+runtime too, and make sure the table is accessible where the read runs. CodeFlare
+workers also need this version of Feast and CPU capacity for both proxy tasks and
+Ray Data tasks. `FileSource` schema inference already needs the Delta extra.
+
+Use the Delta table root as the source path. If an older Feast version wrote plain
+Parquet behind a Delta declaration and the directory has no `_delta_log`, register
+it as a `ParquetFormat` `FileSource` to recover the existing Parquet data. Do not use
+this fallback for a Delta table.
+
+`offline_write_batch` and `RayRetrievalJob.persist` write Parquet only: they reject Delta
+sources and `SavedDatasetFileStorage(file_format=DeltaFormat())` instead of writing Parquet
+files that the transaction log does not reference. Write into a Delta table with a Delta
+writer and register it as a `DeltaFormat` `FileSource` to read it back.
 
 
 ## Functionality Matrix
@@ -42,7 +65,7 @@ The Ray offline store provides:
 | get_historical_features         | Yes       |
 | pull_latest_from_table_or_query | Yes       |
 | pull_all_from_table_or_query    | Yes       |
-| offline_write_batch             | Yes       |
+| offline_write_batch             | Yes (Parquet only; Delta sources are rejected) |
 | write_logged_features           | Yes       |
 
 
@@ -50,7 +73,7 @@ The Ray offline store provides:
 |----------------------------------|-----------|
 | export to dataframe             | Yes       |
 | export to arrow table           | Yes       |
-| persist results in offline store| Yes       |
+| persist results in offline store| Yes (Parquet only; DeltaFormat storage is rejected) |
 | local execution of ODFVs        | Yes       |
 | preview query plan              | Yes       |
 | read partitioned data           | Yes       |
@@ -593,12 +616,11 @@ cheque_source = RaySource(
 See the [RaySource reference](../data-sources/ray.md) for a full list of
 `reader_type` values and configuration options.
 
-> **Note:** `FileSource` (Parquet) remains supported for backward compatibility
-> but `RaySource(reader_type="parquet")` is preferred for new projects.
+> **Note:** Use `FileSource(file_format=DeltaFormat())` for Delta Lake tables.
+> For plain Parquet, `FileSource` remains supported, but
+> `RaySource(reader_type="parquet")` is preferred for new projects.
 
 ## Limitations
-
-The Ray offline store has one known limitation:
 
 * **`online_write_batch` not implemented**: The `OfflineStore.online_write_batch()` interface
   is not supported by the Ray offline store. This does **not** affect materialization —

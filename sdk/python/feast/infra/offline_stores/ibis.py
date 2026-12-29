@@ -3,7 +3,7 @@ import string
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import ibis
 import numpy as np
@@ -18,6 +18,7 @@ from feast.feature_view import FeatureView
 from feast.infra.offline_stores import offline_utils
 from feast.infra.offline_stores.file_source import (
     FileLoggingDestination,
+    FileSource,
 )
 from feast.infra.offline_stores.offline_store import (
     RetrievalJob,
@@ -32,8 +33,49 @@ from feast.repo_config import RepoConfig
 from feast.saved_dataset import SavedDatasetStorage
 
 
+def read_mlflow_data_source(data_source: DataSource) -> Optional[Table]:
+    """Shared helper for ibis-based offline stores to read from MlflowDatasetSource.
+
+    Returns an ibis Table if ``data_source`` is an ``MlflowDatasetSource``,
+    otherwise returns ``None`` so the caller can fall through to other readers.
+    Gracefully returns ``None`` when the ``mlflow`` package is not installed.
+
+    Delegates fully to ``data_source.to_arrow()`` which handles:
+      - Auth (token resolution + ContextVar scoping)
+      - Tracking URI (thread-safe global mutation)
+      - Mode dispatch (GenAI vs Artifact)
+      - Short-lived TTL caching
+    """
+    try:
+        from feast.infra.data_sources.mlflow.mlflow_dataset_source import (
+            MlflowDatasetSource,
+        )
+    except ImportError:
+        return None
+
+    if not isinstance(data_source, MlflowDatasetSource):
+        return None
+
+    arrow_table = data_source.to_arrow()
+    return ibis.memtable(arrow_table)
+
+
 def _get_entity_schema(entity_df: pd.DataFrame) -> Dict[str, np.dtype]:
     return dict(zip(entity_df.columns, entity_df.dtypes))
+
+
+def resolve_local_path(uri: str, repo_path: Optional[str]) -> str:
+    """Resolve a relative path against the feature repo. Remote URIs are unchanged."""
+    if uri.startswith("file:///"):
+        return uri[len("file://") :]
+    if "://" in uri:
+        return uri
+    return FileSource.get_uri_for_file_path(repo_path=repo_path, uri=uri)
+
+
+def _repo_path(config: RepoConfig) -> Optional[str]:
+    """The feature repo path, or None (not "None") when the config has none."""
+    return str(config.repo_path) if config.repo_path else None
 
 
 def pull_latest_from_table_or_query_ibis(
@@ -45,8 +87,8 @@ def pull_latest_from_table_or_query_ibis(
     created_timestamp_column: Optional[str],
     start_date: datetime,
     end_date: datetime,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     staging_location: Optional[str] = None,
     staging_location_endpoint_override: Optional[str] = None,
 ) -> RetrievalJob:
@@ -56,7 +98,7 @@ def pull_latest_from_table_or_query_ibis(
     start_date = start_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
     end_date = end_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
 
-    table = data_source_reader(data_source, str(config.repo_path))
+    table = data_source_reader(data_source, _repo_path(config))
 
     table = table.select(*fields)
 
@@ -66,8 +108,8 @@ def pull_latest_from_table_or_query_ibis(
 
     table = table.filter(
         ibis.and_(
-            table[timestamp_field].cast("timestamp") >= ibis.literal(start_date),
-            table[timestamp_field].cast("timestamp") <= ibis.literal(end_date),
+            _comparable_timestamp(table[timestamp_field]) >= ibis.literal(start_date),
+            _comparable_timestamp(table[timestamp_field]) <= ibis.literal(end_date),
         )
     )
 
@@ -86,8 +128,21 @@ def pull_latest_from_table_or_query_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
+
+
+def _comparable_timestamp(column):
+    """Cast a timestamp column for comparison with a window bound, keeping any zone.
+
+    DuckDB 2 refuses to cast TIMESTAMPTZ_NS, which is what pandas writes by default, to a
+    TIMESTAMP without a zone, and ibis reports that column's type as unknown.
+    """
+    column_type = column.type()
+    if column_type.is_unknown():
+        return column.cast(dt.Timestamp(timezone="UTC"))
+    timezone = getattr(column_type, "timezone", None)
+    return column.cast(dt.Timestamp(timezone=timezone) if timezone else "timestamp")
 
 
 def _get_entity_df_event_timestamp_range(
@@ -120,22 +175,49 @@ def _to_utc(entity_df: pd.DataFrame, event_timestamp_col):
     return entity_df
 
 
+def _entity_row_id(entity_table: Table, columns: Iterable[str]):
+    """Build an id that is the same only for rows with equal values in columns.
+
+    Each value is length-prefixed so that different rows cannot concatenate to
+    the same id (e.g. "1" + "11" and "11" + "1"), and a null value gets its own
+    marker instead of turning the whole id into null.
+    """
+    r = ibis.literal("_")
+
+    for e in columns:
+        value = entity_table[e].cast("string")
+        r = r.concat(
+            value.isnull().ifelse(
+                "N",
+                value.length().cast("string").concat(":", value),
+            )
+        )
+
+    return r
+
+
+def _join_key_map(feature_view: FeatureView) -> Dict[str, str]:
+    """Map each join key of the feature data to its column in the entity data.
+
+    A projection's join_key_map may rename only some of the join keys; the
+    others keep their own name.
+    """
+    return {
+        column.name: feature_view.projection.join_key_map.get(column.name, column.name)
+        for column in feature_view.entity_columns
+    }
+
+
 def _generate_row_id(
     entity_table: Table, feature_views: List[FeatureView], event_timestamp_col
 ) -> Table:
     all_entities = [event_timestamp_col]
     for fv in feature_views:
-        if fv.projection.join_key_map:
-            all_entities.extend(fv.projection.join_key_map.values())
-        else:
-            all_entities.extend([e.name for e in fv.entity_columns])
+        all_entities.extend(_join_key_map(fv).values())
 
-    r = ibis.literal("_")
-
-    for e in set(all_entities):
-        r = r.concat(entity_table[e].cast("string"))  # type: ignore
-
-    entity_table = entity_table.mutate(entity_row_id=r)
+    entity_table = entity_table.mutate(
+        entity_row_id=_entity_row_id(entity_table, set(all_entities))
+    )
 
     return entity_table
 
@@ -147,12 +229,13 @@ def get_historical_features_ibis(
     entity_df: Union[pd.DataFrame, str],
     registry: BaseRegistry,
     project: str,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     full_feature_names: bool = False,
     staging_location: Optional[str] = None,
     staging_location_endpoint_override: Optional[str] = None,
     event_expire_timestamp_fn=None,
+    filter_by_created_timestamp: bool = False,
 ) -> RetrievalJob:
     entity_schema = _get_entity_schema(
         entity_df=entity_df,
@@ -179,7 +262,7 @@ def get_historical_features_ibis(
                 f"Feature view '{feature_view.name}' has no batch_source and cannot be queried."
             )
         fv_table: Table = data_source_reader(
-            feature_view.batch_source, str(config.repo_path)
+            feature_view.batch_source, _repo_path(config)
         )
 
         for old_name, new_name in feature_view.batch_source.field_mapping.items():
@@ -187,13 +270,18 @@ def get_historical_features_ibis(
                 fv_table = fv_table.rename({new_name: old_name})
 
         timestamp_field = feature_view.batch_source.timestamp_field
+        created_timestamp_column = feature_view.batch_source.created_timestamp_column
 
-        # TODO mutate only if tz-naive
+        # deduplicate() orders by created_timestamp_column whether or not the cutoff is
+        # on, so this cannot be gated on it. Casting an already-UTC column is a no-op.
+        utc_columns = [timestamp_field]
+        if created_timestamp_column:
+            utc_columns.append(created_timestamp_column)
+
         fv_table = fv_table.mutate(
             **{
-                timestamp_field: fv_table[timestamp_field].cast(
-                    dt.Timestamp(timezone="UTC")
-                )
+                column: fv_table[column].cast(dt.Timestamp(timezone="UTC"))
+                for column in utc_columns
             }
         )
 
@@ -219,10 +307,9 @@ def get_historical_features_ibis(
 
         return (
             fv_table,
-            feature_view.batch_source.timestamp_field,
-            feature_view.batch_source.created_timestamp_column,
-            feature_view.projection.join_key_map
-            or {e.name: e.name for e in feature_view.entity_columns},
+            timestamp_field,
+            created_timestamp_column,
+            _join_key_map(feature_view),
             feature_refs,
             feature_view.ttl,
         )
@@ -235,6 +322,7 @@ def get_historical_features_ibis(
         ],
         event_timestamp_col=event_timestamp_col,
         event_expire_timestamp_fn=event_expire_timestamp_fn,
+        filter_by_created_timestamp=filter_by_created_timestamp,
     )
 
     odfvs = OnDemandFeatureView.get_requested_odfvs(feature_refs, project, registry)
@@ -256,7 +344,7 @@ def get_historical_features_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
 
 
@@ -266,8 +354,8 @@ def pull_all_from_table_or_query_ibis(
     join_key_columns: List[str],
     feature_name_columns: List[str],
     timestamp_field: str,
-    data_source_reader: Callable[[DataSource, str], Table],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_reader: Callable[[DataSource, Optional[str]], Table],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
     created_timestamp_column: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
@@ -283,7 +371,7 @@ def pull_all_from_table_or_query_ibis(
     if end_date:
         end_date = end_date.astimezone(tz=timezone.utc).replace(tzinfo=None)
 
-    table = data_source_reader(data_source, str(config.repo_path))
+    table = data_source_reader(data_source, _repo_path(config))
 
     table = table.select(*fields)
 
@@ -293,10 +381,10 @@ def pull_all_from_table_or_query_ibis(
 
     table = table.filter(
         ibis.and_(
-            table[timestamp_field].cast("timestamp") >= ibis.literal(start_date)
+            _comparable_timestamp(table[timestamp_field]) >= ibis.literal(start_date)
             if start_date
             else ibis.literal(True),
-            table[timestamp_field].cast("timestamp") <= ibis.literal(end_date)
+            _comparable_timestamp(table[timestamp_field]) <= ibis.literal(end_date)
             if end_date
             else ibis.literal(True),
         )
@@ -310,7 +398,7 @@ def pull_all_from_table_or_query_ibis(
         data_source_writer=data_source_writer,
         staging_location=staging_location,
         staging_location_endpoint_override=staging_location_endpoint_override,
-        repo_path=str(config.repo_path),
+        repo_path=_repo_path(config),
     )
 
 
@@ -332,7 +420,10 @@ def write_logged_features_ibis(
         kwargs = {}
 
     # TODO always write to directory
-    table.to_parquet(f"{destination.path}/{uuid.uuid4().hex}-{{i}}.parquet", **kwargs)
+    path = resolve_local_path(destination.path, _repo_path(config))
+    if "://" not in path:
+        Path(path).mkdir(parents=True, exist_ok=True)
+    table.to_parquet(f"{path}/{uuid.uuid4().hex}-{{i}}.parquet", **kwargs)
 
 
 def offline_write_batch_ibis(
@@ -340,7 +431,7 @@ def offline_write_batch_ibis(
     feature_view: FeatureView,
     table: pyarrow.Table,
     progress: Optional[Callable[[int], Any]],
-    data_source_writer: Callable[[pyarrow.Table, DataSource, str], None],
+    data_source_writer: Callable[[pyarrow.Table, DataSource, Optional[str]], None],
 ):
     if feature_view.batch_source is None:
         raise ValueError(f"Feature view '{feature_view.name}' has no batch_source.")
@@ -354,7 +445,7 @@ def offline_write_batch_ibis(
         )
 
     data_source_writer(
-        ibis.memtable(table), feature_view.batch_source, str(config.repo_path)
+        ibis.memtable(table), feature_view.batch_source, _repo_path(config)
     )
 
 
@@ -379,6 +470,7 @@ def point_in_time_join(
     feature_tables: List[Tuple[Table, str, str, Dict[str, str], List[str], timedelta]],
     event_timestamp_col="event_timestamp",
     event_expire_timestamp_fn=None,
+    filter_by_created_timestamp: bool = False,
 ):
     # TODO handle ttl
     all_entities = [event_timestamp_col]
@@ -392,12 +484,9 @@ def point_in_time_join(
     ) in feature_tables:
         all_entities.extend(join_key_map.values())
 
-    r = ibis.literal("_")
-
-    for e in set(all_entities):
-        r = r.concat(entity_table[e].cast("string"))  # type: ignore
-
-    entity_table = entity_table.mutate(entity_row_id=r)
+    entity_table = entity_table.mutate(
+        entity_row_id=_entity_row_id(entity_table, set(all_entities))
+    )
 
     acc_table = entity_table
 
@@ -415,9 +504,14 @@ def point_in_time_join(
     ) in feature_tables:
         if ttl:
             if not event_expire_timestamp_fn:
+                # Prefer epoch-second arithmetic over `timestamp + interval`.
+                # ibis still emits sqlglot Interval(unit=<str>), which
+                # sqlglot>=30.22 (mypyc) rejects during DuckDB SQL generation.
+                ttl_seconds = int(ttl.total_seconds())
                 feature_table = feature_table.mutate(
-                    event_expire_timestamp=feature_table[timestamp_field]
-                    + ibis.literal(ttl)
+                    event_expire_timestamp=(
+                        feature_table[timestamp_field].epoch_seconds() + ttl_seconds
+                    ).as_timestamp("s")
                 )
             else:
                 alias = "".join(random.choices(string.ascii_uppercase, k=10))
@@ -434,18 +528,32 @@ def point_in_time_join(
             feature_table[timestamp_field] <= entity_table[event_timestamp_col],
         )
 
+        if filter_by_created_timestamp and created_timestamp_field:
+            predicates.append(
+                feature_table[created_timestamp_field]
+                <= entity_table[event_timestamp_col],
+            )
+
         if ttl:
             predicates.append(
                 feature_table["event_expire_timestamp"]
                 >= entity_table[event_timestamp_col]
             )
 
+        # Select the columns used below from each side of the join, rather than
+        # dropping the "_y" copies the join makes of clashing entity columns by
+        # name: features, timestamps and created columns can end in "_y" too
+        # (e.g. "pos_y").
+        kept_columns = [timestamp_field]
+        if created_timestamp_field:
+            kept_columns.append(created_timestamp_field)
+        kept_columns.extend(feature_refs)
         feature_table = feature_table.inner_join(
             entity_table, predicates, lname="", rname="{name}_y"
+        ).select(
+            entity_table["entity_row_id"],
+            *[feature_table[c] for c in dict.fromkeys(kept_columns)],
         )
-
-        cols_to_drop_y = [c for c in feature_table.columns if c.endswith("_y")]
-        feature_table = feature_table.drop(*cols_to_drop_y)
 
         feature_table = deduplicate(
             table=feature_table,
@@ -482,11 +590,12 @@ def list_s3_files(path: str, endpoint_url: str) -> List[str]:
     if path.startswith("s3://"):
         path = path[len("s3://") :]
     bucket, prefix = path.split("/", 1)
-    objects = s3.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    contents = objects["Contents"]
+    # A single response holds at most 1,000 objects.
+    pages = s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
     files = [
         f"s3://{bucket}/{content['Key']}"
-        for content in contents
+        for page in pages
+        for content in page.get("Contents", [])
         if content["Key"].endswith("parquet")
     ]
     return files
@@ -554,7 +663,11 @@ class IbisRetrievalJob(RetrievalJob):
     def to_remote_storage(self) -> List[str]:
         path = self.staging_location + f"/{str(uuid.uuid4())}"
 
-        storage_options = {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+        storage_options = (
+            {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+            if self.staging_location_endpoint_override
+            else None
+        )
 
         self.table.to_delta(path, storage_options=storage_options)
 
