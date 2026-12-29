@@ -29,7 +29,7 @@ from typing import (
     Tuple,
 )
 
-from pydantic import PositiveInt, StrictStr
+from pydantic import NonNegativeInt, PositiveInt, StrictStr
 
 from feast import Entity, utils
 from feast.errors import FeastProviderLoginError
@@ -67,6 +67,15 @@ ProtoBatch = Sequence[
     Tuple[EntityKeyProto, Dict[str, ValueProto], datetime, Optional[datetime]]
 ]
 
+# Default for ``DatastoreOnlineStoreConfig.max_batched_result_rows``: the largest
+# request, measured as entity rows x feature views, whose feature views are looked up
+# together. Past it each view is read on its own, so that the rows of every view are
+# not held at once.
+MAX_BATCHED_RESULT_ROWS = 2048
+# Datastore rejects a Lookup request for more keys than this, and the client does not
+# split it (https://cloud.google.com/datastore/docs/concepts/limits).
+MAX_KEYS_PER_LOOKUP = 1000
+
 
 class DatastoreOnlineStoreConfig(FeastConfigBaseModel):
     """Online store config for GCP Datastore"""
@@ -88,6 +97,10 @@ class DatastoreOnlineStoreConfig(FeastConfigBaseModel):
 
     write_batch_size: Optional[PositiveInt] = 50
     """ (optional) Amount of feature rows per batch being written into Datastore"""
+
+    max_batched_result_rows: NonNegativeInt = MAX_BATCHED_RESULT_ROWS
+    """ (optional) Largest request, as entity rows x feature views, whose feature views
+    are looked up together. Set to 0 to always read one feature view at a time"""
 
 
 class DatastoreOnlineStore(OnlineStore):
@@ -260,41 +273,125 @@ class DatastoreOnlineStore(OnlineStore):
         entity_keys: List[EntityKeyProto],
         requested_features: Optional[List[str]] = None,
     ) -> List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]:
-        online_config = config.online_store
-        assert isinstance(online_config, DatastoreOnlineStoreConfig)
-        client = self._get_client(online_config)
+        keys = self._row_keys(config, table, entity_keys)
+        rows = self._read_rows(config, keys)
+        return [rows.get(key, (None, None)) for key in keys]
 
-        feast_project = config.project
+    def _read_features_per_fv(
+        self,
+        config: RepoConfig,
+        grouped_refs: List,
+        join_key_values: Dict,
+        entity_name_to_join_key_map: Dict,
+        online_features_response,
+        full_feature_names: bool,
+        include_feature_view_version_metadata: bool,
+    ) -> None:
+        """Look up the rows of every requested feature view together.
 
-        keys: List[Key] = []
-        result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
-        for entity_key in entity_keys:
-            document_id = compute_entity_id(
-                entity_key,
-                entity_key_serialization_version=config.entity_key_serialization_version,
+        The generic path sends at least one Lookup request per feature view. A Lookup
+        request takes any keys of the database, so the keys of all views share as few
+        requests as possible here.
+        """
+        if not self._should_batch(config, grouped_refs, join_key_values):
+            return super()._read_features_per_fv(
+                config,
+                grouped_refs,
+                join_key_values,
+                entity_name_to_join_key_map,
+                online_features_response,
+                full_feature_names,
+                include_feature_view_version_metadata,
             )
-            key = client.key(
-                "Project", feast_project, "Table", table.name, "Row", document_id
-            )
-            keys.append(key)
 
-        # NOTE: get_multi doesn't return values in the same order as the keys in the request.
-        # Also, len(values) can be less than len(keys) in the case of missing values.
-        values = client.get_multi(keys)
-        values_dict = {v.key: v for v in values} if values is not None else {}
-        for key in keys:
-            if key in values_dict:
-                value = values_dict[key]
-                res = {}
+        # Feature views can be keyed on different entities, so the keys are resolved
+        # per view.
+        reads = []
+        for table, requested_features in grouped_refs:
+            table_entity_values, idxs, output_len = utils._get_unique_entities(
+                table, join_key_values, entity_name_to_join_key_map
+            )
+            entity_keys = utils._get_entity_key_protos(table_entity_values)
+            keys = self._row_keys(config, table, entity_keys)
+            reads.append((table, requested_features, keys, idxs, output_len))
+
+        rows = self._read_rows(
+            config, [key for _, _, keys, _, _ in reads for key in keys]
+        )
+
+        for table, requested_features, keys, idxs, output_len in reads:
+            utils._populate_response_from_feature_data(
+                requested_features,
+                [rows.get(key, (None, None)) for key in keys],
+                idxs,
+                online_features_response,
+                full_feature_names,
+                table,
+                output_len,
+                include_feature_view_version_metadata,
+            )
+
+    @staticmethod
+    def _should_batch(
+        config: RepoConfig, grouped_refs: List, join_key_values: Dict
+    ) -> bool:
+        """Whether to look up this request's feature views together.
+
+        A single view has nothing to share a request with. The number of entity rows in
+        the request bounds the unique keys any one view reads, so the size is estimated
+        from the request shape. See :data:`MAX_BATCHED_RESULT_ROWS`.
+        """
+        if len(grouped_refs) < 2:
+            return False
+        entity_rows = max(
+            (len(values) for values in join_key_values.values()), default=0
+        )
+        return (
+            entity_rows * len(grouped_refs)
+            <= config.online_store.max_batched_result_rows
+        )
+
+    def _row_keys(
+        self, config: RepoConfig, table: FeatureView, entity_keys: List[EntityKeyProto]
+    ) -> List[Key]:
+        """The Datastore key of each entity's row in a feature view."""
+        client = self._get_client(config.online_store)
+        return [
+            client.key(
+                "Project",
+                config.project,
+                "Table",
+                table.name,
+                "Row",
+                compute_entity_id(
+                    entity_key,
+                    entity_key_serialization_version=config.entity_key_serialization_version,
+                ),
+            )
+            for entity_key in entity_keys
+        ]
+
+    def _read_rows(
+        self, config: RepoConfig, keys: List[Key]
+    ) -> Dict[Key, Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]]:
+        """Look up the rows of ``keys``. Keys without a row are left out."""
+        client = self._get_client(config.online_store)
+        # One feature view requested under two aliases reads the same rows.
+        unique_keys = list(dict.fromkeys(keys))
+        rows: Dict[Key, Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = {}
+        for start in range(0, len(unique_keys), MAX_KEYS_PER_LOOKUP):
+            # NOTE: get_multi doesn't return values in the same order as the keys in
+            # the request, and leaves out missing values.
+            for value in client.get_multi(
+                unique_keys[start : start + MAX_KEYS_PER_LOOKUP]
+            ):
+                features = {}
                 for feature_name, value_bin in value["values"].items():
                     val = ValueProto()
                     val.ParseFromString(value_bin)
-                    res[feature_name] = val
-                result.append((value["event_ts"], res))
-            else:
-                result.append((None, None))
-
-        return result
+                    features[feature_name] = val
+                rows[value.key] = (value["event_ts"], features)
+        return rows
 
 
 def _delete_all_values(client, key):
