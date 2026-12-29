@@ -272,8 +272,7 @@ def test_hyphenated_project_name_redis_with_snowflake_batch_engine():
 def test_hyphenated_project_name_with_online_store_config_object():
     try:
         RepoConfig(
-            project="my-project",
-            
+            project="my-project",            
             registry="registry.db",
             provider="local",
             online_store=SqliteOnlineStoreConfig(),
