@@ -489,6 +489,49 @@ def test_feature_view_inference_on_entity_columns_with_field_mapping(
         }
 
 
+def test_on_demand_feature_view_inference_on_entity_columns_with_field_mapping(
+    simple_dataset_1,
+):
+    """
+    Tests that the entity column of an on demand feature view is inferred when the
+    field mapping of its source renames a source column to the join key.
+    """
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        file_source.field_mapping = {"id_join_key": "driver_id"}
+        driver = Entity(name="driver", join_keys=["driver_id"])
+        source_view = FeatureView(
+            name="source_view",
+            entities=[driver],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+
+        @on_demand_feature_view(
+            entities=[driver],
+            sources=[source_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+        )
+        def doubled_view(features_df: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": features_df["int64_col"] * 2})
+
+        config = RepoConfig(
+            provider="local",
+            project="test",
+            entity_key_serialization_version=3,
+            registry="dummy_registry.pb",
+        )
+        provider = get_provider(config)
+        update_feature_views_with_inferred_features_and_entities(
+            provider,
+            [doubled_view],
+            [driver],
+            config,
+        )
+
+        assert doubled_view.entity_columns == [Field(name="driver_id", dtype=Int64)]
+        assert [f.name for f in doubled_view.features] == ["doubled"]
+
+
 def test_update_feature_services_with_inferred_features(simple_dataset_1):
     """
     Tests that a feature service that references feature views without specified features will
