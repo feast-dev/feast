@@ -98,7 +98,11 @@ class FaissOnlineStore(OnlineStore):
             feature_names = [f.name for f in table.features]
             dimension = len(feature_names)
 
-            if table_key not in self._indices or not partial:
+            # A partial update of an unchanged view keeps its index, so the entity
+            # keys that point into that index have to be kept as well. The index
+            # has one dimension per feature, so new features need a new index.
+            store = self._in_memory_stores.get(table_key)
+            if not partial or store is None or store.feature_names != feature_names:
                 quantizer = faiss.IndexFlatL2(dimension)
                 index = faiss.IndexIVFFlat(quantizer, dimension, self._config.nlist)
                 # online_read looks vectors up by id with reconstruct(), and an
@@ -111,9 +115,9 @@ class FaissOnlineStore(OnlineStore):
                     )
                 )
                 self._indices[table_key] = index
-                self._in_memory_stores[table_key] = InMemoryStore()
-
-            self._in_memory_stores[table_key].update(feature_names, {})
+                store = InMemoryStore()
+                store.update(feature_names, {})
+                self._in_memory_stores[table_key] = store
 
     def teardown(
         self,
