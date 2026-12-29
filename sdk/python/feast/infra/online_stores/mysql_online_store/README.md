@@ -27,6 +27,7 @@ online_store:
     database: feast       # mysql database, default to feast
     batch_write: false    # supporting batch write and commit per batch
     batch_size: 100       # batch size, default to 100
+    max_batched_result_rows: 2048  # largest request (entity rows x feature views) read in one statement, 0 turns it off
 
 ```
 
