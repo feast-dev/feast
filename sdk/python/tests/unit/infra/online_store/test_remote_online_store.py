@@ -1308,3 +1308,155 @@ class TestRemoteOnlineStoreOnlineReadRequest:
 
         assert result["entities"] == {"driver_id": [expected]}
         assert type(result["entities"]["driver_id"][0]) is type(expected)
+
+
+class TestRemoteOnlineStoreOnlineReadEventTimestamp:
+    """Tests for the event timestamp returned by RemoteOnlineStore.online_read."""
+
+    EPOCH = "1970-01-01T00:00:00Z"
+    RATE_TS = "2026-01-02T03:04:05Z"
+    TRIPS_TS = "2026-02-03T04:05:06Z"
+
+    @pytest.fixture
+    def remote_store(self) -> RemoteOnlineStore:
+        return RemoteOnlineStore()
+
+    @pytest.fixture
+    def config(self) -> RepoConfig:
+        return RepoConfig(
+            project="test_project",
+            online_store=RemoteOnlineStoreConfig(
+                type="remote", path="http://localhost:6566"
+            ),
+            registry="dummy_registry",
+        )
+
+    @pytest.fixture
+    def feature_view(self) -> FeatureView:
+        driver = Entity(
+            name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
+        )
+        customer = Entity(
+            name="customer", join_keys=["customer_id"], value_type=ValueType.STRING
+        )
+        source = FileSource(path="test.parquet", timestamp_field="event_timestamp")
+        return FeatureView(
+            name="test_feature_view",
+            entities=[driver, customer],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="customer_id", dtype=String),
+                Field(name="rate", dtype=Float32),
+                Field(name="trips", dtype=Int64),
+            ],
+            source=source,
+        )
+
+    @pytest.fixture
+    def entity_keys(self) -> list[EntityKeyProto]:
+        return [
+            EntityKeyProto(
+                join_keys=["driver_id", "customer_id"],
+                entity_values=[
+                    ValueProto(int64_val=driver_id),
+                    ValueProto(string_val=customer_id),
+                ],
+            )
+            for driver_id, customer_id in ((1001, "a"), (1002, "b"))
+        ]
+
+    @staticmethod
+    def _response(columns: dict[str, tuple[list, str]]) -> Mock:
+        """Build a response from {name: (values, event timestamp)}."""
+        body = {
+            "metadata": {"feature_names": list(columns)},
+            "results": [
+                {
+                    "values": values,
+                    "statuses": ["PRESENT"] * len(values),
+                    "event_timestamps": [event_ts] * len(values),
+                }
+                for values, event_ts in columns.values()
+            ],
+        }
+        return Mock(status_code=200, text=json.dumps(body))
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_not_taken_from_entity_column(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        """Entity columns come first and carry the epoch as their timestamp."""
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "customer_id": (["a", "b"], self.EPOCH),
+                "rate": ([0.5, 0.75], self.RATE_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, ["rate"])
+
+        assert [values["rate"].float_val for _, values in result] == [0.5, 0.75]
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(self.RATE_TS)] * 2
+
+    @pytest.mark.parametrize("response_order", [["rate", "trips"], ["trips", "rate"]])
+    @pytest.mark.parametrize(
+        "requested, expected_ts",
+        [(["rate", "trips"], RATE_TS), (["trips", "rate"], TRIPS_TS)],
+    )
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_uses_first_requested_feature(
+        self,
+        mock_get: Mock,
+        requested: list[str],
+        expected_ts: str,
+        response_order: list[str],
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        features: dict[str, tuple[list, str]] = {
+            "rate": ([0.5, 0.75], self.RATE_TS),
+            "trips": ([10, 20], self.TRIPS_TS),
+        }
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "customer_id": (["a", "b"], self.EPOCH),
+                **{name: features[name] for name in response_order},
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, requested)
+
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(expected_ts)] * 2
+
+    @pytest.mark.parametrize("requested", [None, []])
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_without_requested_features_uses_second_result(
+        self,
+        mock_get: Mock,
+        requested: list[str] | None,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "rate": ([0.5, 0.75], self.RATE_TS),
+                "trips": ([10, 20], self.TRIPS_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, requested)
+
+        assert result == [(datetime.fromisoformat(self.RATE_TS), {})] * 2
