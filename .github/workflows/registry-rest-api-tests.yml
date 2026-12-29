@@ -64,7 +64,8 @@ jobs:
                   containerPath: /var/lib/containerd
               extraPortMappings:
                 - containerPort: 80
-                  hostPort: 0
+                  # Docker allocates this port at bind time.
+                  hostPort: -1
                   listenAddress: "127.0.0.1"
                   protocol: TCP
               kubeadmConfigPatches:
