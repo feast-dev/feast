@@ -348,6 +348,65 @@ class TestPointInTimeJoinTemplate:
 
 
 @pytest.mark.parametrize(
+    "start_date, end_date, expected",
+    [
+        (None, None, "1=1"),
+        (
+            datetime(2023, 1, 1, tzinfo=timezone.utc),
+            None,
+            "ts >= parseDateTimeBestEffort('2023-01-01 00:00:00+00:00')",
+        ),
+        (
+            None,
+            datetime(2023, 1, 7, tzinfo=timezone.utc),
+            "ts <= parseDateTimeBestEffort('2023-01-07 00:00:00+00:00')",
+        ),
+        (
+            datetime(2023, 1, 1, tzinfo=timezone.utc),
+            datetime(2023, 1, 7, tzinfo=timezone.utc),
+            "ts >= parseDateTimeBestEffort('2023-01-01 00:00:00+00:00')"
+            " AND ts <= parseDateTimeBestEffort('2023-01-07 00:00:00+00:00')",
+        ),
+    ],
+)
+def test_pull_all_filters_only_by_given_dates(start_date, end_date, expected):
+    from feast.infra.offline_stores.contrib.clickhouse_offline_store.clickhouse import (
+        ClickhouseOfflineStore,
+        ClickhouseOfflineStoreConfig,
+    )
+    from feast.infra.offline_stores.contrib.clickhouse_offline_store.clickhouse_source import (
+        ClickhouseSource,
+    )
+    from feast.repo_config import RepoConfig
+
+    job = ClickhouseOfflineStore.pull_all_from_table_or_query(
+        config=RepoConfig(
+            project="test_project",
+            registry="test_registry",
+            provider="local",
+            offline_store=ClickhouseOfflineStoreConfig(
+                type="clickhouse",
+                host="localhost",
+                port=9000,
+                database="test_db",
+                user="default",
+                password="password",
+            ),
+        ),
+        data_source=ClickhouseSource(
+            name="labels", table="labels", timestamp_field="ts"
+        ),
+        join_key_columns=["user_id"],
+        feature_name_columns=["is_safe"],
+        timestamp_field="ts",
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+    assert job.to_sql().split("WHERE ")[1].strip() == expected
+
+
+@pytest.mark.parametrize(
     "arrow_type, nullable, expected",
     [
         ("uint8", False, "UInt8"),

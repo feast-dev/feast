@@ -231,10 +231,20 @@ class ClickhouseOfflineStore(OfflineStore):
             join_key_columns + feature_name_columns + timestamp_fields
         )
 
+        filters = []
+        if start_date:
+            filters.append(
+                f"{timestamp_field} >= parseDateTimeBestEffort('{start_date}')"
+            )
+        if end_date:
+            filters.append(
+                f"{timestamp_field} <= parseDateTimeBestEffort('{end_date}')"
+            )
+
         query = f"""
             SELECT {field_string}
             FROM {from_expression}
-            WHERE {timestamp_field} BETWEEN parseDateTimeBestEffort('{start_date}') AND parseDateTimeBestEffort('{end_date}')
+            WHERE {" AND ".join(filters) or "1=1"}
         """
 
         return ClickhouseRetrievalJob(
