@@ -2,11 +2,14 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig, ValueType
 from feast.infra.online_stores.sqlite import (
     SqliteOnlineStore,
     SqliteOnlineStoreConfig,
     _initialize_conn,
+    convert_timestamp,
 )
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList
@@ -123,6 +126,57 @@ def test_keyword_search_matches_first_word_without_protobuf_length_prefix() -> N
     )
 
     assert [key for _, key, _ in results] == [_entity_key(0)]
+
+
+@pytest.fixture
+def ipython_timestamp_converter():
+    # Converters are shared by the whole process, and importing IPython registers
+    # this one.
+    sqlite3.register_converter(
+        "timestamp", lambda val: datetime.fromisoformat(val.decode())
+    )
+    yield
+    sqlite3.register_converter("timestamp", convert_timestamp)
+
+
+def test_reads_after_ipython_replaces_the_timestamp_converter(
+    ipython_timestamp_converter,
+) -> None:
+    config = RepoConfig(
+        project="converter",
+        registry="registry.db",
+        provider="local",
+        online_store=SqliteOnlineStoreConfig(path=":memory:", text_search_enabled=True),
+        offline_store={"type": "dask"},
+        entity_key_serialization_version=3,
+    )
+    driver = Entity(
+        name="driver_id", join_keys=["driver_id"], value_type=ValueType.INT64
+    )
+    view = FeatureView(
+        name="driver_reports",
+        entities=[driver],
+        schema=[
+            Field(name="report", dtype=String),
+            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+        ],
+        source=FileSource(path="unused.parquet", timestamp_field="ts"),
+    )
+    store = SqliteOnlineStore()
+    store.update(config, [], [view], [], [driver], partial=False)
+    event_ts = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    report = {"report": ValueProto(string_val="Rain expected tonight")}
+    store.online_write_batch(
+        config, view, [(_entity_key(1), report, event_ts, event_ts)], progress=None
+    )
+
+    [(read_ts, _)] = store.online_read(config, view, [_entity_key(1)])
+    [(search_ts, _, _)] = store.retrieve_online_documents_v2(
+        config, view, ["report"], embedding=None, top_k=1, query_string="rain"
+    )
+
+    assert read_ts == event_ts
+    assert search_ts == event_ts.replace(tzinfo=None)
 
 
 def test_store_opens_without_sqlite_vec(monkeypatch) -> None:
