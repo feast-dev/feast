@@ -3152,6 +3152,25 @@ def test_pa_to_feast_value_type_pandas_written_parquet_types(pa_type, expected):
     assert pa_to_feast_value_type(pa_type) == expected
 
 
+@pytest.mark.parametrize(
+    "arrow_type, text",
+    [
+        ("decimal32(9, 2)", "-1234567.80"),
+        ("decimal64(18, 9)", "999999999.000000001"),
+    ],
+)
+def test_pa_to_feast_value_type_narrow_decimals(arrow_type: str, text: str) -> None:
+    # Use schema strings so this also runs on PyArrow versions without decimal32/64.
+    inferred = pa_to_feast_value_type(arrow_type)
+    assert inferred == ValueType.DECIMAL
+    assert pa_to_feast_value_type(f"list<item: {arrow_type}>") == ValueType.DECIMAL_LIST
+
+    value = decimal.Decimal(text)
+    [proto] = python_values_to_proto_values([value], inferred)
+    assert proto.decimal_val == text
+    assert feast_value_type_to_python_type(proto) == value
+
+
 def test_pa_to_feast_value_type_unsupported_type_raises_descriptive_error():
     """An unmapped Arrow type raises a descriptive error, not a bare KeyError."""
     with pytest.raises(ValueError, match=r"time32\[s\]"):
