@@ -1263,10 +1263,30 @@ class TestRemoteOnlineStoreOnlineReadRequest:
         if not composite_first:
             entity_keys.reverse()
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="must have the same join keys"):
             remote_store._construct_online_read_api_json_request(
                 entity_keys, feature_view, ["rate"]
             )
+
+    def test_reordered_join_keys_across_rows_stay_aligned(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            EntityKeyProto(
+                join_keys=["customer_id", "driver_id"],
+                entity_values=[ValueProto(string_val="b"), ValueProto(int64_val=1002)],
+            ),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {
+            "driver_id": [1001, 1002],
+            "customer_id": ["a", "b"],
+        }
 
     def test_duplicate_join_key_in_row_raises(
         self, remote_store: RemoteOnlineStore, feature_view: FeatureView
@@ -1277,7 +1297,7 @@ class TestRemoteOnlineStoreOnlineReadRequest:
             entity_values=[ValueProto(int64_val=1001), ValueProto(int64_val=1002)],
         )
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="duplicate join keys"):
             remote_store._construct_online_read_api_json_request(
                 [entity_key], feature_view, ["rate"]
             )
@@ -1460,3 +1480,42 @@ class TestRemoteOnlineStoreOnlineReadEventTimestamp:
         result = remote_store.online_read(config, feature_view, entity_keys, requested)
 
         assert result == [(datetime.fromisoformat(self.RATE_TS), {})] * 2
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_is_none_when_requested_features_missing(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        """The timestamp of an unrelated column is not used as a fallback."""
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "trips": ([10, 20], self.TRIPS_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, ["rate"])
+
+        assert result == [(None, {})] * 2
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_for_entityless_response(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+    ) -> None:
+        """Without entity columns the feature is the first result."""
+        mock_get.return_value = self._response({"rate": ([0.5], self.RATE_TS)})
+        entity_key = EntityKeyProto(
+            join_keys=["__dummy_id"], entity_values=[ValueProto(string_val="")]
+        )
+
+        result = remote_store.online_read(config, feature_view, [entity_key], ["rate"])
+
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(self.RATE_TS)]
