@@ -191,7 +191,7 @@ def test_parse_repo():
 
         assert len(repo_contents.data_sources) == 5
         assert len(repo_contents.feature_views) == 2
-        assert len(repo_contents.on_demand_feature_views) == 2
+        assert len(repo_contents.on_demand_feature_views) == 4
         assert len(repo_contents.stream_feature_views) == 0
         assert len(repo_contents.entities) == 2
         assert len(repo_contents.feature_services) == 3
@@ -218,7 +218,7 @@ def test_parse_repo_with_future_annotations():
 
         assert len(repo_contents.data_sources) == 5
         assert len(repo_contents.feature_views) == 2
-        assert len(repo_contents.on_demand_feature_views) == 2
+        assert len(repo_contents.on_demand_feature_views) == 4
         assert len(repo_contents.stream_feature_views) == 0
         assert len(repo_contents.entities) == 2
         assert len(repo_contents.feature_services) == 3

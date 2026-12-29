@@ -27,6 +27,7 @@ import "google/protobuf/timestamp.proto";
 import "feast/core/DataSource.proto";
 import "feast/core/Feature.proto";
 import "feast/core/Transformation.proto";
+import "feast/core/Aggregation.proto";
 
 // Lifecycle state of a feature view.
 enum FeatureViewState {
@@ -159,6 +160,16 @@ message FeatureViewSpec {
 
     // Online retention and write semantics for this feature view.
     OnlineConfig online_config = 21;
+
+    // Aggregations applied to the features (e.g. for batch feature views).
+    repeated Aggregation aggregations = 22;
+
+    // Enable tiling optimization for efficient windowed aggregations.
+    bool enable_tiling = 23;
+
+    // Time interval between tiles when tiling is enabled (e.g. 5 minutes).
+    // If not specified, defaults to 5 minutes. Only used when enable_tiling is true.
+    google.protobuf.Duration tiling_hop_size = 24;
 }
 
 message FeatureViewMeta {
