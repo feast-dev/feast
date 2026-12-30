@@ -2814,6 +2814,46 @@ class TestZonedTimestamp:
         assert converted.utcoffset() == timedelta(hours=-7)
         assert converted.hour == 9
 
+    def test_fixed_offset_name_matching_an_iana_zone(self) -> None:
+        # A datetime.timezone label doesn't make a fixed offset observe DST.
+        # New York observes UTC-04:00 in June, but this offset stays at -05:00.
+        fixed = timezone(timedelta(hours=-5), "America/New_York")
+        dt = datetime(2026, 6, 17, 9, tzinfo=fixed)
+        proto = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)[0]
+
+        converted = feast_value_type_to_python_type(proto)
+        assert converted == dt
+        assert converted.utcoffset() == dt.utcoffset()
+        assert converted.hour == dt.hour
+
+    @pytest.mark.parametrize("offset", [timedelta(seconds=561), -timedelta(seconds=15)])
+    def test_fixed_offset_with_seconds(self, offset: timedelta) -> None:
+        dt = datetime(2026, 6, 17, 9, tzinfo=timezone(offset))
+        proto = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)[0]
+
+        converted = feast_value_type_to_python_type(proto)
+        assert converted == dt
+        assert converted.utcoffset() == offset
+        assert converted.hour == dt.hour
+
+    def test_named_fixed_offset_with_historical_seconds(self) -> None:
+        fixed = timezone(-timedelta(minutes=44, seconds=30), "Africa/Monrovia")
+        dt = datetime(1971, 6, 17, 9, tzinfo=fixed)
+        proto = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)[0]
+
+        converted = feast_value_type_to_python_type(proto)
+        assert converted.utcoffset() == dt.utcoffset()
+        assert converted.hour == dt.hour
+
+    def test_fixed_offset_with_microseconds(self) -> None:
+        offset = timedelta(seconds=1, microseconds=250000)
+        dt = datetime(2026, 6, 17, 9, 0, 1, 250000, tzinfo=timezone(offset))
+        proto = python_values_to_proto_values([dt], ValueType.ZONED_TIMESTAMP)[0]
+
+        converted = feast_value_type_to_python_type(proto)
+        assert converted == dt
+        assert converted.utcoffset() == offset
+
     def test_str_to_value_type_resolves_zoned_timestamp(self):
         from feast.type_map import _convert_value_type_str_to_value_type
 
