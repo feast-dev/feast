@@ -58,7 +58,7 @@ class TestToolRegistration:
         async with Client(build_mcp()) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
         schema = tools["features_get_online_features"].inputSchema
-        assert set(schema["required"]) == {"features", "entities"}
+        assert set(schema["required"]) == {"entities"}
         # Optional arguments carry defaults and must not be required.
         assert "full_feature_names" not in schema["required"]
 
@@ -72,6 +72,14 @@ class TestToolRegistration:
             with pytest.raises(Exception):
                 await client.call_tool("features_get_online_features", {})
         assert feast_backend.call_count == 0, "invalid args must not reach Feast"
+
+    async def test_online_features_requires_features_or_service(self, feast_backend):
+        async with Client(build_mcp()) as client:
+            with pytest.raises(ToolError, match="features or feature_service"):
+                await client.call_tool(
+                    "features_get_online_features", {"entities": {"driver_id": [1001]}}
+                )
+        assert feast_backend.call_count == 0
 
 
 class TestFeastBackendFailures:
