@@ -1,6 +1,7 @@
 import asyncio
 import os
 import ssl
+import sys
 import time
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -379,19 +380,38 @@ def test_oidc_missing_or_invalid_jwks_uri(
 
 
 @pytest.mark.parametrize(
-    "jwks_uri",
+    "jwks_uri, proxies",
     [
-        "https://[bad/keys",
-        "https://idp.invalid/clés",
-        "https://例.invalid/keys",
-        "https://%E4%BE%8B.invalid/keys",
+        ("https://[bad/keys", {}),
+        ("https://idp.invalid/clés", {}),
+        ("https://例.invalid/keys", {}),
+        ("https://%E4%BE%8B.invalid/keys", {}),
+        pytest.param(
+            "https://idp..invalid/keys",
+            {"https": "http://proxy.invalid:8080"},
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 12),
+                reason="HTTP CONNECT hostname encoding during setup requires Python 3.12+",
+            ),
+            id="invalid-proxy-tunnel-host",
+        ),
     ],
 )
+@patch("urllib.request.proxy_bypass", return_value=False)
+@patch("urllib.request.getproxies")
 @patch("socket.create_connection", side_effect=AssertionError("Unexpected connection"))
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
 def test_oidc_malformed_jwks_uri(
-    mock_discovery, mock_connect, jwks_uri, oidc_config, rsa_keypair
+    mock_discovery,
+    mock_connect,
+    mock_getproxies,
+    _mock_bypass,
+    jwks_uri,
+    proxies,
+    oidc_config,
+    rsa_keypair,
 ):
+    mock_getproxies.return_value = proxies
     mock_discovery.return_value = {"jwks_uri": jwks_uri}
     parser = OidcTokenParser(auth_config=oidc_config)
     token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})

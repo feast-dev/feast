@@ -170,8 +170,8 @@ class OidcTokenParser(TokenParser):
         jwks_client = self._get_jwks_client()
         try:
             signing_key = jwks_client.get_signing_key_from_jwt(access_token)
-        except UnicodeEncodeError as e:
-            logger.error("OIDC JWKS request could not be encoded: %s", e)
+        except UnicodeError as e:
+            logger.error("OIDC JWKS lookup failed: %s", e)
             raise AuthenticationError("Invalid token.") from e
         expected_audience = self._auth_config.audience
         expected_issuer = self._auth_config.issuer
