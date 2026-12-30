@@ -2249,6 +2249,7 @@ class FeatureStore:
             full_feature_names,
             **kwargs,
         )
+        job._requested_feature_refs = list(_feature_refs)
         if unrequested_odfv_input_columns:
             job._unrequested_odfv_input_columns = unrequested_odfv_input_columns
 
@@ -2355,7 +2356,7 @@ class FeatureStore:
 
         dataset = SavedDataset(
             name=name,
-            features=from_.metadata.features,
+            features=from_._requested_feature_refs or from_.metadata.features,
             join_keys=entity_join_keys,
             full_feature_names=from_.full_feature_names,
             storage=storage,

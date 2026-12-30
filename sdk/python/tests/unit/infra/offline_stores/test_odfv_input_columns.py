@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -12,6 +13,7 @@ from feast import (
     RepoConfig,
     RequestSource,
 )
+from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.on_demand_feature_view import on_demand_feature_view
 from feast.types import Float64, Int64
@@ -134,3 +136,29 @@ def test_to_arrow_drops_unrequested_odfv_inputs(store):
     assert "conv_rate" not in table.column_names
     assert "acc_rate" not in table.column_names
     assert "conv_rate_plus_val" in table.column_names
+
+
+@pytest.mark.parametrize("full_feature_names", [False, True])
+def test_saved_dataset_has_only_the_requested_features(
+    store: FeatureStore, tmp_path: Path, full_feature_names: bool
+) -> None:
+    features = ["driver_stats:conv_rate", "conv_rate_plus_val:conv_rate_plus_val"]
+    job = store.get_historical_features(
+        entity_df=_entity_df(),
+        features=features,
+        full_feature_names=full_feature_names,
+    )
+    # The job must not depend on what the caller does with the list afterwards.
+    requested, features[:] = list(features), ["driver_stats:acc_rate"]
+    dataset = store.create_saved_dataset(
+        from_=job,
+        name="training_data",
+        storage=SavedDatasetFileStorage(path=str(tmp_path / "training_data.parquet")),
+    )
+
+    expected = job.to_df().drop(columns="val_to_add")
+    for saved_dataset in (dataset, store.get_saved_dataset("training_data")):
+        df = saved_dataset.to_df()
+        pd.testing.assert_frame_equal(df[expected.columns], expected)
+        assert len(df.columns) == len(expected.columns)
+        assert saved_dataset.features == requested
