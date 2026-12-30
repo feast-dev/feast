@@ -180,12 +180,19 @@ class DatastoreOnlineStore(OnlineStore):
         write_batch_size = online_config.write_batch_size
         feast_project = config.project
 
+        # The minibatches are written in parallel, so keep only the latest row of each
+        # entity. Otherwise an older row can be stored last.
+        by_event_ts = sorted(data, key=lambda row: utils.make_tzaware(row[2]))
+        latest = list({row[0].SerializeToString(): row for row in by_event_ts}.values())
+        if progress and len(latest) < len(data):
+            progress(len(data) - len(latest))
+
         with ThreadPool(processes=write_concurrency) as pool:
             pool.map(
                 lambda b: self._write_minibatch(
                     client, feast_project, table, b, progress, config
                 ),
-                self._to_minibatches(data, batch_size=write_batch_size),
+                self._to_minibatches(latest, batch_size=write_batch_size),
             )
 
     @staticmethod
