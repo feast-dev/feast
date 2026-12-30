@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import shutil
@@ -95,6 +96,17 @@ class DaskOfflineStoreConfig(FeastConfigBaseModel):
 _append_locks: Dict[str, threading.Lock] = {}
 
 
+def _copy_owner_and_mode(source: str, target: str) -> None:
+    """Copies the owner and group where the system allows it, and the permissions."""
+    if os.name == "posix":
+        stat = os.stat(source)
+        # Two calls, because most users may set the group but not the owner.
+        for uid, gid in ((-1, stat.st_gid), (stat.st_uid, -1)):
+            with contextlib.suppress(OSError):
+                os.chown(target, uid, gid)
+    shutil.copymode(source, target)
+
+
 def _write_parquet(table: pyarrow.Table, path: str, filesystem: Any) -> None:
     """Writes a Parquet file. A local file is replaced in one step, so that readers
     never see half of it and a failed write leaves it unchanged."""
@@ -106,7 +118,7 @@ def _write_parquet(table: pyarrow.Table, path: str, filesystem: Any) -> None:
     temp_path = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
         pq.write_table(table, temp_path)
-        shutil.copymode(path, temp_path)
+        _copy_owner_and_mode(path, temp_path)
         os.replace(temp_path, path)
     finally:
         Path(temp_path).unlink(missing_ok=True)

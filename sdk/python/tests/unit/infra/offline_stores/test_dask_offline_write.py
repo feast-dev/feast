@@ -1,5 +1,6 @@
 """An append to a Parquet file source must not lose rows or damage the file."""
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,6 +99,33 @@ def test_append_keeps_symlink_and_permissions(path: Path) -> None:
     assert path.is_symlink()
     assert target.stat().st_mode & 0o777 == 0o640
     assert _driver_ids(target) == [0, 1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX groups")
+def test_append_keeps_the_group(path: Path) -> None:
+    other_groups = set(os.getgroups()) - {path.stat().st_gid}
+    if not other_groups:
+        pytest.skip("needs a user in two groups")
+    group = min(other_groups)
+    os.chown(path, -1, group)
+
+    _append(path, 1)
+
+    assert path.stat().st_gid == group
+    assert _driver_ids(path) == [0, 1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX groups")
+def test_append_works_when_the_group_cannot_be_kept(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chown = MagicMock(side_effect=PermissionError("Operation not permitted"))
+    monkeypatch.setattr(os, "chown", chown)
+
+    _append(path, 1)
+
+    assert chown.called
+    assert _driver_ids(path) == [0, 1]
 
 
 @pytest.mark.parametrize(
