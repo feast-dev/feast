@@ -35,11 +35,12 @@ from feast.infra.online_stores.redis import (
     _glide_hmget_batch,
     _load_glide_sync,
 )
+from feast.protos.feast.serving.ServingService_pb2 import FieldStatus
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Map as MapProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
 from feast.stream_feature_view import StreamFeatureView
-from feast.types import Float64, Int32
+from feast.types import Float64, Int32, Int64
 
 
 @pytest.fixture
@@ -286,6 +287,18 @@ def test_get_features_for_entity_with_all_none_values(
     assert features is not None
     assert "feature_view_1:feature_10" in features
     assert features["feature_view_1:feature_10"].WhichOneof("val") is None
+
+
+def test_get_features_for_entity_without_a_row(
+    redis_online_store: RedisOnlineStore, feature_view
+):
+    """Every write stores a timestamp, so without one the entity has no row."""
+    row = redis_online_store._get_features_for_entity(
+        values=[None, None],
+        feature_view=feature_view.name,
+        requested_features=["feature_view_1:feature_10", "_ts:feature_view_1"],
+    )
+    assert row == (None, None)
 
 
 def _make_pipe_mock(hkeys_results):
@@ -842,6 +855,65 @@ def test_pushes_into_the_same_hop_accumulate_in_a_tiled_view(tmp_path, hours):
         ).to_dict()
 
     assert response == {"driver_id": [1], **{name: [20.0] for name in names}}
+
+
+@pytest.mark.parametrize("ttl", [timedelta(0), timedelta(days=1)])
+@pytest.mark.parametrize("tiled", [False, True])
+def test_entity_without_a_row_is_not_found(tmp_path, tiled, ttl):
+    """Tiled views too: they look for tiles first, then for the materialized row."""
+    aggregation = Aggregation(
+        column="amount", function="sum", time_window=timedelta(hours=1)
+    )
+    name = aggregation.resolved_name(aggregation.time_window)
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    push_source = PushSource(
+        name="events",
+        batch_source=FileSource(path="events.parquet", timestamp_field="ts"),
+    )
+    view = StreamFeatureView(
+        name="driver_stats",
+        entities=[driver],
+        ttl=ttl,
+        schema=[Field(name="driver_id", dtype=Int64), Field(name=name, dtype=Float64)],
+        source=push_source,
+        timestamp_field="ts",
+        aggregations=[aggregation],
+        enable_tiling=tiled,
+        tiling_hop_size=timedelta(minutes=15),
+    )
+    store = FeatureStore(
+        config=RepoConfig(
+            provider="local",
+            project="test",
+            entity_key_serialization_version=3,
+            registry=str(tmp_path / "registry.db"),
+            online_store=RedisOnlineStoreConfig(),
+        )
+    )
+    materialized_row = (
+        EntityKeyProto(
+            join_keys=["driver_id"], entity_values=[ValueProto(int64_val=1)]
+        ),
+        {name: ValueProto(double_val=42.0)},
+        datetime.now(timezone.utc),
+        None,
+    )
+    with patch.object(RedisOnlineStore, "_get_client", return_value=_InMemoryRedis()):
+        store.apply([driver, push_source, view])
+        RedisOnlineStore().online_write_batch(
+            store.config, view, [materialized_row], progress=None
+        )
+        response = store.get_online_features(
+            features=[f"driver_stats:{name}"],
+            entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+        )
+
+    assert response.to_dict() == {"driver_id": [1, 2], name: [42.0, None]}
+    names = list(response.proto.metadata.feature_names.val)
+    assert list(response.proto.results[names.index(name)].statuses) == [
+        FieldStatus.PRESENT,
+        FieldStatus.NOT_FOUND,
+    ]
 
 
 def test_online_write_batch_async_skip_dedup_single_pipeline(
