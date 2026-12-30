@@ -17,8 +17,8 @@ def create_features_mcp(client: FeastClient) -> FastMCP:
 
     @features_mcp.tool
     async def get_online_features(
-        features: List[str],
         entities: Dict[str, List[Any]],
+        features: Optional[List[str]] = None,
         feature_service: Optional[str] = None,
         full_feature_names: bool = False,
         include_feature_view_version_metadata: bool = False,
@@ -26,15 +26,18 @@ def create_features_mcp(client: FeastClient) -> FastMCP:
         """Retrieve online feature values for a set of entities.
 
         Args:
-            features: Feature references in 'feature_view:feature' format.
             entities: Entity key-value map — each key maps to a list of values.
+            features: Feature references in 'feature_view:feature' format.
+                Required unless feature_service is provided.
             feature_service: Optional feature service name (used instead of features list).
             full_feature_names: If true, response keys include the feature view name.
             include_feature_view_version_metadata: If true, the response metadata
                 says which feature view version served each feature.
         """
+        if features is None and not feature_service:
+            raise ValueError("Specify features or feature_service")
         body: Dict[str, Any] = {
-            "features": features,
+            "features": features or [],
             "entities": entities,
             "full_feature_names": full_feature_names,
         }

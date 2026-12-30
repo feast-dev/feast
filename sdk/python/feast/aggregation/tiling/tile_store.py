@@ -47,6 +47,9 @@ from feast.aggregation.tiling.online import (
     merge_tiles_for_window,
 )
 
+#: Synthetic join key that marks an entity key as an online tile and holds its hop end.
+TILE_END_JOIN_KEY = "__tile_end"
+
 _RESERVED = {TILE_START, TILE_END}
 
 
@@ -224,7 +227,7 @@ class FeastOnlineTileStore(OnlineTileStore):
         config: "RepoConfig",
         feature_view: "FeatureView",
         hop_size: timedelta,
-        tile_end_join_key: str = "__tile_end",
+        tile_end_join_key: str = TILE_END_JOIN_KEY,
     ) -> None:
         self._online_store = online_store
         self._config = config

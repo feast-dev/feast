@@ -7,10 +7,21 @@ from typing import List, Tuple, Union
 from unittest.mock import AsyncMock, MagicMock, patch
 from unittest.mock import call as mock_call
 
+import pandas as pd
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from feast import Entity, FeatureView, Field, FileSource, OnlineConfig, RepoConfig
+from feast import (
+    Entity,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+    OnlineConfig,
+    PushSource,
+    RepoConfig,
+)
+from feast.aggregation import Aggregation
 from feast.errors import FeastExtrasDependencyImportError
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.helpers import _mmh3, _redis_key
@@ -27,7 +38,8 @@ from feast.infra.online_stores.redis import (
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Map as MapProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
-from feast.types import Int32
+from feast.stream_feature_view import StreamFeatureView
+from feast.types import Float64, Int32
 
 
 @pytest.fixture
@@ -692,6 +704,144 @@ def test_online_write_batch_still_skips_rows_older_than_stored_value(
         )
 
     pipe.hset.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "join_keys, offset, written",
+    [
+        pytest.param(["entity"], 0, False, id="row_same_time"),
+        pytest.param(["entity", "__tile_end"], 0, True, id="tile_same_time"),
+        pytest.param(["entity", "__tile_end"], -1, False, id="tile_older"),
+    ],
+)
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_online_write_batch_with_the_stored_event_time_replaces_only_tiles(
+    redis_online_store: RedisOnlineStore,
+    feature_view,
+    is_async,
+    join_keys,
+    offset,
+    written,
+):
+    """A tile keeps its hop end as event time when more events are merged into it."""
+    stored = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    stored_ts = Timestamp()
+    stored_ts.FromDatetime(stored)
+    entity_key = EntityKeyProto(
+        join_keys=join_keys, entity_values=[ValueProto(int64_val=1)] * len(join_keys)
+    )
+    values = {"feature_10": ValueProto(int32_val=10)}
+    data = [(entity_key, values, stored + timedelta(seconds=offset), None)]
+
+    pipe = MagicMock()
+    replies = [[[stored_ts.SerializeToString()]], []]
+    if is_async:
+        pipe.__aenter__ = AsyncMock(return_value=pipe)
+        pipe.__aexit__ = AsyncMock(return_value=False)
+        pipe.execute = AsyncMock(side_effect=replies)
+    else:
+        pipe.__enter__.return_value = pipe
+        pipe.execute.side_effect = replies
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+
+    if is_async:
+        with patch.object(
+            redis_online_store, "_get_client_async", AsyncMock(return_value=client)
+        ):
+            asyncio.run(
+                redis_online_store.online_write_batch_async(
+                    _dedup_config(), feature_view, data, progress=None
+                )
+            )
+    else:
+        with patch.object(redis_online_store, "_get_client", return_value=client):
+            redis_online_store.online_write_batch(
+                _dedup_config(), feature_view, data, progress=None
+            )
+
+    assert pipe.hset.called == written
+
+
+class _InMemoryRedis:
+    """The hash commands that the online store sends, on a dict."""
+
+    def __init__(self):
+        self.hashes: dict = {}
+        self.replies: list = []
+
+    def pipeline(self, transaction=False):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def hmget(self, name, keys):
+        stored = self.hashes.get(name, {})
+        keys = keys if isinstance(keys, (list, tuple)) else [keys]
+        self.replies.append([stored.get(key) for key in keys])
+
+    def hset(self, name, mapping):
+        self.hashes.setdefault(name, {}).update(mapping)
+        self.replies.append(len(mapping))
+
+    def execute(self):
+        replies, self.replies = self.replies, []
+        return replies
+
+
+@pytest.mark.parametrize("hours", [[1], [1, 2]], ids=["one_window", "two_windows"])
+def test_pushes_into_the_same_hop_accumulate_in_a_tiled_view(tmp_path, hours):
+    """Every push into a hop counts, in each window of the view."""
+    now = datetime.now(timezone.utc)
+    # The start of a completed 15 minute hop inside every window
+    event_time = pd.Timestamp(now - timedelta(minutes=30)).floor("15min")
+    path = str(tmp_path / "events.parquet")
+    events = pd.DataFrame({"driver_id": [1], "amount": [0.0], "ts": [event_time]})
+    events.to_parquet(path)
+
+    aggregations = [
+        Aggregation(column="amount", function="sum", time_window=timedelta(hours=h))
+        for h in hours
+    ]
+    names = [agg.resolved_name(agg.time_window) for agg in aggregations]
+    push_source = PushSource(
+        name="events", batch_source=FileSource(path=path, timestamp_field="ts")
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    view = StreamFeatureView(
+        name="driver_tiled",
+        entities=[driver],
+        ttl=timedelta(days=1),
+        schema=[Field(name=name, dtype=Float64) for name in names],
+        source=push_source,
+        timestamp_field="ts",
+        aggregations=aggregations,
+        enable_tiling=True,
+        tiling_hop_size=timedelta(minutes=15),
+    )
+    store = FeatureStore(
+        config=RepoConfig(
+            provider="local",
+            project="test",
+            entity_key_serialization_version=3,
+            registry=str(tmp_path / "registry.db"),
+            online_store=RedisOnlineStoreConfig(),
+        )
+    )
+    with patch.object(RedisOnlineStore, "_get_client", return_value=_InMemoryRedis()):
+        store.apply([driver, push_source, view])
+        for amount in (10.0, 7.0, 3.0):
+            store.push("events", events.assign(amount=amount))
+        response = store.get_online_features(
+            features=[f"driver_tiled:{name}" for name in names],
+            entity_rows=[{"driver_id": 1}],
+        ).to_dict()
+
+    assert response == {"driver_id": [1], **{name: [20.0] for name in names}}
 
 
 def test_online_write_batch_async_skip_dedup_single_pipeline(

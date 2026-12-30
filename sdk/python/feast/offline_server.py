@@ -285,7 +285,7 @@ class OfflineServer(fl.FlightServerBase):
         join_key_map: Optional[Dict[str, str]] = None,
     ) -> FeatureView:
         """
-        Retrieves a feature view by name, including all subclasses of FeatureView.
+        Retrieves a feature view of any type by name, including label views.
 
         Args:
             fv_name: Name of feature view
@@ -299,31 +299,27 @@ class OfflineServer(fl.FlightServerBase):
             none is found
         """
         try:
-            fv = self.store.registry.get_feature_view(name=fv_name, project=project)
-            if name_alias is not None:
-                for fs in self.store.registry.list_feature_services(project=project):
-                    for p in fs.feature_view_projections:
-                        if p.name == fv_name and p.name_alias == name_alias:
-                            logger.debug(
-                                f"Found matching FeatureService {fs.name} with projection {p}"
-                            )
-                            fv = fv.with_projection(p)
+            fv = self.store.registry.get_any_feature_view(name=fv_name, project=project)
         except FeatureViewNotFoundException:
-            try:
-                fv = self.store.registry.get_stream_feature_view(
-                    name=fv_name, project=project
-                )
-            except Exception as e:
-                logger.error(
-                    f"Cannot find any FeatureView by name {fv_name} in project {project}"
-                )
-                raise e
+            logger.error(
+                f"Cannot find any FeatureView by name {fv_name} in project {project}"
+            )
+            raise
+        if name_alias is not None:
+            for fs in self.store.registry.list_feature_services(project=project):
+                for p in fs.feature_view_projections:
+                    if p.name == fv_name and p.name_alias == name_alias:
+                        logger.debug(
+                            f"Found matching FeatureService {fs.name} with projection {p}"
+                        )
+                        fv = fv.with_projection(p)
         # The alias alone does not say which join key map the client used: a
         # projection can remap join keys without an alias, and several feature
-        # services can reuse one alias with different maps.
-        if join_key_map is not None:
+        # services can reuse one alias with different maps. Label views do not
+        # support join key maps.
+        if join_key_map is not None and isinstance(fv, FeatureView):
             fv = fv.with_join_key_map(join_key_map)
-        return fv
+        return cast(FeatureView, fv)
 
     def list_feature_views_by_name(
         self,
