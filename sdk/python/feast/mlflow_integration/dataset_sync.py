@@ -86,6 +86,8 @@ def sync_mlflow_dataset_to_feast(
 
     result = SyncResult()
     default_mapping, watermark_key, default_batch = _dataset_sync_defaults(store)
+    # Views can share a dataset, so each one keeps its own watermark.
+    watermark_key = f"{watermark_key}.{store.project}.{feature_view_name}"
     mlflow_source = _get_mlflow_dataset_source(store, feature_view_name)
 
     effective_dataset_name = dataset_name or (
@@ -127,7 +129,8 @@ def sync_mlflow_dataset_to_feast(
             result.errors.append(f"Failed to fetch MLflow dataset '{label}'")
             return result
 
-        df = dataset.to_df()
+        load_started = datetime.now(timezone.utc)
+        df = load_mlflow_dataset_df(dataset)
         result.records_fetched = len(df)
 
         if df.empty:
@@ -180,7 +183,10 @@ def sync_mlflow_dataset_to_feast(
             result.records_ingested += len(batch)
 
         if not result.errors:
-            _set_last_sync_time(dataset, watermark_key=watermark_key)
+            # Records changed after the load started may not have been read, so
+            # the watermark must not pass them.
+            synced_until = min(df["event_timestamp"].max(), load_started)
+            _set_last_sync_time(dataset, synced_until, watermark_key=watermark_key)
         else:
             logger.warning(
                 "Skipping watermark update due to %d sync error(s); "
@@ -215,6 +221,19 @@ def sync_all_mlflow_dataset_sources(
             dry_run=dry_run,
         )
     return results
+
+
+def load_mlflow_dataset_df(dataset: Any) -> pd.DataFrame:
+    """Return the dataset's records with the time each one was last updated.
+
+    Open source MLflow leaves that time out of ``to_df()``. ``to_dict()`` has it,
+    for the same loaded records in the same order.
+    """
+    df = dataset.to_df()
+    if "created_time" in df.columns and "last_update_time" not in df.columns:
+        records = dataset.to_dict()["records"]
+        df["last_update_time"] = [record["last_update_time"] for record in records]
+    return df
 
 
 def flatten_mlflow_dataset_df(
@@ -270,9 +289,10 @@ def flatten_mlflow_dataset_df(
         _expand_dict_column(df["tags"], flat, prefix="tag_")
 
     if "last_update_time" in df.columns:
-        flat["event_timestamp"] = pd.to_datetime(
-            df["last_update_time"], utc=True
-        ).tolist()
+        times = df["last_update_time"]
+        # Open source MLflow uses epoch milliseconds.
+        unit = "ms" if pd.api.types.is_numeric_dtype(times) else None
+        flat["event_timestamp"] = pd.to_datetime(times, unit=unit, utc=True).tolist()
     elif "create_time" in df.columns:
         flat["event_timestamp"] = pd.to_datetime(df["create_time"], utc=True).tolist()
     else:
@@ -413,16 +433,17 @@ def _get_last_sync_time(
         return None
 
 
-def _set_last_sync_time(dataset, watermark_key: str = WATERMARK_TAG_KEY) -> None:
+def _set_last_sync_time(
+    dataset, synced_until: datetime, watermark_key: str = WATERMARK_TAG_KEY
+) -> None:
     """Set the sync watermark tag on the MLflow dataset."""
     try:
         import mlflow.genai.datasets
 
-        now = datetime.now(timezone.utc).isoformat()
         if hasattr(dataset, "dataset_id"):
             mlflow.genai.datasets.set_dataset_tags(  # type: ignore[attr-defined]
                 dataset_id=dataset.dataset_id,
-                tags={watermark_key: now},
+                tags={watermark_key: synced_until.isoformat()},
             )
     except Exception as e:
         logger.warning("Failed to set sync watermark: %s", e)

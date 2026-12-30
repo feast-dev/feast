@@ -5,6 +5,7 @@ Run with: pytest --integration sdk/python/tests/integration/online_store/test_my
 
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -57,10 +58,10 @@ def _entity_key(driver_id=1001):
     return entity_key
 
 
-def _row(event_ts, trips):
+def _row(event_ts, trips, driver_id=1001):
     val = ValueProto()
     val.int64_val = trips
-    return (_entity_key(), {"trips_today": val}, event_ts, event_ts)
+    return (_entity_key(driver_id), {"trips_today": val}, event_ts, event_ts)
 
 
 @pytest.mark.integration
@@ -84,7 +85,15 @@ class TestMySQLOnlineWrite:
             dialect="pymysql",
         ).with_exposed_ports(3306)
         self.container.start()
-        self.config = RepoConfig(
+        self.config = self._make_config()
+        self.store = MySQLOnlineStore()
+        self.fv = _make_feature_view()
+        self.store.update(self.config, [], [self.fv], [], [], False)
+        yield
+        self.container.stop()
+
+    def _make_config(self, batch_write=False):
+        return RepoConfig(
             project="test_project",
             provider="local",
             online_store=MySQLOnlineStoreConfig(
@@ -94,15 +103,11 @@ class TestMySQLOnlineWrite:
                 user="root",
                 password="testpass",  # pragma: allowlist secret
                 database="feast",
+                batch_write=batch_write,
             ),
             registry=RegistryConfig(path="/tmp/test_mysql_write_registry.pb"),
             entity_key_serialization_version=3,
         )
-        self.store = MySQLOnlineStore()
-        self.fv = _make_feature_view()
-        self.store.update(self.config, [], [self.fv], [], [], False)
-        yield
-        self.container.stop()
 
     def _write(self, *rows):
         self.store.online_write_batch(self.config, self.fv, list(rows), None)
@@ -157,3 +162,33 @@ class TestMySQLOnlineWrite:
         time.sleep(3)
 
         assert self._read() == (_naive(NOW), 2)
+
+    def test_concurrent_reads_return_their_own_rows(self):
+        drivers = range(1, 21)
+        self._write(*(_row(NOW, driver * 10, driver) for driver in drivers))
+
+        def read(driver):
+            _, values = self.store.online_read(
+                self.config, self.fv, [_entity_key(driver)], ["trips_today"]
+            )[0]
+            return values["trips_today"].int64_val
+
+        asked = list(drivers) * 20
+        with ThreadPoolExecutor(8) as pool:
+            assert list(pool.map(read, asked)) == [driver * 10 for driver in asked]
+
+    def test_batch_write_store_reads_what_another_thread_wrote(self):
+        self._write(_row(NOW - timedelta(hours=5), 1))
+        # With batch_write, connections don't autocommit.
+        batch_config = self._make_config(batch_write=True)
+
+        def read():
+            _, values = self.store.online_read(
+                batch_config, self.fv, [_entity_key()], ["trips_today"]
+            )[0]
+            return values["trips_today"].int64_val
+
+        with ThreadPoolExecutor(1) as reader:
+            assert reader.submit(read).result() == 1
+            self._write(_row(NOW, 2))
+            assert reader.submit(read).result() == 2
