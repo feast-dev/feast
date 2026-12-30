@@ -33,6 +33,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from pydantic import StrictStr, model_validator
 
 from feast import Entity, FeatureView, RepoConfig, utils
+from feast.aggregation.tiling.tile_store import TILE_END_JOIN_KEY
 from feast.errors import FeastExtrasDependencyImportError
 from feast.infra.key_encoding_utils import serialize_entity_key
 from feast.infra.online_stores.helpers import (
@@ -65,6 +66,19 @@ def _versioned_fv_name(table: FeatureView, config: RepoConfig) -> str:
     return compute_versioned_name(
         table, config.registry.enable_online_feature_view_versioning
     )
+
+
+def _is_stale(entity_key: EntityKeyProto, nanos: int, latest_nanos: int) -> bool:
+    """Whether a row must be skipped because its key already has a row as recent.
+
+    An online tile keeps the end of its hop as event time each time more events are
+    merged into it, so a tile with the same event time replaces the stored one.
+    """
+    if not latest_nanos:
+        return False
+    if TILE_END_JOIN_KEY in entity_key.join_keys:
+        return nanos < latest_nanos
+    return nanos <= latest_nanos
 
 
 def _sequence_key_prefix(table: FeatureView, config: RepoConfig) -> bytes:
@@ -732,9 +746,11 @@ class RedisOnlineStore(OnlineStore):
             # of its event time.
             batch_latest_nanos: Dict[bytes, int] = {}
 
-            for redis_key_bin, prev_event_time, (_, values, timestamp, _) in zip(
-                keys, prev_event_timestamps, data
-            ):
+            for (
+                redis_key_bin,
+                prev_event_time,
+                (entity_key, values, timestamp, _),
+            ) in zip(keys, prev_event_timestamps, data):
                 # Convert incoming timestamp to millisecond-aware datetime
                 aware_ts = utils.make_tzaware(timestamp)
                 # Build protobuf timestamp with nanos
@@ -752,8 +768,8 @@ class RedisOnlineStore(OnlineStore):
                 latest_seen_nanos = max(
                     prev_total_nanos, batch_latest_nanos.get(redis_key_bin, 0)
                 )
-                # Skip only if older OR exact same instant
-                if latest_seen_nanos and new_total_nanos <= latest_seen_nanos:
+                # Skip only if older OR exact same instant (tiles: only if older)
+                if _is_stale(entity_key, new_total_nanos, latest_seen_nanos):
                     if progress:
                         progress(1)
                     continue
@@ -839,9 +855,11 @@ class RedisOnlineStore(OnlineStore):
         batch_latest_nanos: Dict[bytes, int] = {}
 
         async with client.pipeline(transaction=False) as pipe:
-            for redis_key_bin, prev_event_time, (_, values, timestamp, _) in zip(
-                keys, prev_event_timestamps, data
-            ):
+            for (
+                redis_key_bin,
+                prev_event_time,
+                (entity_key, values, timestamp, _),
+            ) in zip(keys, prev_event_timestamps, data):
                 aware_ts = utils.make_tzaware(timestamp)
                 ts = Timestamp()
                 ts.FromDatetime(aware_ts)
@@ -855,7 +873,7 @@ class RedisOnlineStore(OnlineStore):
                 latest_seen_nanos = max(
                     prev_total_nanos, batch_latest_nanos.get(redis_key_bin, 0)
                 )
-                if latest_seen_nanos and new_total_nanos <= latest_seen_nanos:
+                if _is_stale(entity_key, new_total_nanos, latest_seen_nanos):
                     if progress:
                         progress(1)
                     continue
