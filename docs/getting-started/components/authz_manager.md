@@ -151,7 +151,8 @@ A Microsoft Entra ID (Azure AD) client-credentials (app-only) token has no user 
 
 #### Server-Side Configuration
 
-The server requires `auth_discovery_url` and `client_id` to validate incoming JWT tokens via JWKS:
+The server requires `auth_discovery_url` and `client_id` to validate incoming JWT tokens via JWKS. It reads `jwks_uri` from the discovery document. The Feast SDK uses `token_endpoint` when configured to obtain a token from the provider.
+
 ```yaml
 project: my-project
 auth:
