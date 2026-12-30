@@ -2017,6 +2017,39 @@ def test_metrics_recently_visited_user_isolation(fastapi_test_app):
         assert visit["user"] == "anonymous"
 
 
+def test_metrics_recently_visited_all_projects_keeps_newest():
+    """Without a project, the newest visits across projects are kept."""
+    import json
+
+    from fastapi import FastAPI
+
+    from feast.api.registry.rest.metrics import get_metrics_router
+
+    def visit(project, day):
+        return {"project": project, "timestamp": f"2026-01-0{day}T00:00:00"}
+
+    # Visits of each project are stored oldest first
+    stored = {
+        "p1": [visit("p1", 1), visit("p1", 3), visit("p1", 5)],
+        "p2": [visit("p2", 2), visit("p2", 4), visit("p2", 6)],
+    }
+    server = MagicMock()
+    server.recent_visits_limit = 3
+    server.registry.get_project_metadata.side_effect = lambda project, key: json.dumps(
+        stored[project]
+    )
+
+    app = FastAPI()
+    app.include_router(get_metrics_router(MagicMock(), server=server))
+    projects = {"projects": [{"spec": {"name": "p1"}}, {"spec": {"name": "p2"}}]}
+    with patch("feast.api.registry.rest.metrics.grpc_call", return_value=projects):
+        response = TestClient(app).get("/metrics/recently_visited")
+
+    assert response.status_code == 200
+    timestamps = [v["timestamp"][:10] for v in response.json()["visits"]]
+    assert timestamps == ["2026-01-06", "2026-01-05", "2026-01-04"]
+
+
 def test_metrics_popular_tags_via_rest(fastapi_test_app):
     """Test the /metrics/popular_tags endpoint."""
     response = fastapi_test_app.get("/metrics/popular_tags?project=demo_project")

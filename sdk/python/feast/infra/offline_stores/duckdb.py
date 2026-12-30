@@ -30,6 +30,7 @@ from feast.data_source import DataSource
 from feast.errors import SavedDatasetLocationAlreadyExists
 from feast.feature_logging import LoggingConfig, LoggingSource
 from feast.feature_view import FeatureView
+from feast.infra.offline_stores.delta_utils import get_delta_storage_options
 from feast.infra.offline_stores.file_source import FileSource
 from feast.infra.offline_stores.ibis import (
     get_historical_features_ibis,
@@ -348,28 +349,26 @@ def _write_data_source(
             new_table = pyarrow.concat_tables([table, prev_table])
             ibis.memtable(new_table).to_parquet(resolved_path)
     elif isinstance(data_source.file_format, DeltaFormat):
-        storage_options = {
-            "AWS_ENDPOINT_URL": str(data_source.s3_endpoint_override),
-        }
+        delta_storage_options = get_delta_storage_options(data_source) or None
 
         if mode == "append":
             from deltalake import DeltaTable
 
             prev_schema = (
-                DeltaTable(resolved_path, storage_options=storage_options)
+                DeltaTable(resolved_path, storage_options=delta_storage_options)
                 .schema()
                 .to_pyarrow()
             )
             table = table.cast(ibis.Schema.from_pyarrow(prev_schema))
             write_mode = "append"
         elif mode == "overwrite":
-            write_mode = (
-                "overwrite"
-                if allow_overwrite and os.path.exists(resolved_path)
-                else "error"
-            )
+            # "overwrite" also creates a missing table, so the table does not have to
+            # be looked up first (os.path.exists is always False for an s3:// uri).
+            write_mode = "overwrite" if allow_overwrite else "error"
 
-        table.to_delta(resolved_path, mode=write_mode, storage_options=storage_options)
+        table.to_delta(
+            resolved_path, mode=write_mode, storage_options=delta_storage_options
+        )
 
 
 # ------------------------------------------------------------------ #
@@ -535,31 +534,36 @@ def _duckdb_categorical_stats(
     q_col = _duckdb_quote_ident(col_name)
 
     tw = _duckdb_ts_where(ts_filter)
+    # LEFT JOIN from the counts, so that a column with no values at all still returns a
+    # row. Grouping alone returns none, which reported an all-null feature as 0% null.
     query = (
         f"WITH filtered AS ("
-        f"  SELECT * FROM {from_expr} AS _src WHERE {tw}"
+        f"  SELECT {q_col} AS value FROM {from_expr} AS _src WHERE {tw}"
+        f"), counts AS ("
+        f"  SELECT COUNT(*) AS row_count, "
+        f"    COUNT(*) - COUNT(value) AS null_count, "
+        f"    COUNT(DISTINCT value) AS unique_count "
+        f"  FROM filtered"
+        f"), top_values AS ("
+        f"  SELECT CAST(value AS VARCHAR) AS value, COUNT(*) AS cnt "
+        f"  FROM filtered WHERE value IS NOT NULL "
+        f"  GROUP BY filtered.value ORDER BY cnt DESC LIMIT {int(top_n)}"
         f") "
-        f"SELECT "
-        f"  (SELECT COUNT(*) FROM filtered) AS row_count, "
-        f"  (SELECT COUNT(*) - COUNT({q_col}) FROM filtered) AS null_count, "
-        f"  (SELECT COUNT(DISTINCT {q_col}) FROM filtered "
-        f"   WHERE {q_col} IS NOT NULL) AS unique_count, "
-        f"  CAST({q_col} AS VARCHAR) AS value, COUNT(*) AS cnt "
-        f"FROM filtered WHERE {q_col} IS NOT NULL "
-        f"GROUP BY {q_col} "
-        f"ORDER BY cnt DESC LIMIT {int(top_n)}"
+        f"SELECT row_count, null_count, unique_count, value, cnt "
+        f"FROM counts LEFT JOIN top_values ON TRUE "
+        f"ORDER BY cnt DESC"
     )
 
     rows = conn.execute(query).fetchall()
 
-    if not rows:
+    if not rows or rows[0][0] == 0:
         return empty_categorical_metric(col_name)
 
     row_count = rows[0][0]
     null_count = rows[0][1]
     unique_count = rows[0][2]
 
-    top_entries = [{"value": r[3], "count": r[4]} for r in rows]
+    top_entries = [{"value": r[3], "count": r[4]} for r in rows if r[3] is not None]
     top_total = sum(e["count"] for e in top_entries)
     other_count = (row_count - null_count) - top_total
 

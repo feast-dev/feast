@@ -663,7 +663,11 @@ class IbisRetrievalJob(RetrievalJob):
     def to_remote_storage(self) -> List[str]:
         path = self.staging_location + f"/{str(uuid.uuid4())}"
 
-        storage_options = {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+        storage_options = (
+            {"AWS_ENDPOINT_URL": self.staging_location_endpoint_override}
+            if self.staging_location_endpoint_override
+            else None
+        )
 
         self.table.to_delta(path, storage_options=storage_options)
 
