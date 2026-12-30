@@ -422,6 +422,24 @@ def test_oidc_malformed_jwks_uri(
     mock_connect.assert_not_called()
 
 
+@patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
+@patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
+def test_oidc_jwks_lookup_value_error(
+    mock_discovery, mock_signing_key, oidc_config, rsa_keypair
+):
+    mock_discovery.return_value = {"jwks_uri": "https://idp.example.com/keys"}
+    lookup_error = ValueError("Invalid request metadata")
+    mock_signing_key.side_effect = lookup_error
+    parser = OidcTokenParser(auth_config=oidc_config)
+    token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})
+
+    for _ in range(2):
+        with pytest.raises(AuthenticationError, match=r"^Invalid token\.$") as error:
+            asyncio.run(parser.user_details_from_access_token(token))
+        assert error.value.__cause__ is lookup_error
+    assert mock_signing_key.call_count == 2
+
+
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
