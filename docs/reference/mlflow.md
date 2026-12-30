@@ -550,6 +550,8 @@ feast mlflow sync-dataset --feature-view eval_records --field-mapping mapping.js
 
 When `--feature-view` is omitted, syncs all FeatureViews whose source is `MlflowDatasetSource`. Supports incremental sync (default) via watermark tags and full refresh via `--full-refresh`.
 
+An incremental sync writes the records that were created or updated in MLflow since the last sync of the same view. The time of that sync is kept in a tag on the MLflow dataset, one for each project and view. If two deployments use the same project name and sync the same dataset, give each its own `watermark_key` under `mlflow.dataset_sync` in `feature_store.yaml`.
+
 #### `feast mlflow preview-dataset`
 
 Preview flattened records from an MLflow GenAI Dataset:

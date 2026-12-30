@@ -915,11 +915,26 @@ class MonitoringService:
         config = self._store.config
 
         if set_baseline:
-            offline_store.clear_monitoring_baseline(
-                config=config,
-                project=project,
-                feature_view_name=feature_view.name,
+            # Only replace the baselines that are saved below: the features of the
+            # view that were not computed keep theirs.
+            computed = {m["feature_name"] for m in metrics_list}
+            monitored = {
+                f.name
+                for f in feature_view.features
+                if MetricsCalculator.classify_feature(f.dtype) is not None
+            }
+            # One statement for the whole view where possible: each is a table
+            # update in a warehouse.
+            to_clear: List[Optional[str]] = (
+                [None] if monitored <= computed else sorted(computed)
             )
+            for feature_name in to_clear:
+                offline_store.clear_monitoring_baseline(
+                    config=config,
+                    project=project,
+                    feature_view_name=feature_view.name,
+                    feature_name=feature_name,
+                )
 
         for m in metrics_list:
             m["project_id"] = project
