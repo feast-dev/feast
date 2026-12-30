@@ -971,3 +971,68 @@ def test_get_online_features_serves_non_finite_float(store_and_client, non_finit
     assert body["results"][ix]["values"] == [
         "Infinity" if non_finite > 0 else "-Infinity"
     ]
+
+
+SEARCH_BODY = {"features": ["docs:text"], "query": [0.1, 0.2], "top_k": 2}
+SEARCH_FILTER = {"type": "eq", "key": "tenant", "value": "acme"}
+
+
+@pytest.mark.parametrize("path", ["/search", "/retrieve-online-documents"])
+@pytest.mark.parametrize("version", [{}, {"api_version": 1}])
+@pytest.mark.parametrize(
+    "field, value", [("filters", SEARCH_FILTER), ("query_string", "refunds")]
+)
+def test_search_version_1_rejects_version_2_fields(
+    path, version, field, value, mock_fs_factory
+):
+    fs = mock_fs_factory()
+
+    response = TestClient(get_app(fs)).post(
+        path, json={**SEARCH_BODY, **version, field: value}
+    )
+
+    assert response.status_code == 422
+    assert f"'{field}' requires 'api_version': 2" in response.text
+    fs.retrieve_online_documents.assert_not_called()
+
+
+def test_search_version_2_passes_filters_and_query_string(mock_fs_factory):
+    fs = mock_fs_factory()
+    fs.retrieve_online_documents_v2.return_value = OnlineResponse(
+        GetOnlineFeaturesResponse(results=[])
+    )
+
+    response = TestClient(get_app(fs)).post(
+        "/search",
+        json={
+            **SEARCH_BODY,
+            "api_version": 2,
+            "filters": SEARCH_FILTER,
+            "query_string": "refunds",
+        },
+    )
+
+    assert response.status_code == 200
+    kwargs = fs.retrieve_online_documents_v2.call_args.kwargs
+    assert kwargs["filters"].model_dump() == SEARCH_FILTER
+    assert kwargs["query_string"] == "refunds"
+
+
+def test_search_version_1_accepts_null_version_2_fields(mock_fs_factory):
+    fs = mock_fs_factory()
+    fs.retrieve_online_documents.return_value = OnlineResponse(
+        GetOnlineFeaturesResponse(results=[])
+    )
+
+    response = TestClient(get_app(fs)).post(
+        "/search",
+        json={
+            **SEARCH_BODY,
+            "distance_metric": "L2",
+            "filters": None,
+            "query_string": None,
+        },
+    )
+
+    assert response.status_code == 200
+    fs.retrieve_online_documents.assert_called_once()
