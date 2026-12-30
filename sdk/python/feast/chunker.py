@@ -133,6 +133,11 @@ class TextChunker(BaseChunker):
                 f"chunk_overlap ({self.config.chunk_overlap}) must be less than "
                 f"chunk_size ({self.config.chunk_size})"
             )
+        if self.config.chunk_size < self.config.min_chunk_size:
+            raise ValueError(
+                f"min_chunk_size ({self.config.min_chunk_size}) must not be greater "
+                f"than chunk_size ({self.config.chunk_size})"
+            )
 
         start = 0
         hit_char_limit = False

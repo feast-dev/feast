@@ -128,6 +128,27 @@ class TestTextChunker:
 
         assert chunks == []
 
+    def test_min_chunk_size_greater_than_chunk_size_raises(self):
+        """No full chunk could reach min_chunk_size, so most text would be lost."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=20)
+        text = " ".join([f"w{i}" for i in range(100)])
+
+        with pytest.raises(ValueError, match="min_chunk_size"):
+            TextChunker(config=config).load_parse_and_chunk(
+                source=text, source_id="doc1", source_column="text"
+            )
+
+    def test_min_chunk_size_equal_to_chunk_size_is_allowed(self):
+        """Full chunks are kept when both sizes are the same."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=10)
+        text = " ".join([f"w{i}" for i in range(25)])
+
+        chunks = TextChunker(config=config).load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert [len(c["text"].split()) for c in chunks] == [10, 10]
+
     def test_max_chunk_chars_keeps_all_words(self):
         """A chunk that reaches max_chunk_chars continues in the next chunk."""
         config = ChunkingConfig(
