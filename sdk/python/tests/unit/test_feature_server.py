@@ -1018,7 +1018,8 @@ def test_search_version_2_passes_filters_and_query_string(mock_fs_factory):
     assert kwargs["query_string"] == "refunds"
 
 
-def test_search_version_1_accepts_null_version_2_fields(mock_fs_factory):
+@pytest.mark.parametrize("query_string", [None, ""])
+def test_search_version_1_accepts_empty_version_2_fields(query_string, mock_fs_factory):
     fs = mock_fs_factory()
     fs.retrieve_online_documents.return_value = OnlineResponse(
         GetOnlineFeaturesResponse(results=[])
@@ -1030,7 +1031,7 @@ def test_search_version_1_accepts_null_version_2_fields(mock_fs_factory):
             **SEARCH_BODY,
             "distance_metric": "L2",
             "filters": None,
-            "query_string": None,
+            "query_string": query_string,
         },
     )
 

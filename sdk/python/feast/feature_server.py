@@ -198,7 +198,7 @@ class GetOnlineDocumentsRequest(BaseModel):
         # documents that the caller asked to leave out.
         if self.api_version != 2:
             for name in ("filters", "query_string"):
-                if getattr(self, name) is not None:
+                if getattr(self, name):
                     raise ValueError(f"'{name}' requires 'api_version': 2")
         return self
 
