@@ -338,6 +338,52 @@ class TestMultiModalEmbedder:
 
         assert embedder.get_embedding_dim("image") == 768
 
+    def test_image_embed_with_clip_model(self):
+        """Image embeddings are the normalized CLIP projections, one per image."""
+        torch = pytest.importorskip("torch")
+        transformers = pytest.importorskip("transformers")
+        tiny = {
+            "hidden_size": 8,
+            "intermediate_size": 8,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+        }
+        model = transformers.CLIPModel(
+            transformers.CLIPConfig(
+                text_config=tiny,
+                vision_config={**tiny, "image_size": 4, "patch_size": 2},
+                projection_dim=6,
+            )
+        ).eval()
+        images = torch.rand(3, 3, 4, 4)
+        embedder = MultiModalEmbedder(config=EmbeddingConfig(batch_size=2))
+        embedder._image_model = model
+        embedder._image_processor = lambda images, return_tensors: {
+            "pixel_values": torch.stack(images)
+        }
+
+        result = embedder.embed(list(images), "image")
+
+        projected = model.visual_projection(model.vision_model(images).pooler_output)
+        expected = torch.nn.functional.normalize(projected, dim=-1).detach().numpy()
+        assert result.shape == (3, 6)
+        np.testing.assert_allclose(result, expected, atol=1e-5)
+
+    def test_image_embed_with_tensor_features(self):
+        """Before transformers 5, get_image_features returns the tensor itself."""
+        torch = pytest.importorskip("torch")
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            get_image_features=lambda pixel_values: pixel_values
+        )
+        embedder._image_processor = lambda images, return_tensors: {
+            "pixel_values": torch.tensor(images)
+        }
+
+        result = embedder.embed([[3.0, 4.0]], "image")
+
+        np.testing.assert_allclose(result, [[0.6, 0.8]], atol=1e-6)
+
     def test_image_embed_empty_inputs_without_loaded_model(self):
         """Empty image input list returns an empty 2D float32 array without loading the CLIP model."""
         embedder = MultiModalEmbedder()
