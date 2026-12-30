@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pymysql.err import OperationalError
 
 from feast import Entity, FeatureView
 from feast.field import Field
@@ -91,7 +92,7 @@ class TestMySQLOnlineWrite:
         yield
         self.container.stop()
 
-    def _make_config(self, batch_write=False):
+    def _make_config(self, batch_write=False, **online_store):
         return RepoConfig(
             project="test_project",
             provider="local",
@@ -103,6 +104,7 @@ class TestMySQLOnlineWrite:
                 password="testpass",  # pragma: allowlist secret
                 database="feast",
                 batch_write=batch_write,
+                **online_store,
             ),
             registry=RegistryConfig(path="/tmp/test_mysql_write_registry.pb"),
             entity_key_serialization_version=3,
@@ -160,6 +162,26 @@ class TestMySQLOnlineWrite:
             cur.execute("SET SESSION wait_timeout = 1")
         time.sleep(3)
 
+        assert self._read() == (_naive(NOW), 2)
+
+    def test_read_fails_in_time_when_the_server_stops_answering(self):
+        self._write(_row(NOW, 2))
+        self.config = self._make_config(read_timeout=2)
+        self.store = MySQLOnlineStore()
+        assert self._read() == (_naive(NOW), 2)
+
+        # The connection stays open, but nothing answers.
+        container = self.container.get_wrapped_container()
+        container.pause()
+        try:
+            started = time.monotonic()
+            with pytest.raises(OperationalError):
+                self._read()
+            waited = time.monotonic() - started
+        finally:
+            container.unpause()
+
+        assert waited < 10
         assert self._read() == (_naive(NOW), 2)
 
     def test_concurrent_reads_return_their_own_rows(self):

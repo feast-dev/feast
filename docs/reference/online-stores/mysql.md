@@ -31,6 +31,21 @@ The full set of configuration options is available in [MySQLOnlineStoreConfig](h
 ## Connections
 Each thread that uses the store opens its own MySQL connection. The Python feature server reads from a pool of up to 40 threads per worker, so allow for up to 40 connections per worker in MySQL's `max_connections`.
 
+## Timeouts
+By default, a call waits without a limit if MySQL stops answering while the connection stays open. Set `read_timeout` and `write_timeout`, in seconds, to make it fail instead:
+
+{% code title="feature_store.yaml" %}
+```yaml
+online_store:
+    type: mysql
+    host: DB_HOST
+    read_timeout: 5
+    write_timeout: 5
+```
+{% endcode %}
+
+`read_timeout` also limits how long MySQL may take to answer a write, so choose a value above your slowest write. On a connection that was used before, a call can take up to twice this time, because the store first checks the connection and then connects again.
+
 ## Batch write mode
 By default, the MySQL online store performs row-by-row insert and commit for each feature record. While this ensures per-record atomicity, it can lead to significant overhead on write operations — especially on distributed SQL databases (for example, TiDB, which is MySQL-compatible and uses a consensus protocol).
 

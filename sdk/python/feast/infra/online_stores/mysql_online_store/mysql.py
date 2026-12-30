@@ -35,6 +35,12 @@ class MySQLOnlineStoreConfig(FeastConfigBaseModel):
     batch_write: Optional[bool] = False
     batch_size: Optional[int] = None
 
+    read_timeout: Optional[int] = None
+    """Seconds to wait for data from MySQL before a call fails. Default: no limit."""
+
+    write_timeout: Optional[int] = None
+    """Seconds to wait to send data to MySQL before a call fails. Default: no limit."""
+
 
 class MySQLOnlineStore(OnlineStore):
     """
@@ -62,6 +68,8 @@ class MySQLOnlineStore(OnlineStore):
                 database=online_store_config.database or "feast",
                 port=online_store_config.port or 3306,
                 autocommit=(not online_store_config.batch_write),
+                read_timeout=online_store_config.read_timeout,
+                write_timeout=online_store_config.write_timeout,
             )
             self._local.conn = conn
         else:
