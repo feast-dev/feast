@@ -70,7 +70,12 @@ class OidcTokenParser(TokenParser):
                     )
                 # Use the same parser as PyJWKClient so malformed discovery
                 # URIs are handled here alongside other discovery errors.
-                urlparse(jwks_url)
+                parsed_url = urlparse(jwks_url)
+                request_target = parsed_url.path + parsed_url.params + parsed_url.query
+                if not request_target.isascii():
+                    raise ValueError(
+                        "OIDC jwks_uri requires percent-encoded non-ASCII path and query characters"
+                    )
             except Exception as e:
                 if self._is_ssl_error(e):
                     logger.error(

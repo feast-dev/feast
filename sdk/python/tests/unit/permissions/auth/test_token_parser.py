@@ -378,19 +378,20 @@ def test_oidc_missing_or_invalid_jwks_uri(
         asyncio.run(parser.user_details_from_access_token(token))
 
 
-@patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
+@pytest.mark.parametrize("jwks_uri", ["https://[bad/keys", "https://idp.invalid/clés"])
+@patch("socket.create_connection", side_effect=AssertionError("Unexpected connection"))
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
 def test_oidc_malformed_jwks_uri(
-    mock_discovery, mock_signing_key, oidc_config, rsa_keypair
+    mock_discovery, mock_connect, jwks_uri, oidc_config, rsa_keypair
 ):
-    mock_discovery.return_value = {"jwks_uri": "https://[bad/keys"}
+    mock_discovery.return_value = {"jwks_uri": jwks_uri}
     parser = OidcTokenParser(auth_config=oidc_config)
     token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})
 
     for _ in range(2):
         with pytest.raises(AuthenticationError, match="Invalid token"):
             asyncio.run(parser.user_details_from_access_token(token))
-    mock_signing_key.assert_not_called()
+    mock_connect.assert_not_called()
 
 
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
