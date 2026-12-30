@@ -2,6 +2,7 @@ import logging
 import os
 import ssl
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from kubernetes.client import AuthenticationV1Api
@@ -67,6 +68,9 @@ class OidcTokenParser(TokenParser):
                     raise ValueError(
                         "OIDC discovery document requires a nonempty jwks_uri"
                     )
+                # Use the same parser as PyJWKClient so malformed discovery
+                # URIs are handled here alongside other discovery errors.
+                urlparse(jwks_url)
             except Exception as e:
                 if self._is_ssl_error(e):
                     logger.error(
