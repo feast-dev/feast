@@ -378,7 +378,15 @@ def test_oidc_missing_or_invalid_jwks_uri(
         asyncio.run(parser.user_details_from_access_token(token))
 
 
-@pytest.mark.parametrize("jwks_uri", ["https://[bad/keys", "https://idp.invalid/clés"])
+@pytest.mark.parametrize(
+    "jwks_uri",
+    [
+        "https://[bad/keys",
+        "https://idp.invalid/clés",
+        "https://例.invalid/keys",
+        "https://%E4%BE%8B.invalid/keys",
+    ],
+)
 @patch("socket.create_connection", side_effect=AssertionError("Unexpected connection"))
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
 def test_oidc_malformed_jwks_uri(

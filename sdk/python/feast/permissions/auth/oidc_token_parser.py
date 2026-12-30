@@ -70,12 +70,7 @@ class OidcTokenParser(TokenParser):
                     )
                 # Use the same parser as PyJWKClient so malformed discovery
                 # URIs are handled here alongside other discovery errors.
-                parsed_url = urlparse(jwks_url)
-                request_target = parsed_url.path + parsed_url.params + parsed_url.query
-                if not request_target.isascii():
-                    raise ValueError(
-                        "OIDC jwks_uri requires percent-encoded non-ASCII path and query characters"
-                    )
+                urlparse(jwks_url)
             except Exception as e:
                 if self._is_ssl_error(e):
                     logger.error(
@@ -172,7 +167,12 @@ class OidcTokenParser(TokenParser):
         metadata (e.g. Entra ID v1.0 tokens validated against a v2.0
         discovery document).
         """
-        signing_key = self._get_jwks_client().get_signing_key_from_jwt(access_token)
+        jwks_client = self._get_jwks_client()
+        try:
+            signing_key = jwks_client.get_signing_key_from_jwt(access_token)
+        except UnicodeEncodeError as e:
+            logger.error("OIDC JWKS request could not be encoded: %s", e)
+            raise AuthenticationError("Invalid token.") from e
         expected_audience = self._auth_config.audience
         expected_issuer = self._auth_config.issuer
         return jwt.decode(
