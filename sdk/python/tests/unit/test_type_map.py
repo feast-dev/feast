@@ -882,6 +882,40 @@ class TestMapArrowTypeSupport:
         upload builds CREATE TABLE from these names."""
         assert arrow_to_pg_type(str(arrow_type)) == expected
 
+    @staticmethod
+    def _uploaded_column_type(values) -> str:
+        """The Arrow type the entity dataframe upload sees for a column."""
+        table = pyarrow.Table.from_pandas(pd.DataFrame({"col": values}))
+        return str(table.schema.field("col").type)
+
+    @pytest.mark.parametrize(
+        "values, expected",
+        [
+            ([["vip", "night"], ["new"]], "text[]"),
+            ([[np.float32(0.5)], [np.float32(1.5)]], "float[]"),
+            ([[b"a"], [b"b", b"c"]], "bytea[]"),
+            ([[pd.Timestamp("2026-01-01", tz="UTC")]], "timestamptz[]"),
+            ([[date(2026, 1, 1)]], "date[]"),
+            # The list types that were already supported keep their names.
+            ([[1, 2], [3]], "bigint[]"),
+            ([[0.5], [1.5]], "double precision[]"),
+            ([[True], [False]], "boolean[]"),
+            ([[pd.Timestamp("2026-01-01")]], "timestamp[]"),
+        ],
+    )
+    def test_arrow_to_pg_type_list_column_is_array_of_item_type(self, values, expected):
+        """A list column uploads as an array of its item's Postgres type, for
+        every scalar item type and not only int, bool, double and timestamp."""
+        assert arrow_to_pg_type(self._uploaded_column_type(values)) == expected
+
+    @pytest.mark.parametrize("values", [[[[1, 2]]], [[{"a": 1}]]])
+    def test_arrow_to_pg_type_rejects_nested_and_struct_lists(self, values):
+        """Lists of lists and of structs stay unsupported and name the whole type."""
+        arrow_type = self._uploaded_column_type(values)
+        with pytest.raises(ValueError) as error:
+            arrow_to_pg_type(arrow_type)
+        assert str(error.value) == f"Unsupported type: {arrow_type}"
+
     def test_arrow_to_pg_type_map(self):
         """Test that Arrow map type converts to Postgres jsonb."""
         assert arrow_to_pg_type("map<string, string>") == "jsonb"
