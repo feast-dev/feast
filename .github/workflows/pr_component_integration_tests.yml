@@ -46,9 +46,11 @@ jobs:
           - { backend: singlestore, task: test }
           - { backend: spark, task: test }
           - { backend: trino, task: test }
-          # Emulators only, so these two need no cloud credentials.
-          - { backend: aws, task: test-emulated }
-          - { backend: gcp, task: test-emulated }
+          - { backend: registration, task: test }
+          # Emulators and mocks only. Tests on real cloud services run in nightly-ci.yml.
+          - { backend: aws, task: test-local }
+          - { backend: gcp, task: test-local }
+          - { backend: snowflake, task: test-component }
     steps:
       - uses: actions/checkout@v4
         with:

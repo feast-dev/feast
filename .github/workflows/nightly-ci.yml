@@ -63,7 +63,7 @@ jobs:
         run: python infra/scripts/cleanup_ci.py
   integration-test-python:
     if: github.repository == 'feast-dev/feast'
-    needs: [check_date, cleanup_dynamo_tables]
+    needs: check_date
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -116,35 +116,18 @@ jobs:
   component-test:
     name: component-test (${{ matrix.backend }})
     if: github.repository == 'feast-dev/feast'
-    needs: [check_date, cleanup_dynamo_tables]
+    needs: check_date
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        backend: [ aws, gcp, cassandra, clickhouse, duckdb, elasticsearch, milvus, mongodb, mysql, postgres, qdrant, ray, redis, remote, scylladb, singlestore, spark, trino ]
+        backend: [ cassandra, clickhouse, duckdb, elasticsearch, milvus, mongodb, mysql, postgres, qdrant, ray, redis, registration, remote, scylladb, singlestore, spark, trino ]
     steps:
       - uses: actions/checkout@v4
         with:
           ref: master
           submodules: recursive
-      - name: Authenticate to Google Cloud
-        if: matrix.backend == 'gcp'
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.GCP_SA_KEY }}'
-      - name: Set up gcloud SDK
-        if: matrix.backend == 'gcp'
-        uses: google-github-actions/setup-gcloud@v2
-        with:
-          project_id: ${{ secrets.GCP_PROJECT_ID }}
-      - name: Set up AWS SDK
-        if: matrix.backend == 'aws'
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-west-2
       - name: Setup pixi
         uses: prefix-dev/setup-pixi@v0.10.0
         with:
@@ -153,3 +136,67 @@ jobs:
           cache: true
       - name: Run ${{ matrix.backend }} tests
         run: pixi run -e ${{ matrix.backend }}-tests test
+
+  # The only tests on real cloud services. They need secrets, so they run on master and never on PRs.
+  cloud-test:
+    name: cloud-test (${{ matrix.suite }})
+    if: github.repository == 'feast-dev/feast'
+    needs: [check_date, cleanup_dynamo_tables]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: aws, target: test-python-aws-integration }
+          - { suite: gcp, target: test-python-gcp-integration }
+          - { suite: registration, target: test-python-registration-ci }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          submodules: recursive
+          persist-credentials: false
+      - name: Authenticate to Google Cloud
+        if: matrix.suite != 'aws'
+        uses: 'google-github-actions/auth@v2'
+        with:
+          credentials_json: '${{ secrets.GCP_SA_KEY }}'
+      - name: Set up gcloud SDK
+        if: matrix.suite != 'aws'
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+      - name: Set up AWS SDK
+        if: matrix.suite != 'gcp'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-west-2
+      # Hadoop 3.4.2 calls Subject.getSubject(), which throws on Java 24+.
+      - name: Set up Java 17
+        if: matrix.suite == 'registration'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Cache Hadoop tarball
+        if: matrix.suite == 'registration'
+        uses: actions/cache@v4
+        with:
+          path: ~/hadoop-3.4.2.tar.gz
+          key: hadoop-3.4.2
+      - name: Install Hadoop dependencies
+        if: matrix.suite == 'registration'
+        run: make install-hadoop-dependencies-ci
+      - name: Setup pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          pixi-version: v0.87.0
+          environments: ${{ matrix.suite }}-tests
+          cache: true
+      - name: Run ${{ matrix.suite }} tests
+        run: make ${{ matrix.target }}
