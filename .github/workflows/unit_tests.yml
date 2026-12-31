@@ -86,31 +86,41 @@ jobs:
       - name: Minimize uv cache
         run: uv cache prune --ci
 
-  # Request one Mac and give each Python suite one pytest worker.
+  # One Python version on one Mac, since hosted Mac runners are scarce.
+  # The Linux jobs cover every supported version.
   unit-test-python-macos:
     runs-on: macos-15
     env:
       OS: macos-15
+      PYTHON: "3.11"
       UV_NO_SYNC: "1"
       RAY_DISABLE_RUNTIME_ENV_HOOK: "1"
       PYTHONDONTWRITEBYTECODE: "1"
-      PYTEST_UNIT_WORKERS: "1"
+      PYTEST_UNIT_WORKERS: "4"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           architecture: arm64
-          python-version: |
-            3.11
-            3.12
-            3.13
+          python-version: ${{ env.PYTHON }}
       - uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: false
+          enable-cache: true
       - name: Install system dependencies
         run: command -v make || brew install make
-      - name: Run concurrent Python unit suites
-        run: bash infra/scripts/test-python-macos.sh 3.11 3.12 3.13
+      - name: Install dependencies
+        run: |
+          UV_COMPILE_BYTECODE=1 make install-python-dependencies-ci
+          uv run --no-sync python -m compileall -q -j 0 sdk/python/feast
+      - name: Test Python
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          export PYSPARK_PYTHON="$PWD/.venv/bin/python"
+          export PYSPARK_DRIVER_PYTHON="$PYSPARK_PYTHON"
+          export PYTHONPATH="$PWD/sdk/python:$PWD/.venv/lib/python$PYTHON/site-packages"
+          make test-python-unit
+      - name: Minimize uv cache
+        run: uv cache prune --ci
 
   unit-test-go:
     runs-on: ubuntu-latest
