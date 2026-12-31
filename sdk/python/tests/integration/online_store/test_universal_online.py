@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
-from botocore.exceptions import BotoCoreError
 
 from feast import FeatureStore
 from feast.entity import Entity
@@ -533,24 +532,6 @@ async def test_async_online_retrieval_with_event_timestamps(
     await _do_async_retrieval_test(environment, universal_data_sources)
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-@pytest.mark.universal_online_stores
-async def test_async_online_retrieval_with_event_timestamps_dynamo(
-    dynamodb_local_environment,
-):
-    """Async online retrieval for DynamoDB with a credential-isolated environment.
-
-    Uses ``dynamodb_local_environment`` (its own DynamoDB Local container +
-    FileDataSourceCreator) so that dummy credentials are set before any boto
-    client is created.  This avoids the expired-STS-token problem that
-    occurs when aiobotocore lazily resolves credentials from the shared
-    environment in CI.
-    """
-    environment, universal_data_sources = dynamodb_local_environment
-    await _do_async_retrieval_test(environment, universal_data_sources)
-
-
 @pytest.mark.integration
 @pytest.mark.universal_online_stores
 def test_online_list_retrieval(environment, universal_data_sources):
@@ -631,7 +612,7 @@ def test_online_store_cleanup(environment, universal_data_sources):
     def eventually_apply() -> Tuple[None, bool]:
         try:
             fs.apply([simple_driver_fv])
-        except BotoCoreError:
+        except Exception:
             return None, False
 
         return None, True

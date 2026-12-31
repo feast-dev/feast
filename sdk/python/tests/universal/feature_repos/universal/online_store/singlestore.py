@@ -1,4 +1,3 @@
-import subprocess
 import time
 from typing import Dict
 
@@ -7,6 +6,29 @@ from testcontainers.core.container import DockerContainer
 from tests.universal.feature_repos.universal.online_store_creator import (
     OnlineStoreCreator,
 )
+
+
+def _create_database(port: int, timeout_secs: int = 120) -> None:
+    """Create the ``feast`` database once the server accepts connections."""
+    import singlestoredb
+
+    deadline = time.time() + timeout_secs
+    while True:
+        try:
+            conn = singlestoredb.connect(
+                host="localhost",
+                port=port,
+                user="root",
+                password="test",  # pragma: allowlist secret
+            )
+            break
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(2)
+    with conn.cursor() as cur:
+        cur.execute("CREATE DATABASE IF NOT EXISTS feast")
+    conn.close()
 
 
 class SingleStoreOnlineStoreCreator(OnlineStoreCreator):
@@ -27,10 +49,8 @@ class SingleStoreOnlineStoreCreator(OnlineStoreCreator):
 
     def create_online_store(self) -> Dict[str, str]:
         self.container.start()
-        time.sleep(30)
-        exposed_port = self.container.get_exposed_port("3306")
-        command = f"mysql -uroot -ptest -P {exposed_port} -e 'CREATE DATABASE feast;'"
-        subprocess.run(command, shell=True, check=True)
+        exposed_port = int(self.container.get_exposed_port(3306))
+        _create_database(exposed_port)
         return {
             "type": "singlestore",
             "user": "root",

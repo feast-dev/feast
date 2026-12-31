@@ -6,5 +6,7 @@ from tests.universal.feature_repos.universal.online_store.singlestore import (
 )
 
 FULL_REPO_CONFIGS = [
-    IntegrationTestRepoConfig(online_store_creator=SingleStoreOnlineStoreCreator),
+    IntegrationTestRepoConfig(
+        online_store="singlestore", online_store_creator=SingleStoreOnlineStoreCreator
+    ),
 ]

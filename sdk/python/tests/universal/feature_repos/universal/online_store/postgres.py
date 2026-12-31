@@ -30,6 +30,7 @@ class PostgresOnlineStoreCreator(OnlineStoreCreator):
             "password": "test!@#$%",
             "database": "test",
             "port": self.container.get_exposed_port(5432),
+            "sslmode": "disable",
         }
 
     def teardown(self):

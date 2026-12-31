@@ -38,7 +38,7 @@ If it spins up real infra (Redis, DynamoDB, BigQuery), it belongs in `integratio
 
 ```bash
 # Run a single test file
-python -m pytest sdk/python/tests/unit/infra/online_store/test_dynamodb_online_store.py -v
+python -m pytest sdk/python/tests/component/aws/test_dynamodb_online_store.py -v
 
 # Run a single test by name
 python -m pytest sdk/python/tests/unit/test_unit_feature_store.py -k "test_apply" -v
@@ -63,7 +63,7 @@ python -m pytest sdk/python/tests/integration/ -k "test_online_retrieval" -v -s
 ### Running a single test file fast (skip slow markers)
 
 ```bash
-python -m pytest sdk/python/tests/unit/infra/online_store/test_redis.py -v --no-header -q
+python -m pytest sdk/python/tests/component/redis/test_redis.py -v --no-header -q
 ```
 
 ---
@@ -72,7 +72,7 @@ python -m pytest sdk/python/tests/unit/infra/online_store/test_redis.py -v --no-
 
 ### Pattern: testing an online store
 
-Follow `sdk/python/tests/unit/infra/online_store/test_dynamodb_online_store.py` or `test_redis.py`.
+Follow `sdk/python/tests/component/aws/test_dynamodb_online_store.py` or `test_redis.py`.
 
 ```python
 import asyncio

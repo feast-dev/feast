@@ -15,7 +15,8 @@ class DatastoreOnlineStoreCreator(OnlineStoreCreator):
         super().__init__(project_name)
         self.container = (
             DockerContainer(
-                "gcr.io/google.com/cloudsdktool/cloud-sdk:380.0.0-emulators"
+                # Rolling tag: Google deletes old version tags, which breaks a pinned image.
+                "gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators"
             )
             .with_command(
                 "gcloud beta emulators datastore start --project test-project --host-port 0.0.0.0:8081"
@@ -27,7 +28,7 @@ class DatastoreOnlineStoreCreator(OnlineStoreCreator):
         self.container.start()
         log_string_to_wait_for = r"\[datastore\] Dev App Server is now running"
         wait_for_logs(
-            container=self.container, predicate=log_string_to_wait_for, timeout=10
+            container=self.container, predicate=log_string_to_wait_for, timeout=60
         )
         exposed_port = self.container.get_exposed_port("8081")
         os.environ[datastore.client.DATASTORE_EMULATOR_HOST] = f"0.0.0.0:{exposed_port}"

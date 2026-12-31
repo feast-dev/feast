@@ -19,8 +19,7 @@ class QdrantOnlineStoreCreator(OnlineStoreCreator):
         return {
             "host": self.container.get_container_host_ip(),
             "type": "qdrant",
-            "port": self.container.exposed_rest_port,
-            "vector_length": 2,
+            "port": int(self.container.exposed_rest_port),
             "similarity": "cosine",
         }
 

@@ -1,0 +1,60 @@
+name: pr-component-integration-tests
+# Per-backend runs that need no cloud credentials: every service is a local container or emulator.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - labeled
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  component-test:
+    name: component-test (${{ matrix.backend }})
+    if:
+      ((github.event.action == 'labeled' && (github.event.label.name == 'approved' || github.event.label.name == 'lgtm' || github.event.label.name == 'ok-to-test')) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ok-to-test') || contains(github.event.pull_request.labels.*.name, 'approved') || contains(github.event.pull_request.labels.*.name, 'lgtm')))) &&
+      github.event.pull_request.base.repo.full_name == 'feast-dev/feast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { backend: cassandra, task: test }
+          - { backend: clickhouse, task: test }
+          - { backend: elasticsearch, task: test }
+          - { backend: milvus, task: test }
+          - { backend: mongodb, task: test }
+          - { backend: mysql, task: test }
+          - { backend: postgres, task: test }
+          - { backend: qdrant, task: test }
+          - { backend: redis, task: test }
+          - { backend: remote, task: test }
+          - { backend: scylladb, task: test }
+          - { backend: singlestore, task: test }
+          - { backend: spark, task: test }
+          - { backend: trino, task: test }
+          # Emulators only, so these two need no cloud credentials.
+          - { backend: aws, task: test-emulated }
+          - { backend: gcp, task: test-emulated }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Setup pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          pixi-version: v0.87.0
+          environments: ${{ matrix.backend }}-tests
+          cache: true
+      - name: Run ${{ matrix.backend }} tests
+        run: pixi run -e ${{ matrix.backend }}-tests ${{ matrix.task }}

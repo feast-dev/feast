@@ -1,11 +1,27 @@
+import time
 from typing import Dict
 
+import requests
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.waiting_utils import wait_for_logs
 
 from tests.universal.feature_repos.universal.online_store_creator import (
     OnlineStoreCreator,
 )
+
+
+def wait_until_dynamodb_responds(port: int, timeout_secs: int = 30) -> None:
+    """Wait for an HTTP reply; the startup log line appears before the server is ready."""
+    deadline = time.time() + timeout_secs
+    while True:
+        try:
+            # Any status will do: an unsigned request is answered with a 400.
+            requests.get(f"http://localhost:{port}/", timeout=2)
+            return
+        except requests.exceptions.RequestException:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.2)
 
 
 class DynamoDBOnlineStoreCreator(OnlineStoreCreator):
@@ -24,6 +40,7 @@ class DynamoDBOnlineStoreCreator(OnlineStoreCreator):
             container=self.container, predicate=log_string_to_wait_for, timeout=10
         )
         exposed_port = self.container.get_exposed_port("8000")
+        wait_until_dynamodb_responds(exposed_port)
         return {
             "type": "dynamodb",
             "endpoint_url": f"http://localhost:{exposed_port}",

@@ -309,6 +309,25 @@ def start_test_local_server(repo_path: str, port: int):
     fs.serve(host="localhost", port=port)
 
 
+def _setup_or_stop_containers(e) -> None:
+    """Set up an environment; if that fails, stop whatever it already started.
+
+    pytest skips a fixture's teardown when its setup raises, which would leave the
+    store's container running for the rest of the session.
+    """
+    try:
+        e.setup()
+    except BaseException:
+        for creator in (e.online_store_creator, e.data_source_creator):
+            if creator is None:
+                continue
+            try:
+                creator.teardown()
+            except Exception:
+                logger.warning("Cleanup after failed setup also failed", exc_info=True)
+        raise
+
+
 @pytest.fixture
 def environment(request, worker_id):
     _skip_missing_universal_feature_repo_deps()
@@ -318,7 +337,7 @@ def environment(request, worker_id):
         fixture_request=request,
     )
 
-    e.setup()
+    _setup_or_stop_containers(e)
 
     if hasattr(e.data_source_creator, "mock_environ"):
         with mock.patch.dict(os.environ, e.data_source_creator.mock_environ):
@@ -339,7 +358,7 @@ def vectordb_environment(request, worker_id):
         entity_key_serialization_version=3,
     )
 
-    e.setup()
+    _setup_or_stop_containers(e)
 
     if hasattr(e.data_source_creator, "mock_environ"):
         with mock.patch.dict(os.environ, e.data_source_creator.mock_environ):
