@@ -1,7 +1,5 @@
 import click
-from sqlalchemy import create_engine
 
-from feast.infra.registry.sql import SqlRegistry, SqlRegistryConfig, metadata
 from feast.repo_config import load_repo_config
 from feast.repo_operations import cli_check_repo
 
@@ -27,6 +25,10 @@ def registry_create_schema(ctx: click.Context) -> None:
     collection, asset_type, format, metadata_location, asset_uuid columns and
     indexes) — create_all alone does not ALTER existing saved_datasets tables.
     """
+    from sqlalchemy import create_engine
+
+    from feast.infra.registry.sql import SqlRegistry, SqlRegistryConfig, metadata
+
     repo = ctx.obj["CHDIR"]
     fs_yaml_file = ctx.obj["FS_YAML_FILE"]
     cli_check_repo(repo, fs_yaml_file)
