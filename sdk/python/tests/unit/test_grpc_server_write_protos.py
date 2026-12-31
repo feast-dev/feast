@@ -1,6 +1,13 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pandas as pd
 import pytest
 
-from feast.infra.contrib.grpc_server import parse_typed
+from feast import Entity, FeatureStore, FeatureView, Field, FileSource, PushSource
+from feast.infra.contrib.grpc_server import GrpcFeatureServer, parse_typed
 from feast.protos.feast.serving.GrpcServer_pb2 import (
     PushRequest,
     WriteToOnlineStoreRequest,
@@ -12,6 +19,9 @@ from feast.protos.feast.types.Value_pb2 import (
     StringSet,
     Value,
 )
+from feast.repo_config import RepoConfig
+from feast.type_map import NULL_TIMESTAMP_INT_VALUE
+from feast.types import Int64, ValueType
 
 
 def test_push_request_string_features():
@@ -157,3 +167,85 @@ def test_parse_typed_map_val_unwrapped_to_python_dict():
     result = df["scores"].iloc[0]
     assert isinstance(result, dict)
     assert set(result.keys()) == {"x", "y"}
+
+
+def test_parse_typed_timestamp_and_integer() -> None:
+    seconds = 1785578400
+    df = parse_typed(
+        {
+            "timestamp": Value(unix_timestamp_val=seconds),
+            "integer": Value(int64_val=seconds),
+            "null_timestamp": Value(unix_timestamp_val=NULL_TIMESTAMP_INT_VALUE),
+        }
+    )
+    assert df["timestamp"].iloc[0] == datetime(2026, 8, 1, 10, tzinfo=timezone.utc)
+    assert df["integer"].iloc[0] == seconds
+    assert df["null_timestamp"].iloc[0] is None
+
+
+@pytest.mark.parametrize("endpoint", ["Push", "WriteToOnlineStore"])
+def test_write_timestamp_ordering(tmp_path: Path, endpoint: str) -> None:
+    instant = datetime(2026, 8, 1, 10, tzinfo=timezone.utc)
+    source_path = tmp_path / "rows.parquet"
+    pd.DataFrame({"driver_id": [1], "ts": [instant], "score": [12]}).to_parquet(
+        source_path, index=False
+    )
+    store = FeatureStore(
+        config=RepoConfig(
+            project="grpc_timestamps",
+            provider="local",
+            registry=str(tmp_path / "registry"),
+            offline_store="file",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            entity_key_serialization_version=3,
+        )
+    )
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    view = FeatureView(
+        name="stats",
+        entities=[entity],
+        schema=[Field(name="score", dtype=Int64)],
+        ttl=timedelta(days=7),
+        source=PushSource(
+            name="events",
+            batch_source=FileSource(path=str(source_path), timestamp_field="ts"),
+        ),
+    )
+    store.apply([entity, view])
+    server = GrpcFeatureServer(store, registry_ttl_sec=300)
+    context = Mock()
+
+    def write(features: dict[str, Any], typed: bool) -> None:
+        values = {"typed_features" if typed else "features": features}
+        if endpoint == "Push":
+            request = PushRequest(stream_feature_view="events", to="online", **values)
+        else:
+            request = WriteToOnlineStoreRequest(feature_view_name="stats", **values)
+        assert getattr(server, endpoint)(request, context).status
+
+    def read() -> tuple[int, int]:
+        result = store.get_online_features(
+            features=["stats:score"], entity_rows=[{"driver_id": 1}]
+        ).to_dict(include_event_timestamps=True)
+        return result["score"][0], result["score__ts"][0]
+
+    try:
+        write({"driver_id": "1", "ts": instant.isoformat(), "score": "10"}, False)
+        assert read() == (10, 1785578400)
+        for offset, score, expected in [
+            (60, 30, (30, 1785578460)),
+            (-60, 5, (30, 1785578460)),
+        ]:
+            write(
+                {
+                    "driver_id": Value(int64_val=1),
+                    "ts": Value(unix_timestamp_val=int(instant.timestamp()) + offset),
+                    "score": Value(int64_val=score),
+                },
+                True,
+            )
+            assert read() == expected
+        context.set_code.assert_not_called()
+    finally:
+        server._shuting_down = True
+        server._active_timer.cancel()
