@@ -4010,6 +4010,25 @@ class FeatureStore:
             allow_registry_cache=allow_registry_cache,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Raw events, tiled as in write_to_online_store. The tiles are merged into
+            # the stored ones under a lock, so run that in a thread rather than block
+            # the event loop.
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            await run_in_threadpool(
+                produce_tiles_for_feature_view,
+                self._get_provider().online_store,
+                self.config,
+                feature_view,
+                df,
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
