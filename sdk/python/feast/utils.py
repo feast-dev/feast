@@ -1377,11 +1377,15 @@ def _get_features(
                 for feature in projection.features
             ]
 
+        # A sync in another process changes what a model-backed service reads, and a
+        # registry refresh does not clear this cache.
+        allow_refs_cache = allow_cache and not _features.model
+
         # Create cache key for feature service resolution
         cache_key = f"{_features.name}:{project}:{hash(tuple(str(fv) for fv in _features.feature_view_projections))}"
 
         # Check cache first if caching is enabled and available
-        if allow_cache and hasattr(registry, "_feature_service_cache"):
+        if allow_refs_cache and hasattr(registry, "_feature_service_cache"):
             if cache_key in registry._feature_service_cache:
                 return registry._feature_service_cache[cache_key]
 
@@ -1412,7 +1416,7 @@ def _get_features(
 
         # Cache the result if caching is enabled and available
         if (
-            allow_cache
+            allow_refs_cache
             and hasattr(registry, "_feature_service_cache")
             and not feature_service_from_registry._detached
         ):
@@ -1746,8 +1750,12 @@ def _get_cached_request_context(
             tuple(features._pending_feature_refs),
             tuple(
                 (
+                    # Different views can share an alias, and features selected from
+                    # a view without a schema are only in desired_features.
+                    projection.name,
                     projection.name_to_use(),
                     tuple(projection.join_key_map.items()),
+                    tuple(projection.desired_features),
                     tuple(feature.name for feature in projection.features),
                 )
                 for projection in features.feature_view_projections
@@ -1771,6 +1779,15 @@ def _get_cached_request_context(
                 cached = _feature_resolution_cache.get(cache_key)
                 if cached is not None:
                     return cached
+
+    if isinstance(features, _FS) and features.model:
+        # Pick the model version once, so a registry refresh in between cannot mix
+        # the features of one version with the views of another.
+        applied = _resolve_feature_service(
+            registry, project, features, allow_cache=True
+        )
+        if applied.current_model_version:
+            features = applied.for_model_version(applied.current_model_version)
 
     ctx = _get_online_request_context(registry, project, features, full_feature_names)
 

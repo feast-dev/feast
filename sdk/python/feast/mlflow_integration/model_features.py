@@ -29,7 +29,15 @@ def to_model_metadata(feature_service: FeatureService) -> Dict[str, Any]:
 
     Data source details stay out: they belong to the feature store and can change
     during the model's lifetime.
+
+    Raises:
+        ModelFeaturesError: If there are no features to describe.
     """
+    if not any(p.features for p in feature_service.feature_view_projections):
+        raise ModelFeaturesError(
+            f"Feature service '{feature_service.name}' has no features to store in "
+            f"the model."
+        )
     return {
         MODEL_METADATA_KEY: {
             "format_version": _FORMAT_VERSION,
@@ -106,4 +114,8 @@ def projections_from_model_metadata(
         projection.desired_features = []
         projection.features = [fields[name] for name in entry["features"]]
         projections.append(projection)
+    if not any(projection.features for projection in projections):
+        raise ModelFeaturesError(
+            f"Model '{model_uri}' has an empty feature definition."
+        )
     return projections

@@ -346,6 +346,8 @@ feast feature-services sync
 `feast apply` syncs too. Feast stores the definitions in its own registry, so serving
 does not depend on MLflow. If a version cannot be read, or needs a feature that does not
 exist, the last good version stays in use: `sync` fails, and `apply` prints a warning.
+`apply` fails instead if you change what a service points to and the new model cannot be read,
+because the service would lose the features it serves now.
 
 **Request the version you have loaded.** During a rollout some servers still run the
 previous model, so they should name their version:

@@ -1290,9 +1290,16 @@ class FeatureStore:
                 *lvs_to_update,
             ]
         }
+        unreachable = (
+            self._model_registry_error()
+            if any(fs.model for fs in feature_services_to_update)
+            else None
+        )
         for feature_service in feature_services_to_update:
             if feature_service.model:
-                self._load_model_features_for_apply(feature_service, fvs_to_resolve_map)
+                self._load_model_features_for_apply(
+                    feature_service, fvs_to_resolve_map, unreachable
+                )
                 continue
             # Resolve string feature refs (e.g. "driver_stats@v2") before
             # inference. No-op for object-only services.
@@ -1300,6 +1307,15 @@ class FeatureStore:
                 self.project, self.registry, fvs_to_update=fvs_to_resolve_map
             )
             feature_service.infer_features(fvs_to_update=fvs_to_update_map)
+
+    def _model_registry_error(self) -> Optional[Exception]:
+        """Check once whether models can be read, instead of waiting for each one."""
+        if self.mlflow is not None:
+            try:
+                self.mlflow.check_connection()
+            except ConnectionError as e:
+                return e
+        return None
 
     def _load_model_features(
         self,
@@ -1323,13 +1339,18 @@ class FeatureStore:
         self,
         feature_service: FeatureService,
         feature_views: Dict[str, BaseFeatureView],
+        unreachable: Optional[Exception] = None,
     ) -> None:
         """Fill in a model-backed service that is defined in the feature repo.
 
         The repo only holds the pointer, so versions synced earlier are carried
         over. If the model cannot be read, applying still succeeds: the pointer may
         be created before the first model, and an MLflow outage must not block
-        unrelated changes or drop features that are being served.
+        unrelated changes.
+
+        Raises:
+            ModelFeatureSyncError: If the model cannot be read and the service, as it
+                is applied now, serves features that this definition would drop.
         """
         try:
             applied = self.registry.get_feature_service(
@@ -1343,9 +1364,22 @@ class FeatureStore:
             feature_service.feature_view_projections = applied.feature_view_projections
 
         try:
+            if unreachable is not None:
+                raise unreachable
             self._load_model_features(feature_service, feature_views)
         except Exception as e:
             kept = feature_service.current_model_version
+            if applied is not None and applied.feature_view_projections and not kept:
+                raise ModelFeatureSyncError(
+                    {
+                        feature_service.name: ValueError(
+                            f"it serves features now and would lose them, because "
+                            f"'{feature_service.model}' cannot be read. Apply this "
+                            f"change when the model can be read. Cause: {e}"
+                        )
+                    },
+                    {},
+                ) from e
             warnings.warn(
                 f"Could not read the features of '{feature_service.model}' for "
                 f"feature service '{feature_service.name}'; "
@@ -1383,9 +1417,12 @@ class FeatureStore:
 
         versions: Dict[str, Tuple[Optional[str], str]] = {}
         errors: Dict[str, Exception] = {}
+        unreachable = self._model_registry_error() if services else None
         for service in services:
             previous = service.current_model_version
             try:
+                if unreachable is not None:
+                    raise unreachable
                 self._load_model_features(service)
                 self.registry.apply_feature_service(service, self.project)
             except Exception as e:

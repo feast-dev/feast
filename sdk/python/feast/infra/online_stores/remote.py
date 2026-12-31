@@ -72,6 +72,7 @@ from feast.type_map import (
 from feast.utils import (
     SEQUENCE_TIMESTAMPS_SUFFIX,
     _get_feature_view_vector_field_metadata,
+    _resolve_feature_service,
 )
 from feast.value_type import ValueType
 
@@ -289,6 +290,12 @@ class RemoteOnlineStore(OnlineStore):
         }
 
         if isinstance(features, FeatureService):
+            if not features.model:
+                # Finds out whether the server knows this service, or only another
+                # one with the same name.
+                features = _resolve_feature_service(
+                    registry, project, features, allow_cache=True
+                )
             if features._selected_model_version:
                 req_body["feature_service"] = features.name
                 req_body["model_version"] = features._selected_model_version

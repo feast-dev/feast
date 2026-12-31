@@ -1,12 +1,15 @@
 """Feature services whose features come from a model, and unapplied services."""
 
 import asyncio
+import json
 import warnings
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import requests
 
 from feast import (
     Entity,
@@ -25,12 +28,18 @@ from feast.errors import (
 )
 from feast.feature_service import MAX_MODEL_VERSIONS
 from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStoreConfig
-from feast.mlflow_integration.client import _parse_model_uri
+from feast.mlflow_integration.client import FeastMlflowClient
 from feast.mlflow_integration.model_features import (
     ModelFeaturesError,
     projections_from_model_metadata,
     to_model_metadata,
 )
+from feast.mlflow_integration.model_resolver import (
+    FeastMlflowModelResolutionError,
+    FeastMlflowModelResolver,
+    _parse_model_uri,
+)
+from feast.offline_server import OfflineServer
 from feast.permissions.action import AuthzedAction
 from feast.permissions.permission import Permission
 from feast.permissions.policy import RoleBasedPolicy
@@ -53,6 +62,12 @@ class FakeMlflow:
         self.store = store
         self.models = {}
         self.production = None
+        self.down = False
+        self.reads = 0
+
+    def check_connection(self):
+        if self.down:
+            raise ConnectionError("mlflow is down")
 
     def push(self, version, service):
         self.models[version] = to_model_metadata(
@@ -61,6 +76,7 @@ class FakeMlflow:
         self.production = version
 
     def load_model_projections(self, model_uri, feature_views=None):
+        self.reads += 1
         if self.production is None:
             raise ConnectionError("no such alias")
         return self.production, projections_from_model_metadata(
@@ -120,6 +136,13 @@ def _online(store, service):
     row = store.get_online_features(service, [{"card_id": 1}]).to_dict()
     row.pop("card_id")
     return {name: values[0] for name, values in row.items()}
+
+
+def _write_other(env):
+    """Give the two views different values for the same feature."""
+    row = {"card_id": [1], "spend": [999.0], "count": [77]}
+    row["event_timestamp"] = [datetime.now(tz=timezone.utc)]
+    env.store.write_to_online_store("other", pd.DataFrame(row))
 
 
 def _pointer():
@@ -214,6 +237,8 @@ def test_model_without_or_with_unusable_definition(env):
         ("models:/fraud/3", ("fraud", "3")),
         ("models:/fraud/production", ("fraud", "production")),
         ("models:/fraud@production", ("fraud", "production")),
+        ("models:/team@fraud/3", ("team@fraud", "3")),
+        ("models:/team@fraud@production", ("team@fraud", "production")),
         ("runs:/abc/model", None),
     ],
 )
@@ -313,6 +338,213 @@ def test_proto_round_trip(env):
     assert restored != _pointer()
 
 
+def test_versions_can_use_one_alias_for_different_views(env):
+    _write_other(env)
+    for version, view in (("1", env.cards), ("2", env.other)):
+        features = [view[["spend"]].with_name("stats")]
+        env.mlflow.push(version, FeatureService(name="x", features=features))
+        env.store.apply([_pointer()])
+    env.store.refresh_registry()
+
+    def read(version):
+        return _online(env.store, env.store.get_feature_service("fraud", True, version))
+
+    assert [read("1"), read("2"), read("1")] == [
+        {"spend": 10.0},
+        {"spend": 999.0},
+        {"spend": 10.0},
+    ]
+
+
+def test_selections_from_a_view_without_schema_do_not_share_cache(env):
+    def view():
+        return FeatureView(
+            name="inferred",
+            entities=[Entity(name="card", join_keys=["card_id"])],
+            source=env.cards.batch_source,
+            ttl=timedelta(days=1),
+        )
+
+    now = datetime.now(tz=timezone.utc)
+    env.store.apply([view()])
+    env.store.materialize(now - timedelta(days=1), now, ["inferred"])
+    env.store.refresh_registry()
+    for feature, value in (("spend", 10.0), ("count", 1)):
+        service = FeatureService(name="s", features=[view()[[feature]]])
+        assert _online(env.store, service) == {feature: value}
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_client_follows_a_sync_by_another_process(env, held):
+    env.mlflow.push("1", FeatureService(name="x", features=[env.cards[["spend"]]]))
+    env.store.apply([_pointer()])
+    env.store.refresh_registry()
+    service = env.store.get_feature_service("fraud") if held else _pointer()
+    entity_df = pd.DataFrame(
+        {"card_id": [1], "event_timestamp": [datetime.now(tz=timezone.utc)]}
+    )
+
+    def trained_on():
+        df = env.store.get_historical_features(entity_df, service).to_df()
+        return set(df.columns) - {"card_id", "event_timestamp"}
+
+    assert _online(env.store, service) == {"spend": 10.0}
+    assert trained_on() == {"spend"}
+
+    other_process = FeatureStore(config=env.store.config)
+    other_process._mlflow_client = env.mlflow
+    for version, view in (("2", env.other), ("3", env.cards)):
+        env.mlflow.push(version, FeatureService(name="x", features=[view[["count"]]]))
+        other_process.sync_model_feature_services()
+        # What an expired registry cache does. It leaves the other caches alone.
+        env.store.registry.refresh("demo")
+        assert _online(env.store, service) == {"count": 1}
+        assert trained_on() == {"count"}
+
+
+@pytest.mark.parametrize("was_pointer", [True, False])
+def test_apply_does_not_drop_served_features(env, was_pointer):
+    _deploy(env)
+    if not was_pointer:
+        plain = FeatureService(name="fraud", features=[env.other[["count"]]])
+        env.store.apply([plain])
+    env.mlflow.production = None
+    moved = FeatureService(name="fraud", model="models:/fraud@champion")
+    with pytest.raises(ModelFeatureSyncError, match="would lose them"):
+        env.store.apply([moved])
+    assert _online(env.store, env.store.get_feature_service("fraud")) == {"count": 1}
+
+    env.mlflow.production = "1"
+    env.store.apply([moved])
+    assert _online(env.store, env.store.get_feature_service("fraud")) == {"spend": 10.0}
+
+
+def test_empty_definitions_are_rejected(env):
+    _deploy(env)
+    with pytest.raises(ModelFeaturesError, match="no features"):
+        to_model_metadata(FeatureService(name="empty", features=[]))
+    with pytest.raises(ModelFeaturesError, match="only points to"):
+        FeastMlflowClient.features_metadata(
+            SimpleNamespace(_store=env.store), _pointer()
+        )
+
+    env.mlflow.models["3"] = {
+        "feast_features": {"format_version": 1, "feature_views": []}
+    }
+    env.mlflow.production = "3"
+    with pytest.raises(ModelFeatureSyncError, match="empty feature definition"):
+        env.store.sync_model_feature_services()
+    assert _online(env.store, env.store.get_feature_service("fraud")) == {"count": 1}
+
+
+def test_outage_is_noticed_once_for_all_services(env):
+    _deploy(env)
+    env.mlflow.down, env.mlflow.reads = True, 0
+    pointers = [FeatureService(name=n, model=URI) for n in ("fraud", "a", "b")]
+    with pytest.warns(UserWarning, match="keeping version 2"):
+        env.store.apply(pointers)
+    with pytest.raises(ModelFeatureSyncError, match="mlflow is down"):
+        env.store.sync_model_feature_services()
+    assert env.mlflow.reads == 0
+
+
+@pytest.mark.parametrize(
+    "outcome,fails",
+    [
+        (200, False),
+        (401, False),
+        (404, False),
+        (503, True),
+        (requests.exceptions.SSLError(), False),
+        (requests.exceptions.ConnectionError(), True),
+        (requests.exceptions.ReadTimeout(), True),
+    ],
+)
+def test_connection_check(monkeypatch, outcome, fails):
+    def head(url, timeout):
+        assert timeout <= 5
+        if isinstance(outcome, Exception):
+            raise outcome
+        return SimpleNamespace(status_code=outcome)
+
+    monkeypatch.setattr("feast.mlflow_integration.client.requests.head", head)
+    client = SimpleNamespace(_client=SimpleNamespace(tracking_uri="http://mlflow"))
+    with pytest.raises(ConnectionError) if fails else nullcontext():
+        FeastMlflowClient.check_connection(client)
+
+
+def test_connection_check_skips_local_stores(monkeypatch):
+    monkeypatch.setattr("feast.mlflow_integration.client.requests.head", None)
+    client = SimpleNamespace(_client=SimpleNamespace(tracking_uri="sqlite:///m.db"))
+    FeastMlflowClient.check_connection(client)
+
+
+def _resolver(env, tmp_path, logged):
+    """A resolver over a registry whose version N was logged with ``logged[N]``."""
+
+    def version(name, number):
+        return SimpleNamespace(
+            name=name,
+            version=number,
+            run_id=number,
+            tags={"feast.feature_service": "fraud"},
+        )
+
+    def download(run_id, path):
+        file = tmp_path / f"{run_id}.json"
+        file.write_text(json.dumps(logged[run_id]))
+        return str(file)
+
+    client = SimpleNamespace(
+        get_model_version=version,
+        get_model_version_by_alias=lambda name, alias: version(name, "2"),
+        list_artifacts=lambda run_id: [SimpleNamespace(path="feast_features.json")],
+        download_artifacts=download,
+    )
+    return FeastMlflowModelResolver(env.store, None, client)
+
+
+def test_resolver_checks_each_version_against_its_own_features(env, tmp_path):
+    pytest.importorskip("mlflow")
+    _deploy(env)
+    logged = {"1": ["cards:spend"], "2": ["other:count"], "3": ["cards:spend"]}
+    resolver = _resolver(env, tmp_path, logged)
+    for uri in ("models:/fraud/1", "models:/fraud/2", URI):
+        assert resolver.resolve(uri) == "fraud"
+    with pytest.raises(FeastMlflowModelResolutionError, match="version 3"):
+        resolver.resolve("models:/fraud/3")
+    logged["1"] = ["cards:count"]
+    with pytest.raises(FeastMlflowModelResolutionError, match="mismatch"):
+        resolver.resolve("models:/fraud/1")
+
+
+# --- offline server
+
+
+@pytest.mark.parametrize("applied", [None, "spend", "count"])
+def test_offline_server_knows_aliases_of_unapplied_services(env, applied):
+    if applied:
+        # Another service uses the same alias, maybe without the requested feature.
+        features = [env.cards[[applied]].with_name("sender")]
+        env.store.apply([FeatureService(name="other", features=features)])
+    view = OfflineServer.get_feature_view_by_name(
+        SimpleNamespace(store=env.store), "cards", "sender", "demo", {}
+    )
+    entity_df = pd.DataFrame(
+        {"card_id": [1], "event_timestamp": [datetime.now(tz=timezone.utc)]}
+    )
+    job = env.store._get_provider().offline_store.get_historical_features(
+        env.store.config,
+        [view],
+        ["sender:spend"],
+        entity_df,
+        env.store.registry,
+        "demo",
+        full_feature_names=True,
+    )
+    assert job.to_df()["sender__spend"].tolist() == [10.0]
+
+
 # --- feature server
 
 
@@ -409,9 +641,17 @@ def test_remote_store_request_body(env, monkeypatch):
     assert (body["feature_service"], body["model_version"]) == ("fraud", "1")
 
     local = FeatureService(name="local", features=[env.cards[["spend"]]])
-    body = send(local.detach(env.store.registry, "demo"))
+    body = send(local)
     assert body["features"] == ["cards:spend"] and "feature_service" not in body
+
+    # The deployed model has the same name, but not the features asked for.
+    body = send(FeatureService(name="fraud", features=[env.cards[["spend"]]]))
+    assert body["features"] == ["cards:spend"] and "feature_service" not in body
+
+    assert send(_pointer())["feature_service"] == "fraud"
+    env.store.apply([FeatureService(name="plain", features=[env.cards])])
+    assert send(env.store.get_feature_service("plain"))["feature_service"] == "plain"
 
     renamed = FeatureService(name="local", features=[env.cards.with_name("c")])
     with pytest.raises(ValueError, match="cannot resolve"):
-        send(renamed.detach(env.store.registry, "demo"))
+        send(renamed)

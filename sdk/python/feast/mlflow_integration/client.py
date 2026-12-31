@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+import requests
+
+from feast.mlflow_integration.model_resolver import _parse_model_uri
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -15,6 +18,9 @@ if TYPE_CHECKING:
     from feast.feature_view_projection import FeatureViewProjection
 
 _logger = logging.getLogger(__name__)
+
+# How long to wait for a server that may be down before reading from it.
+_CONNECTION_CHECK_TIMEOUT_SECONDS = 5
 
 _FLAVOR_MAP = {
     "sklearn": "sklearn",
@@ -145,11 +151,43 @@ class FeastMlflowClient:
 
     def features_metadata(self, features: "FeatureService") -> Dict[str, Any]:
         """Model metadata for *features*, to pass to MLflow's own ``log_model``."""
-        from feast.mlflow_integration.model_features import to_model_metadata
+        from feast.mlflow_integration.model_features import (
+            ModelFeaturesError,
+            to_model_metadata,
+        )
 
+        if features.model:
+            raise ModelFeaturesError(
+                f"FeatureService '{features.name}' only points to '{features.model}', "
+                f"whose features can change. Pass the features this model was trained "
+                f"on, e.g. store.mlflow.load_features('{features.model}')."
+            )
         return to_model_metadata(
             features.detach(self._store.registry, self._store.project)
         )
+
+    def check_connection(self) -> None:
+        """Fail fast when the tracking server is down.
+
+        MLflow itself retries for minutes, and its limits can only be changed for the
+        whole process.
+
+        Raises:
+            ConnectionError: If the server cannot be reached or is unavailable.
+        """
+        uri = self._client.tracking_uri
+        if not uri.startswith(("http://", "https://")):
+            return
+        try:
+            response = requests.head(uri, timeout=_CONNECTION_CHECK_TIMEOUT_SECONDS)
+        except requests.exceptions.SSLError:
+            return  # It is up. MLflow has its own TLS settings.
+        except requests.exceptions.RequestException as e:
+            raise ConnectionError(f"Cannot reach MLflow at '{uri}': {e}") from e
+        if response.status_code in (502, 503, 504):
+            raise ConnectionError(
+                f"MLflow at '{uri}' is unavailable: status {response.status_code}"
+            )
 
     def load_features(
         self, model_uri: str, name: Optional[str] = None
@@ -384,12 +422,3 @@ class FeastMlflowClient:
             timestamp_column=timestamp_column,
             max_rows=max_rows,
         )
-
-
-def _parse_model_uri(model_uri: str) -> Optional[tuple]:
-    """Parse ``models:/<name>/<version_or_alias>`` or ``models:/<name>@<alias>``."""
-    pattern = r"^models:/([^/@]+)[/@](.+)$"
-    match = re.match(pattern, model_uri)
-    if match:
-        return match.group(1), match.group(2)
-    return None

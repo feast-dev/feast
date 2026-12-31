@@ -3,12 +3,25 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Tuple
+
+from feast.errors import ModelVersionNotFoundException
 
 if TYPE_CHECKING:
     from feast import FeatureStore
 
 _logger = logging.getLogger(__name__)
+
+
+def _parse_model_uri(model_uri: str) -> Optional[Tuple[str, str]]:
+    """Parse ``models:/<name>/<version_or_alias>`` or ``models:/<name>@<alias>``.
+
+    Model names can contain "@", so only the last one separates an alias.
+    """
+    match = re.match(r"^models:/([^/]+)/(.+)$", model_uri) or re.match(
+        r"^models:/([^/]+)@([^/@]+)$", model_uri
+    )
+    return (match.group(1), match.group(2)) if match else None
 
 
 class FeastMlflowModelResolutionError(Exception):
@@ -38,7 +51,7 @@ class FeastMlflowModelResolver:
 
         Args:
             model_uri: MLflow model URI in the form
-                ``models:/<name>/<version_or_alias>``.
+                ``models:/<name>/<version_or_alias>`` or ``models:/<name>@<alias>``.
 
         Raises:
             FeastMlflowModelResolutionError: If URI is invalid, resolution
@@ -46,15 +59,15 @@ class FeastMlflowModelResolver:
         """
         from mlflow.exceptions import MlflowException
 
-        pattern = r"^models:/([^/]+)/(.+)$"
-        match = re.match(pattern, model_uri)
-        if not match:
+        parsed = _parse_model_uri(model_uri)
+        if parsed is None:
             raise FeastMlflowModelResolutionError(
                 f"Invalid model_uri format: '{model_uri}'. "
-                f"Expected 'models:/<model_name>/<version_or_alias>'."
+                f"Expected 'models:/<model_name>/<version_or_alias>' or "
+                f"'models:/<model_name>@<alias>'."
             )
 
-        model_name, version_or_alias = match.group(1), match.group(2)
+        model_name, version_or_alias = parsed
 
         try:
             if version_or_alias.isdigit():
@@ -99,6 +112,14 @@ class FeastMlflowModelResolver:
             raise FeastMlflowModelResolutionError(
                 f"Feature service '{fs_name}' not found in the Feast registry."
             )
+
+        pointed_to = _parse_model_uri(fs.model) if fs.model else None
+        if pointed_to is not None and pointed_to[0] == model_version.name:
+            # Each version has its own features, not only the current one.
+            try:
+                fs = fs.for_model_version(str(model_version.version))
+            except ModelVersionNotFoundException as e:
+                raise FeastMlflowModelResolutionError(str(e)) from e
 
         if not self._has_artifact(model_version.run_id, "feast_features.json"):
             return
