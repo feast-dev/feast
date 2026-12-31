@@ -424,7 +424,7 @@ class DaskOfflineStore(OfflineStore):
                 entity_df_columns = list(entity_df_with_features.columns)
 
                 df_to_join = _merge(
-                    entity_df_with_features, df_to_join, current_join_keys
+                    entity_df_with_features, df_to_join, current_join_keys, join_keys
                 )
 
                 df_to_join = _normalize_timestamp(
@@ -1401,7 +1401,20 @@ def _merge(
     entity_df_with_features: dd.DataFrame,
     df_to_join: dd.DataFrame,
     join_keys: List[str],
+    source_join_keys: List[str],
 ) -> dd.DataFrame:
+    # A left join can introduce nulls and promote NumPy integers to float,
+    # rounding large values before TTL filtering gets a chance to mask them.
+    nullable_integers = {
+        column: f"{'UInt' if is_unsigned_integer_dtype(dtype) else 'Int'}{dtype.itemsize * 8}"
+        for column, dtype in df_to_join.dtypes.items()
+        if column not in source_join_keys
+        and is_integer_dtype(dtype)
+        and not isinstance(dtype, pd.api.extensions.ExtensionDtype)
+    }
+    if nullable_integers:
+        df_to_join = df_to_join.astype(nullable_integers)
+
     # tmp join keys needed for cross join with null join table view
     tmp_join_keys = []
     if not join_keys:
