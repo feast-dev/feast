@@ -43,7 +43,6 @@ warnings.simplefilter("once", RuntimeWarning)
 SUPPORTED_STREAM_SOURCES = {"KafkaSource", "PushSource"}
 
 
-@typechecked
 class StreamFeatureView(FeatureView):
     """
     A stream feature view defines a logical group of features that has both a stream data source and
@@ -105,6 +104,7 @@ class StreamFeatureView(FeatureView):
     _raw_udf_proto: Optional[Any] = None
     _raw_feature_transformation_proto: Optional[Any] = None
 
+    @typechecked
     def __init__(
         self,
         *,

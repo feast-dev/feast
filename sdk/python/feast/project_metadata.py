@@ -20,7 +20,6 @@ from typeguard import typechecked
 from feast.protos.feast.core.Registry_pb2 import ProjectMetadata as ProjectMetadataProto
 
 
-@typechecked
 class ProjectMetadata:
     """
     Tracks project level metadata
@@ -33,6 +32,7 @@ class ProjectMetadata:
     project_name: str
     project_uuid: str
 
+    @typechecked
     def __init__(
         self,
         *args,
