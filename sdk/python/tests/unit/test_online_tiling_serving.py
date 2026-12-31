@@ -622,6 +622,35 @@ def test_get_online_features_async_serves_tiles_and_falls_back(tmp_path):
     assert response["avg_amount_3600s"][1] == pytest.approx(21.0)
 
 
+def test_write_to_online_store_async_produces_tiles(tmp_path):
+    # The feature server's /push endpoint takes this path when the online store
+    # supports async writes. Concurrent writes into the same hops must accumulate.
+    fs, sfv = _build_store(tmp_path)
+    events = _events(datetime.now(timezone.utc))
+
+    async def write():
+        await asyncio.gather(
+            *[
+                fs.write_to_online_store_async(sfv.name, part.reset_index(drop=True))
+                for part in (events.iloc[::2], events.iloc[1::2])
+            ]
+        )
+
+    asyncio.run(write())
+
+    response = fs.get_online_features(
+        features=["driver_tiled:sum_amount_3600s", "driver_tiled:avg_amount_3600s"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+
+    amounts = events.groupby("driver_id")["amount"]
+    assert response == {
+        "driver_id": [1, 2],
+        "sum_amount_3600s": pytest.approx(amounts.sum().tolist()),
+        "avg_amount_3600s": pytest.approx(amounts.mean().tolist()),
+    }
+
+
 def test_get_online_features_async_with_batching_backend_serves_tiles(tmp_path):
     # Regression: a store whose async read overrides _read_features_per_fv_async
     # to batch ordinary entity keys (e.g. Redis) must not be handed tiled views.
