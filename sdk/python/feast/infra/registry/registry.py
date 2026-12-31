@@ -664,6 +664,29 @@ class Registry(BaseRegistry):
                     updated_fv.online_config.to_proto()
                 )
 
+        # Persist aggregations/tiling too, so a re-apply that leaves the schema
+        # unchanged (e.g. sum -> avg, or a tiling tweak) is not dropped here.
+        if hasattr(existing_proto.spec, "aggregations") and hasattr(
+            updated_fv, "aggregations"
+        ):
+            del existing_proto.spec.aggregations[:]
+            existing_proto.spec.aggregations.extend(
+                agg.to_proto() for agg in updated_fv.aggregations
+            )
+        if hasattr(existing_proto.spec, "enable_tiling") and hasattr(
+            updated_fv, "enable_tiling"
+        ):
+            existing_proto.spec.enable_tiling = getattr(updated_fv, "enable_tiling")
+        if hasattr(existing_proto.spec, "tiling_hop_size") and hasattr(
+            updated_fv, "tiling_hop_size"
+        ):
+            if getattr(updated_fv, "tiling_hop_size") is None:
+                existing_proto.spec.ClearField("tiling_hop_size")
+            else:
+                existing_proto.spec.tiling_hop_size.FromTimedelta(
+                    updated_fv.tiling_hop_size
+                )
+
         # Enabled/disabled state
         if hasattr(existing_proto.spec, "disabled") and hasattr(updated_fv, "enabled"):
             existing_proto.spec.disabled = not getattr(updated_fv, "enabled")
@@ -735,14 +758,15 @@ class Registry(BaseRegistry):
             existing_proto.spec.batch_source.CopyFrom(
                 updated_fv.batch_source.to_proto()
             )
-        if (
-            hasattr(existing_proto.spec, "stream_source")
-            and hasattr(updated_fv, "stream_source")
-            and updated_fv.stream_source
+        if hasattr(existing_proto.spec, "stream_source") and hasattr(
+            updated_fv, "stream_source"
         ):
-            existing_proto.spec.stream_source.CopyFrom(
-                updated_fv.stream_source.to_proto()
-            )
+            if updated_fv.stream_source:
+                existing_proto.spec.stream_source.CopyFrom(
+                    updated_fv.stream_source.to_proto()
+                )
+            else:
+                existing_proto.spec.ClearField("stream_source")
         # LabelViewSpec has a single optional `source` field instead
         if isinstance(updated_fv, LabelView):
             source_proto = serialize_data_source(updated_fv.source)

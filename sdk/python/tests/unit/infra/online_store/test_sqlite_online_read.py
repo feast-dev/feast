@@ -1,10 +1,15 @@
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig, ValueType
-from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
+from feast.infra.online_stores.sqlite import (
+    SqliteOnlineStore,
+    SqliteOnlineStoreConfig,
+    _initialize_conn,
+)
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
@@ -176,3 +181,11 @@ def test_online_read_respects_requested_features(tmp_path, requested) -> None:
             assert {k: v.int64_val for k, v in features.items()} == expected
             if requested is not None:
                 assert ts == a_ts
+
+
+def test_store_opens_without_sqlite_vec(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sqlite_vec", None)
+
+    conn = _initialize_conn(":memory:", enable_sqlite_vec=True)
+
+    assert conn.execute("SELECT 1").fetchone() == (1,)
