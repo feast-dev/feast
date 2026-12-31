@@ -194,10 +194,6 @@ test-python-unit-mcp: ## Run unit tests for the standalone `feast mcp` server
 test-python-unit-fast: ## Run fast unit tests only (no external dependencies)
 	uv run python -m pytest sdk/python/tests/unit -n auto -x --tb=short
 
-# Changed files only (requires pytest-testmon)
-test-python-changed: ## Run tests for changed files only
-	uv run python -m pytest --testmon -n 8 --tb=short sdk/python/tests
-
 # Quick smoke test for PRs
 test-python-smoke: ## Quick smoke test for development
 	uv run python -m pytest \
@@ -207,6 +203,7 @@ test-python-smoke: ## Quick smoke test for development
 
 test-python-integration: ## Run Python integration tests (no cloud credentials needed)
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
+	FEAST_SHARED_KEYCLOAK=1 \
 	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
 		-m "not ray_offline_stores_only" \
 		--ignore=sdk/python/tests/component \
@@ -228,12 +225,6 @@ test-python-remote-integration: ## Run all Python remote offline/online store in
 
 # Kept as an alias; the RBAC tests are part of the remote run.
 test-python-integration-rbac-remote: test-python-remote-integration ## Alias for test-python-remote-integration
-
-test-python-integration-container: ## Run Python integration tests using Docker
-	@(docker info > /dev/null 2>&1 && \
-		FEAST_LOCAL_ONLINE_CONTAINER=True \
-		uv run python -m pytest -n 8 --integration sdk/python/tests \
-	) || echo "This script uses Docker, and it isn't running - please start the Docker Daemon and try again!";
 
 test-python-integration-dbt: ## Run dbt integration tests
 	@echo "Running dbt integration tests..."
