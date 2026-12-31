@@ -58,6 +58,7 @@ from tests.universal.feature_repos.universal.feature_views import (
 )
 from tests.universal.feature_repos.universal.online_store_creator import (
     OnlineStoreCreator,
+    SharedOnlineStoreCreator,
 )
 
 OFFLINE_STORE_TO_PROVIDER_CONFIG: Dict[str, Tuple[str, Type[DataSourceCreator]]] = {
@@ -427,10 +428,13 @@ def construct_test_environment(
         project, fixture_request=fixture_request
     )
 
+    online_creator: Optional[OnlineStoreCreator]
     if test_repo_config.online_store_creator:
-        online_creator = test_repo_config.online_store_creator(
-            project, fixture_request=fixture_request
-        )
+        creator_cls = test_repo_config.online_store_creator
+        if creator_cls.reusable:
+            online_creator = SharedOnlineStoreCreator(creator_cls, project)
+        else:
+            online_creator = creator_cls(project, fixture_request=fixture_request)
     else:
         online_creator = None
 

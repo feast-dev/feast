@@ -8,6 +8,8 @@ from tests.universal.feature_repos.universal.online_store_creator import (
 
 
 class MySQLOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = MySqlContainer(
@@ -36,6 +38,8 @@ class MySQLOnlineStoreCreator(OnlineStoreCreator):
 
 
 class BatchWriteMySQLOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = MySqlContainer(

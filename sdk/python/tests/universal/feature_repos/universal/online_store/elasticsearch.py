@@ -8,6 +8,8 @@ from tests.universal.feature_repos.universal.online_store_creator import (
 
 
 class ElasticSearchOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = ElasticSearchContainer(
@@ -22,6 +24,15 @@ class ElasticSearchOnlineStoreCreator(OnlineStoreCreator):
             "port": self.container.get_exposed_port(9200),
             "similarity": "cosine",
         }
+
+    def reset(self) -> None:
+        # Indices are named after the feature view alone, not the project.
+        from elasticsearch import Elasticsearch
+
+        port = self.container.get_exposed_port(9200)
+        with Elasticsearch(f"http://localhost:{port}") as client:
+            for index in client.indices.get(index="*"):
+                client.indices.delete(index=index)
 
     def teardown(self):
         self.container.stop()

@@ -207,6 +207,14 @@ def _start_shared_keycloak(config: pytest.Config) -> None:
     os.environ[SHARED_KEYCLOAK_URL_ENV] = _shared_keycloak_container.get_url()
 
 
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    from tests.universal.feature_repos.universal.online_store_creator import (
+        stop_shared_online_stores,
+    )
+
+    stop_shared_online_stores()
+
+
 def pytest_unconfigure(config: pytest.Config) -> None:
     global _shared_keycloak_container
     if _shared_keycloak_container is None:

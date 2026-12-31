@@ -32,6 +32,8 @@ def _create_database(port: int, timeout_secs: int = 120) -> None:
 
 
 class SingleStoreOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = (

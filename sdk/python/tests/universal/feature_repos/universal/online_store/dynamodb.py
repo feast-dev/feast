@@ -25,6 +25,8 @@ def wait_until_dynamodb_responds(port: int, timeout_secs: int = 30) -> None:
 
 
 class DynamoDBOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = DockerContainer(
