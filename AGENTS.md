@@ -48,8 +48,7 @@ uv run bash -c "cd sdk/python && mypy feast/path/to/file.py" # type-check
 ### Testing
 ```bash
 make test-python-unit                  # unit tests
-make test-python-integration-local    # integration tests (local)
-make test-python-integration          # integration tests (CI)
+make test-python-integration           # integration tests (file + SQLite, no credentials)
 make test-python-universal            # all Python tests
 ```
 

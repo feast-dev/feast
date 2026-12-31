@@ -1,11 +1,14 @@
-import os
+import tempfile
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from textwrap import dedent
 from typing import Dict, List, Optional, Union
 
 import pandas as pd
 import yaml
+from assertpy import assertpy
 
 from feast import FeatureStore, FeatureView, RepoConfig
 from feast.utils import _utc_now
@@ -19,6 +22,7 @@ from tests.universal.feature_repos.universal.data_sources.file import (
     FileDataSourceCreator,
     FileParquetDatasetSourceCreator,
 )
+from tests.utils.cli_repo_creator import CliRunner, get_example_repo
 
 
 def validate_offline_online_store_consistency(
@@ -215,26 +219,37 @@ NULLABLE_ONLINE_STORE_CONFIGS: List[IntegrationTestRepoConfig] = [
     ),
 ]
 
-# Only test if this is NOT a local test
-if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
-    from tests.universal.feature_repos.universal.data_sources.bigquery import (
-        BigQueryDataSourceCreator,
-    )
-    from tests.universal.feature_repos.universal.data_sources.redshift import (
-        RedshiftDataSourceCreator,
-    )
 
-    NULLABLE_ONLINE_STORE_CONFIGS.extend(
-        [
-            IntegrationTestRepoConfig(
-                provider="gcp",
-                offline_store_creator=BigQueryDataSourceCreator,
-                online_store=None,
-            ),
-            IntegrationTestRepoConfig(
-                provider="aws",
-                offline_store_creator=RedshiftDataSourceCreator,
-                online_store=None,
-            ),
-        ]
-    )
+def validate_nullable_online_store(config: IntegrationTestRepoConfig) -> None:
+    """Check that the CLI can apply and describe a project that has no online store."""
+    project = f"test_nullable_online_store{str(uuid.uuid4()).replace('-', '')[:8]}"
+    runner = CliRunner()
+
+    with tempfile.TemporaryDirectory() as repo_dir_name:
+        try:
+            repo_path = Path(repo_dir_name)
+            feature_store_yaml = make_feature_store_yaml(
+                project,
+                repo_path,
+                config.offline_store_creator(project),
+                config.provider,
+                config.online_store,
+            )
+
+            repo_config = repo_path / "feature_store.yaml"
+
+            repo_config.write_text(dedent(feature_store_yaml))
+
+            repo_example = repo_path / "example.py"
+            repo_example.write_text(get_example_repo("empty_feature_repo.py"))
+
+            result = runner.run(["apply"], cwd=repo_path)
+            assertpy.assert_that(result.returncode).is_equal_to(0)
+            result = runner.run(["projects", "describe", project], cwd=repo_path)
+            assertpy.assert_that(result.returncode).is_equal_to(0)
+            result = runner.run(["projects", "current_project"], cwd=repo_path)
+            assertpy.assert_that(result.returncode).is_equal_to(0)
+            result = runner.run(["projects", "list"], cwd=repo_path)
+            assertpy.assert_that(result.returncode).is_equal_to(0)
+        finally:
+            runner.run(["teardown"], cwd=repo_path)

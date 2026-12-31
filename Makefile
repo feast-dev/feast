@@ -205,14 +205,17 @@ test-python-smoke: ## Quick smoke test for development
 		sdk/python/tests/unit/test_repo_operations_validate_feast_project_name.py \
 		-n 4 --tb=short
 
-test-python-integration: ## Run Python integration tests (CI)
-	uv run --no-sync python -m pytest --tb=short -v -n 8 --integration --color=yes --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "not snowflake" \
+test-python-integration: ## Run Python integration tests (no cloud credentials needed)
+	FEAST_IS_LOCAL_TEST=True \
+	FEAST_LOCAL_ONLINE_CONTAINER=True \
+	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
 		-m "not ray_offline_stores_only" \
-		--ignore=sdk/python/tests/integration/registration \
 		--ignore=sdk/python/tests/component \
+		--ignore=sdk/python/tests/integration/registration \
 		--log-cli-level=INFO -s \
 		sdk/python/tests
+
+test-python-integration-local: test-python-integration ## Alias for test-python-integration
 
 # Integration tests with better parallelization
 test-python-integration-parallel: ## Run integration tests with enhanced parallelization
@@ -220,17 +223,6 @@ test-python-integration-parallel: ## Run integration tests with enhanced paralle
 		-n auto --dist loadgroup \
 		--timeout=300 --tb=short -v \
 		--integration --color=yes --durations=20
-
-test-python-integration-local: ## Run Python integration tests (local dev mode)
-	FEAST_IS_LOCAL_TEST=True \
-	FEAST_LOCAL_ONLINE_CONTAINER=True \
-	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "not test_lambda_materialization and not test_snowflake_materialization" \
-		-m "not ray_offline_stores_only" \
-		--ignore=sdk/python/tests/component \
-		--ignore=sdk/python/tests/integration/registration \
-		--log-cli-level=INFO -s \
-		sdk/python/tests
 
 test-python-remote-integration: ## Run all Python remote offline/online store integration tests
 	pixi run -e remote-tests test

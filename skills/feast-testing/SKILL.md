@@ -54,7 +54,7 @@ make test-python-unit
 
 ```bash
 # Run local integration tests (SQLite online, file offline)
-make test-python-integration-local
+make test-python-integration
 
 # Run specific integration test with verbose output
 python -m pytest sdk/python/tests/integration/ -k "test_online_retrieval" -v -s

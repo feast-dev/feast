@@ -361,7 +361,9 @@ test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_st
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/aws", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
 test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True", AWS_ACCESS_KEY_ID = "test", AWS_SECRET_ACCESS_KEY = "test", AWS_EC2_METADATA_DISABLED = "true" } }  # pragma: allowlist secret
-test = { depends-on = ["test-offline", "test-online", "test-component"] }
+# Needs credentials. Not marked as a local test, so missing credentials fail instead of skipping.
+test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/aws/test_redshift_cli.py", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-offline", "test-online", "test-component", "test-cloud"] }
 
 [tool.pixi.feature.gcp-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["gcp", "grpcio", "test"] }
@@ -371,7 +373,9 @@ test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_st
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/gcp", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
 test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True" } }
-test = { depends-on = ["test-offline", "test-online", "test-component"] }
+# Needs credentials. Not marked as a local test, so missing credentials fail instead of skipping.
+test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/gcp/test_bigquery_cli.py", env = { PYTHONPATH = "." } }
+test = { depends-on = ["test-offline", "test-online", "test-component", "test-cloud"] }
 
 [tool.pixi.feature.snowflake-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["snowflake", "grpcio", "test"] }

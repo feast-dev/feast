@@ -205,12 +205,12 @@ There are two sets of tests you can run:
 #### Local integration tests
 For this approach of running tests, you'll need to have docker set up locally: [Get Docker](https://docs.docker.com/get-docker/)
 
-It leverages a file based offline store to test against emulated versions of Datastore, DynamoDB, and Redis, using ephemeral containers.
+It runs the shared tests against a file based offline store and SQLite, plus the tests for services such as the feature server. It needs no cloud credentials.
 
 These tests create new temporary tables / datasets locally only, and they are cleaned up. when the containers are torn down.
 
 ```sh
-make test-python-integration-local
+make test-python-integration
 ```
 
 #### (Advanced) Full integration tests
@@ -311,7 +311,7 @@ export AWS_REGISTRY_PATH='[your aws registry path]'
   ```
 7. Once everything is setup, running snowflake integration tests should pass without failures.
 
-Note that for Snowflake / GCP / AWS, running `make test-python-integration`  will create new temporary tables / datasets in your cloud storage tables.
+To run one provider's tests, use `make test-python-snowflake-integration`, `make test-python-gcp-integration` or `make test-python-aws-integration`. These create new temporary tables / datasets in your cloud account.
 
 #### (Advanced) Running specific provider tests or running your test against specific online or offline stores
 
