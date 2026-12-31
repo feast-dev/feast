@@ -36,6 +36,7 @@ jobs:
           - { backend: mysql, task: test }
           - { backend: postgres, task: test }
           - { backend: qdrant, task: test }
+          - { backend: ray, task: test }
           - { backend: redis, task: test }
           - { backend: remote, task: test }
           - { backend: scylladb, task: test }
@@ -58,3 +59,15 @@ jobs:
           cache: true
       - name: Run ${{ matrix.backend }} tests
         run: pixi run -e ${{ matrix.backend }}-tests ${{ matrix.task }}
+
+  # One stable check for branch protection, so backends can change without touching repo settings.
+  # Like the matrix, it is skipped until the PR has a test label.
+  component-tests-passed:
+    needs: component-test
+    if: always() && needs.component-test.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that every backend passed
+        env:
+          RESULT: ${{ needs.component-test.result }}
+        run: test "$RESULT" = "success"

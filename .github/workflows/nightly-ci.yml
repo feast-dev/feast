@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [ aws, gcp, cassandra, clickhouse, elasticsearch, milvus, mongodb, mysql, postgres, qdrant, redis, remote, scylladb, singlestore, spark, trino ]
+        backend: [ aws, gcp, cassandra, clickhouse, elasticsearch, milvus, mongodb, mysql, postgres, qdrant, ray, redis, remote, scylladb, singlestore, spark, trino ]
     steps:
       - uses: actions/checkout@v4
         with:
