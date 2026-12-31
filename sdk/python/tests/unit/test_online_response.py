@@ -232,3 +232,25 @@ def test_to_arrow_uuid_collection_after_an_empty_one(field, collection):
     )
 
     assert response.to_arrow().column("f").to_pylist() == [[], [_UUID]]
+
+
+@pytest.mark.parametrize("field", ["uuid_set_val", "time_uuid_set_val"])
+def test_to_arrow_preserves_null_uuid_set_elements(field):
+    # An empty string encodes a missing UUID inside a set.
+    response = _response(
+        "f",
+        [
+            Value(**{field: StringSet(val=[""])}),
+            Value(**{field: StringSet(val=[_UUID, ""])}),
+            Value(**{field: StringSet(val=[])}),
+            Value(),
+        ],
+    )
+
+    column = response.to_arrow().column("f")
+    assert column.type == pa.list_(pa.string())
+    null_only, mixed, empty, missing = column.to_pylist()
+    assert null_only == [None]
+    assert set(mixed) == {_UUID, None}
+    assert empty == []
+    assert missing is None
