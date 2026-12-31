@@ -135,7 +135,25 @@ class _RequestedFieldsAsyncSqlite(_AsyncSqlite):
         return self._filter(table, requested_features, rows)
 
 
-def _build_store(tmp_path):
+class _RowReplacingStore(SqliteOnlineStore):
+    """Stand-in for a store whose write replaces the whole row (e.g. DynamoDB)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rows: dict = {}
+
+    def online_write_batch(self, config, table, data, progress):
+        for entity_key, values, event_ts, _ in data:
+            self.rows[entity_key.SerializeToString()] = (event_ts, dict(values))
+
+    def online_read(self, config, table, entity_keys, requested_features=None):
+        return [
+            self.rows.get(entity_key.SerializeToString(), (None, None))
+            for entity_key in entity_keys
+        ]
+
+
+def _build_store(tmp_path, windows=(WINDOW,)):
     config = RepoConfig(
         project="tiling_serving",
         registry=str(tmp_path / "registry.db"),
@@ -164,19 +182,21 @@ def _build_store(tmp_path):
         topic="topic",
         batch_source=FileSource(path=batch_path, timestamp_field=TS),
     )
+    aggregations = [
+        (window, Aggregation(column="amount", function=function, time_window=window))
+        for window in windows
+        for function in ("sum", "avg")
+    ]
     sfv = StreamFeatureView(
         name="driver_tiled",
         entities=[driver],
         ttl=timedelta(days=3650),
         online=True,
         schema=[
-            Field(name="sum_amount_3600s", dtype=Float64),
-            Field(name="avg_amount_3600s", dtype=Float64),
+            Field(name=aggregation.resolved_name(window), dtype=Float64)
+            for window, aggregation in aggregations
         ],
-        aggregations=[
-            Aggregation(column="amount", function="sum", time_window=WINDOW),
-            Aggregation(column="amount", function="avg", time_window=WINDOW),
-        ],
+        aggregations=[aggregation for _, aggregation in aggregations],
         timestamp_field=TS,
         enable_tiling=True,
         tiling_hop_size=HOP,
@@ -484,6 +504,33 @@ def test_write_to_online_store_produces_tiles(tmp_path):
         assert response["avg_amount_3600s"][i] == pytest.approx(
             float(expected_avg[driver])
         )
+
+
+def test_windows_share_a_tile_in_a_row_replacing_store(tmp_path):
+    # One write per window would leave only the last window's fields in the row.
+    fs, sfv = _build_store(tmp_path, windows=(WINDOW, 2 * WINDOW))
+    fs._get_provider()._online_store = _RowReplacingStore()
+
+    events = _events(datetime.now(timezone.utc))
+    for part in (events.iloc[::2], events.iloc[1::2]):
+        fs.write_to_online_store(sfv.name, part, transform_on_write=False)
+
+    response = fs.get_online_features(
+        features=[f"driver_tiled:{feature.name}" for feature in sfv.features],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+
+    # Every event is inside both windows.
+    amounts = events.groupby("driver_id")["amount"]
+    total = pytest.approx(amounts.sum().tolist())
+    mean = pytest.approx(amounts.mean().tolist())
+    assert response == {
+        "driver_id": [1, 2],
+        "sum_amount_3600s": total,
+        "avg_amount_3600s": mean,
+        "sum_amount_7200s": total,
+        "avg_amount_7200s": mean,
+    }
 
 
 def test_read_tiled_feature_view_async_matches_sync(tmp_path):

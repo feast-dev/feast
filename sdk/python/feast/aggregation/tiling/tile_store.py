@@ -160,7 +160,7 @@ class OnlineTileStore(ABC):
         group_by_keys: Sequence[str],
         tiles: pd.DataFrame,
         aggregations: Sequence[Aggregation],
-        window_size: timedelta,
+        window_size: Optional[timedelta],
     ) -> pd.DataFrame:
         """Merge ``tiles`` into the tiles already stored for the same hops and
         persist the result, as **one** combine-and-write unit.
@@ -349,7 +349,7 @@ class FeastOnlineTileStore(OnlineTileStore):
         group_by_keys: Sequence[str],
         tiles: pd.DataFrame,
         aggregations: Sequence[Aggregation],
-        window_size: timedelta,
+        window_size: Optional[timedelta],
     ) -> pd.DataFrame:
         # Serialize the read-combine-write so two writers in this process
         # cannot both read the same prior tile and overwrite each other's
@@ -455,10 +455,14 @@ def write_online_tiles(
     aggregations: List[Aggregation],
     group_by_keys: List[str],
     timestamp_col: str,
-    window_size: timedelta,
+    window_size: Optional[timedelta],
     hop_size: timedelta,
 ) -> pd.DataFrame:
     """Build per-hop tiles from ``events`` and upsert them to ``store``.
+
+    A tile is one row of the store, and some stores (DynamoDB) replace the whole
+    row on a write. Aggregations over different windows must therefore be written
+    together, with ``window_size=None``, not one window after another.
 
     Any events already stored for a hop are preserved: the new tile is merged
     with the stored one (:func:`combine_tiles`) before writing, so two writes
