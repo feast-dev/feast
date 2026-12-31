@@ -452,6 +452,34 @@ def test_python_type_to_feast_value_type_timestamp_dtypes(timestamps):
     assert value_type == ValueType.UNIX_TIMESTAMP
 
 
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        (np.array(["red", "green"], dtype=object), ValueType.STRING_LIST),
+        (np.array(["red", "green"]), ValueType.STRING_LIST),
+        (np.array([b"red", b"green"]), ValueType.BYTES_LIST),
+        (np.array([0, 1], dtype=object), ValueType.INT64_LIST),
+    ],
+)
+def test_infer_numpy_list_type(values: np.ndarray, expected: ValueType) -> None:
+    assert python_type_to_feast_value_type("items", values) == expected
+    (proto,) = python_values_to_proto_values([values])
+    assert feast_value_type_to_python_type(proto) == values.tolist()
+
+
+def test_infer_empty_numpy_object_array() -> None:
+    values = np.array([], dtype=object)
+    assert python_type_to_feast_value_type("items", values) == ValueType.UNKNOWN
+
+
+def test_infer_mixed_numpy_object_array() -> None:
+    values = np.array([1, "green"], dtype=object)
+    with pytest.raises(
+        ValueError, match="List value type for field items is inconsistent"
+    ):
+        python_type_to_feast_value_type("items", values)
+
+
 class TestMapTypes:
     """Test cases for MAP and MAP_LIST value types."""
 
