@@ -60,7 +60,7 @@ class RayTransformation(Transformation):
 
     Args:
         udf: Function that takes a Ray Dataset and returns a Ray Dataset
-        udf_string: String representation of the UDF (for serialization)
+        udf_string: Optional string representation of the UDF (for serialization); inferred from ``udf`` when omitted
         name: Optional name for the transformation
         tags: Optional metadata tags
         description: Optional description
@@ -89,8 +89,6 @@ class RayTransformation(Transformation):
         # Ensure required parameters are not None before calling parent constructor
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
 
         return cast(
             "RayTransformation",
@@ -121,8 +119,6 @@ class RayTransformation(Transformation):
             return
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
 
         type_hints = get_type_hints(udf)
         return_annotation = type_hints.get("return", inspect._empty)
