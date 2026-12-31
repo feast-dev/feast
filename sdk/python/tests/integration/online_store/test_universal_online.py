@@ -1180,7 +1180,12 @@ def test_retrieve_online_documents_v2(environment, fake_document_data):
         name="item_embeddings",
         entities=[item],
         schema=[
-            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+            Field(
+                name="embedding",
+                dtype=Array(Float32),
+                vector_index=True,
+                vector_length=vector_dim,
+            ),
             Field(name="text_field", dtype=String),
             Field(name="category", dtype=String),
             Field(name="item_id", dtype=Int64),
@@ -1353,7 +1358,12 @@ def _setup_documents_with_categories(fs):
         name="item_embeddings",
         entities=[item_entity],
         schema=[
-            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+            Field(
+                name="embedding",
+                dtype=Array(Float32),
+                vector_index=True,
+                vector_length=vector_dim,
+            ),
             Field(name="text_field", dtype=String),
             Field(name="category", dtype=String),
             Field(name="item_id", dtype=Int64),

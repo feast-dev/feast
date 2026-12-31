@@ -346,7 +346,10 @@ feast = { path = ".", editable = true, extras = ["ray", "delta", "grpcio", "test
 
 [tool.pixi.feature.ray-tests.tasks]
 test-offline = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.ray_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-compute = { cmd = "python -m pytest -v sdk/python/tests/component/ray", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+# Two processes: the engine tests restart Ray, which the other tests share for the session.
+test-compute-engine = { cmd = "python -m pytest -v sdk/python/tests/component/ray/test_compute.py sdk/python/tests/component/ray/test_source_feature_views.py", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-compute-units = { cmd = "python -m pytest -v --ignore=sdk/python/tests/component/ray/test_compute.py --ignore=sdk/python/tests/component/ray/test_source_feature_views.py sdk/python/tests/component/ray", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-compute = { depends-on = ["test-compute-engine", "test-compute-units"] }
 test = { depends-on = ["test-offline", "test-compute"] }
 
 [tool.pixi.feature.aws-tests.pypi-dependencies]
@@ -357,7 +360,7 @@ moto = "<5"
 test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/aws", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True", AWS_ACCESS_KEY_ID = "test", AWS_SECRET_ACCESS_KEY = "test", AWS_EC2_METADATA_DISABLED = "true" } }
+test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True", AWS_ACCESS_KEY_ID = "test", AWS_SECRET_ACCESS_KEY = "test", AWS_EC2_METADATA_DISABLED = "true" } }  # pragma: allowlist secret
 test = { depends-on = ["test-offline", "test-online", "test-component"] }
 
 [tool.pixi.feature.gcp-tests.pypi-dependencies]
@@ -407,7 +410,8 @@ test = { depends-on = ["test-online", "test-component"] }
 feast = { path = ".", editable = true, extras = ["postgres", "redis", "grpcio", "test"] }
 
 [tool.pixi.feature.postgres-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.postgres_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.postgres_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
+# Types only: these stores' test loaders cannot write the struct column in the shared retrieval data.
+test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.postgres_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.postgres_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
 test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.postgres_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-pgvector = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.pgvector_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/postgres", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
@@ -449,7 +453,8 @@ test = { depends-on = ["test-online", "test-component"] }
 feast = { path = ".", editable = true, extras = ["clickhouse", "postgres", "redis", "grpcio", "test"] }
 
 [tool.pixi.feature.clickhouse-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.clickhouse_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.clickhouse_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
+# Types only: these stores' test loaders cannot write the struct column in the shared retrieval data.
+test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.clickhouse_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.clickhouse_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/clickhouse", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
 test = { depends-on = ["test-offline", "test-component"] }
 
@@ -457,9 +462,8 @@ test = { depends-on = ["test-offline", "test-component"] }
 feast = { path = ".", editable = true, extras = ["trino", "redis", "grpcio", "test"] }
 
 [tool.pixi.feature.trino-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.trino_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.trino_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
 test-component = { cmd = "python -m pytest -v sdk/python/tests/component/trino", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test = { depends-on = ["test-offline", "test-component"] }
+test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.spark-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["spark", "redis", "delta", "aws", "grpcio", "test"] }

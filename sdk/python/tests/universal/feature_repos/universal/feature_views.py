@@ -160,6 +160,7 @@ def create_item_embeddings_feature_view(source, infer_features: bool = False):
                 name="embedding_float",
                 dtype=Array(Float32),
                 vector_index=True,
+                vector_length=2,
                 vector_search_metric="L2",
             ),
             Field(name="string_feature", dtype=String),
