@@ -418,19 +418,23 @@ def construct_test_environment(
 ) -> Environment:
     _uuid = str(uuid.uuid4()).replace("-", "")[:6]
 
-    run_id = os.getenv("GITHUB_RUN_ID", default=None)
-    run_id = f"gh_run_{run_id}_{_uuid}" if run_id else _uuid
-    run_num = os.getenv("GITHUB_RUN_NUMBER", default=1)
-
-    project = f"{test_suite_name}_{run_id}_{run_num}"
+    creator_cls = test_repo_config.online_store_creator
+    if creator_cls and creator_cls.reusable:
+        # A throwaway container needs no CI run in its names, and MySQL and SingleStore
+        # reject names over 64 characters.
+        project = f"{test_suite_name}_{_uuid}"
+    else:
+        run_id = os.getenv("GITHUB_RUN_ID", default=None)
+        run_id = f"gh_run_{run_id}_{_uuid}" if run_id else _uuid
+        run_num = os.getenv("GITHUB_RUN_NUMBER", default=1)
+        project = f"{test_suite_name}_{run_id}_{run_num}"
 
     offline_creator: DataSourceCreator = test_repo_config.offline_store_creator(
         project, fixture_request=fixture_request
     )
 
     online_creator: Optional[OnlineStoreCreator]
-    if test_repo_config.online_store_creator:
-        creator_cls = test_repo_config.online_store_creator
+    if creator_cls:
         if creator_cls.reusable:
             online_creator = SharedOnlineStoreCreator(creator_cls, project)
         else:
