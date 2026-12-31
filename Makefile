@@ -164,11 +164,13 @@ lock-python-dependencies-all: ## Recompile and lock all Python dependency sets f
 compile-protos-python: ## Compile Python protobuf files
 	python infra/scripts/generate_protos.py
 
-benchmark-python: ## Run integration + benchmark tests for Python
-	IS_TEST=True FEAST_RUN_CLOUD_TESTS=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+benchmark-python: ## Benchmark online stores (needs Redis on port 6379, and AWS and GCP credentials)
+	IS_TEST=True FULL_REPO_CONFIGS_MODULE=tests.universal.feature_repos.benchmark_repo_configuration \
+	python -m pytest --integration --benchmark --benchmark-autosave --benchmark-save-data sdk/python/tests/benchmarks
 
-benchmark-python-local: ## Run integration + benchmark tests for Python (local dev mode)
-	IS_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+benchmark-python-local: ## Benchmark online stores using containers and emulators
+	IS_TEST=True FEAST_LOCAL_ONLINE_CONTAINER=True FULL_REPO_CONFIGS_MODULE=tests.universal.feature_repos.benchmark_repo_configuration \
+	python -m pytest --integration --benchmark --benchmark-autosave --benchmark-save-data sdk/python/tests/benchmarks
 
 ##@ Tests
 
