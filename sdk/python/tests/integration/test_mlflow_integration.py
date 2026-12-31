@@ -36,6 +36,7 @@ from feast.mlflow_integration import (  # noqa: E402
 )
 from feast.mlflow_integration.config import (  # noqa: E402
     MLFLOW_TAG_TRUNCATION_LIMIT,
+    MLFLOW_TAG_TRUNCATION_SLICE,
     resolve_tracking_uri,
 )
 
@@ -1114,3 +1115,136 @@ class TestFeastMlflowModuleAPI:
 
         with pytest.raises(RuntimeError, match="not enabled"):
             feast.mlflow.start_run(run_name="should_fail")
+
+
+class TestRequiredFeatureReferences:
+    @pytest.fixture()
+    def local_client(self, tmp_path):
+        uri = f"sqlite:///{tmp_path}/tracking.db"
+        mlflow.set_tracking_uri(uri)
+        client = MlflowClient(tracking_uri=uri)
+        experiment_id = client.create_experiment(
+            "feature_refs", artifact_location=str(tmp_path / "artifacts")
+        )
+        store = _make_store(tmp_path, uri)
+        yield store, client, experiment_id
+        mlflow.set_tracking_uri("")
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "length, suffix",
+        [
+            (MLFLOW_TAG_TRUNCATION_LIMIT, ""),
+            (MLFLOW_TAG_TRUNCATION_LIMIT, "..."),
+            (MLFLOW_TAG_TRUNCATION_LIMIT + 1, ""),
+        ],
+    )
+    def test_tag_boundary_preserves_exact_references(
+        self, local_client, length, suffix
+    ):
+        store, client, experiment_id = local_client
+        refs = ["view:" + "x" * (length - 5 - len(suffix)) + suffix]
+        with mlflow.start_run(experiment_id=experiment_id) as run:
+            assert store.mlflow.log_feature_retrieval(refs, 1, 0.1)
+            store.mlflow._log_required_features()
+        tag = client.get_run(run.info.run_id).data.tags["feast.feature_refs"]
+        assert tag == (
+            refs[0]
+            if length == MLFLOW_TAG_TRUNCATION_LIMIT
+            else refs[0][:MLFLOW_TAG_TRUNCATION_SLICE] + "..."
+        )
+        with open(
+            client.download_artifacts(run.info.run_id, "feast_features.json")
+        ) as f:
+            assert json.load(f) == refs
+
+    @pytest.mark.integration
+    def test_runs_latest_retrieval_and_missing_metadata(self, local_client, tmp_path):
+        store, client, experiment_id = local_client
+        api = store.mlflow
+        long_refs = [f"transactions:customer_indicator_{i}" for i in range(200)]
+        with mlflow.start_run(experiment_id=experiment_id) as first:
+            api.log_feature_retrieval(["view:old"], 1, 0.1)
+            api.log_feature_retrieval(long_refs, 1, 0.1)
+            assert not client.list_artifacts(first.info.run_id)
+        with mlflow.start_run(experiment_id=experiment_id) as second:
+            api.log_feature_retrieval(long_refs, 1, 0.1)
+            other_store = _make_store(tmp_path, client.tracking_uri)
+            other_store.mlflow.log_feature_retrieval(["view:second"], 1, 0.1)
+            assert not client.list_artifacts(second.info.run_id)
+            api._log_required_features()
+        with mlflow.start_run(run_id=first.info.run_id):
+            api._log_required_features()
+        for run_id, expected in [
+            (first.info.run_id, long_refs),
+            (second.info.run_id, ["view:second"]),
+        ]:
+            with open(client.download_artifacts(run_id, "feast_features.json")) as f:
+                assert json.load(f) == expected
+        with mlflow.start_run(experiment_id=experiment_id) as missing:
+            api._log_required_features()
+            client.set_tag(
+                missing.info.run_id,
+                "feast.feature_refs",
+                "x" * MLFLOW_TAG_TRUNCATION_SLICE + "...",
+            )
+            api._log_required_features()
+            assert not client.list_artifacts(missing.info.run_id)
+            client.set_tag(
+                missing.info.run_id, "feast.feature_refs", "view:one,view:two..."
+            )
+            api._log_required_features()
+            with open(
+                client.download_artifacts(missing.info.run_id, "feast_features.json")
+            ) as f:
+                assert json.load(f) == ["view:one", "view:two..."]
+
+    @pytest.mark.integration
+    def test_large_service_resolves_and_detects_drift(
+        self, local_client, tmp_path, monkeypatch
+    ):
+        store, client, experiment_id = local_client
+        entity = Entity(name="customer", join_keys=["customer_id"])
+        source = FileSource(
+            name="transactions_source",
+            path=str(tmp_path / "data.parquet"),
+            timestamp_field="event_timestamp",
+        )
+        fields = [
+            Field(name=f"customer_indicator_{i}", dtype=Float32) for i in range(200)
+        ]
+        pd.DataFrame(
+            {"customer_id": [1], "event_timestamp": [datetime.now()]}
+        ).to_parquet(tmp_path / "data.parquet")
+        view = FeatureView(
+            name="transactions", entities=[entity], schema=fields, source=source
+        )
+        service = FeatureService(name="fraud_service", features=[view])
+        store.apply([entity, source, view, service])
+        refs = [f"transactions:{field.name}" for field in fields]
+        client.create_registered_model("fraud")
+        feast.mlflow.init(store)
+        import importlib
+
+        sklearn_flavor = importlib.import_module("mlflow.sklearn")
+        monkeypatch.setattr(sklearn_flavor, "log_model", lambda *args, **kwargs: None)
+        with feast.mlflow.start_run(experiment_id=experiment_id) as run:
+            store.get_historical_features(
+                features=store.get_feature_service(service.name),
+                entity_df=pd.DataFrame(
+                    {"customer_id": [1], "event_timestamp": [datetime.now()]}
+                ),
+            )
+            feast.mlflow.log_model(object(), "model")
+            with open(
+                client.download_artifacts(run.info.run_id, "feast_features.json")
+            ) as f:
+                assert json.load(f) == refs
+            client.create_model_version(
+                "fraud", source=str(tmp_path), run_id=run.info.run_id
+            )
+        assert store.mlflow.resolve_features("models:/fraud/1") == service.name
+        changed = FeatureService(name=service.name, features=[view[[fields[0].name]]])
+        store.apply([changed])
+        with pytest.raises(FeastMlflowModelResolutionError, match="Feature mismatch"):
+            store.mlflow.resolve_features("models:/fraud/1")

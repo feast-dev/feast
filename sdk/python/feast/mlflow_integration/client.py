@@ -130,11 +130,20 @@ class FeastMlflowClient:
             run = self._mlflow.active_run()
             if run is None:
                 return
-            tags = self._client.get_run(run.info.run_id).data.tags
-            refs_str = tags.get("feast.feature_refs")
-            if not refs_str:
-                return
-            features = [r for r in refs_str.split(",") if r]
+            run_id = run.info.run_id
+            from feast.mlflow_integration.config import MLFLOW_TAG_TRUNCATION_LIMIT
+            from feast.mlflow_integration.logger import _feature_refs_by_run
+
+            features = _feature_refs_by_run.get((self._client.tracking_uri, run_id))
+            if features is None:
+                tags = self._client.get_run(run_id).data.tags
+                refs_str = tags.get("feast.feature_refs")
+                if not refs_str or (
+                    len(refs_str) == MLFLOW_TAG_TRUNCATION_LIMIT
+                    and refs_str.endswith("...")
+                ):
+                    return
+                features = [r for r in refs_str.split(",") if r]
             if not features:
                 return
 

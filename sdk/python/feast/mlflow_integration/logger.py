@@ -20,6 +20,10 @@ _logger = logging.getLogger(__name__)
 
 _WARNING_INTERVAL_SECONDS = 300
 
+# Shared by clients in this process so different FeatureStore instances see the
+# latest retrieval for a run. Short references remain available in the tag.
+_feature_refs_by_run: Dict[tuple, List[str]] = {}
+
 
 class FeastMlflowLogger:
     """Handles all MLflow logging for Feast feature retrieval and operations.
@@ -75,6 +79,15 @@ class FeastMlflowLogger:
 
         try:
             run_id = active_run.info.run_id
+            key = (self._client.tracking_uri, run_id)
+            refs_value = ",".join(feature_refs)
+            if len(refs_value) > MLFLOW_TAG_TRUNCATION_LIMIT or (
+                len(refs_value) == MLFLOW_TAG_TRUNCATION_LIMIT
+                and refs_value.endswith("...")
+            ):
+                _feature_refs_by_run[key] = list(feature_refs)
+            else:
+                _feature_refs_by_run.pop(key, None)
 
             if self._store.project:
                 self._client.set_tag(run_id, "feast.project", self._store.project)
@@ -93,7 +106,7 @@ class FeastMlflowLogger:
                 fv_str = self._truncate_for_tag(",".join(fv_names))
                 self._client.set_tag(run_id, "feast.feature_views", fv_str)
 
-            refs_str = self._truncate_for_tag(",".join(feature_refs))
+            refs_str = self._truncate_for_tag(refs_value)
             self._client.set_tag(run_id, "feast.feature_refs", refs_str)
             self._client.set_tag(run_id, "feast.entity_count", str(entity_count))
             self._client.set_tag(run_id, "feast.feature_count", str(len(feature_refs)))
