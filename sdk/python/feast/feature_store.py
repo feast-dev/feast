@@ -1419,16 +1419,27 @@ class FeatureStore:
         errors: Dict[str, Exception] = {}
         unreachable = self._model_registry_error() if services else None
         for service in services:
-            previous = service.current_model_version
             try:
                 if unreachable is not None:
                     raise unreachable
                 self._load_model_features(service)
-                self.registry.apply_feature_service(service, self.project)
+                assert service.current_model_version
+                # Reading the model can be slow. Save onto the service as it is
+                # now, so that a `feast apply` or teardown in between is kept.
+                latest = self.registry.get_feature_service(service.name, self.project)
+                if latest.model != service.model:
+                    raise ValueError(
+                        f"it was changed from '{service.model}' to '{latest.model}' "
+                        f"during the sync. Sync it again."
+                    )
+                previous = latest.current_model_version
+                latest.set_model_version(
+                    service.current_model_version, service.feature_view_projections
+                )
+                self.registry.apply_feature_service(latest, self.project)
             except Exception as e:
                 errors[service.name] = e
                 continue
-            assert service.current_model_version
             versions[service.name] = (previous, service.current_model_version)
 
         self._clear_feature_service_cache()

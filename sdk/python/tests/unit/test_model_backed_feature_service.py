@@ -321,6 +321,61 @@ def test_failed_sync_keeps_last_good_version(env):
     assert env.store.get_feature_service("fraud").current_model_version == "2"
 
 
+def _during_next_model_read(env, monkeypatch, change):
+    """Run *change* in another process's store while a sync reads the model."""
+    load = env.mlflow.load_model_projections
+    other_process = FeatureStore(config=env.store.config)
+    other_process._mlflow_client = env.mlflow
+
+    def slow_load(*args, **kwargs):
+        monkeypatch.setattr(env.mlflow, "load_model_projections", load)
+        change(other_process)
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(env.mlflow, "load_model_projections", slow_load)
+
+
+def test_sync_keeps_a_concurrent_apply(env, monkeypatch):
+    _deploy(env)
+    edited = _pointer()
+    edited.description = "edited"
+    entity = Entity(name="merchant", join_keys=["merchant_id"])
+    _during_next_model_read(env, monkeypatch, lambda s: s.apply([edited, entity]))
+    env.mlflow.production = "1"
+
+    env.store.sync_model_feature_services()
+
+    reader = FeatureStore(config=env.store.config)
+    service = reader.get_feature_service("fraud")
+    assert service.description == "edited"
+    assert service.current_model_version == "1"
+    assert reader.get_entity("merchant") == entity
+
+
+def test_sync_does_not_undo_a_concurrent_change_of_model(env, monkeypatch):
+    _deploy(env)
+    moved = FeatureService(name="fraud", model="models:/fraud@staging")
+    _during_next_model_read(env, monkeypatch, lambda s: s.apply([moved]))
+
+    with pytest.raises(ModelFeatureSyncError, match="during the sync"):
+        env.store.sync_model_feature_services()
+
+    reader = FeatureStore(config=env.store.config)
+    assert reader.get_feature_service("fraud").model == "models:/fraud@staging"
+
+
+def test_sync_does_not_restore_a_deleted_service(env, monkeypatch):
+    _deploy(env)
+    _during_next_model_read(
+        env, monkeypatch, lambda s: s.delete_feature_service("fraud")
+    )
+
+    with pytest.raises(ModelFeatureSyncError, match="does not exist"):
+        env.store.sync_model_feature_services()
+
+    assert FeatureStore(config=env.store.config).list_feature_services() == []
+
+
 def test_old_versions_are_trimmed(env):
     service = _pointer()
     for version in range(MAX_MODEL_VERSIONS + 3):
