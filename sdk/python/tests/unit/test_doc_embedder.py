@@ -103,6 +103,52 @@ class TestTextChunker:
 
         assert len(chunks) == 1
 
+    def test_document_shorter_than_min_chunk_size_is_kept(self):
+        """min_chunk_size only drops trailing chunks, never a whole document."""
+        documents = pd.DataFrame(
+            {
+                "id": ["faq1", "faq2"],
+                "text": ["Refunds are accepted within 30 days.", "Closed on Sundays."],
+            }
+        )
+
+        result = TextChunker().chunk_dataframe(
+            documents, id_column="id", source_column="text"
+        )
+
+        assert result["chunk_id"].tolist() == ["faq1_0", "faq2_0"]
+        assert result["text"].tolist() == documents["text"].tolist()
+
+    @pytest.mark.parametrize("source", [None, float("nan"), pd.NA, pd.NaT, "", " \n"])
+    def test_missing_or_blank_text_gives_no_chunks(self, source):
+        """A missing value must not be stored as the text "None" or "nan"."""
+        chunks = TextChunker().load_parse_and_chunk(
+            source=source, source_id="doc1", source_column="text"
+        )
+
+        assert chunks == []
+
+    def test_min_chunk_size_greater_than_chunk_size_raises(self):
+        """No full chunk could reach min_chunk_size, so most text would be lost."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=20)
+        text = " ".join([f"w{i}" for i in range(100)])
+
+        with pytest.raises(ValueError, match="min_chunk_size"):
+            TextChunker(config=config).load_parse_and_chunk(
+                source=text, source_id="doc1", source_column="text"
+            )
+
+    def test_min_chunk_size_equal_to_chunk_size_is_allowed(self):
+        """Full chunks are kept when both sizes are the same."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=10)
+        text = " ".join([f"w{i}" for i in range(25)])
+
+        chunks = TextChunker(config=config).load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert [len(c["text"].split()) for c in chunks] == [10, 10]
+
     def test_max_chunk_chars_keeps_all_words(self):
         """A chunk that reaches max_chunk_chars continues in the next chunk."""
         config = ChunkingConfig(
