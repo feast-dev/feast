@@ -1,5 +1,8 @@
+import contextlib
 import json
 import os
+import shutil
+import threading
 import uuid
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -87,6 +90,38 @@ class DaskOfflineStoreConfig(FeastConfigBaseModel):
 
     type: Union[Literal["dask"], Literal["file"]] = "dask"
     """ Offline store type selector"""
+
+
+# An append rewrites the whole file, so only one thread at a time may do it per file.
+_append_locks: Dict[str, threading.Lock] = {}
+
+
+def _copy_owner_and_mode(source: str, target: str) -> None:
+    """Copies the owner and group where the system allows it, and the permissions."""
+    if os.name == "posix":
+        stat = os.stat(source)
+        # Two calls, because most users may set the group but not the owner.
+        for uid, gid in ((-1, stat.st_gid), (stat.st_uid, -1)):
+            with contextlib.suppress(OSError):
+                os.chown(target, uid, gid)
+    shutil.copymode(source, target)
+
+
+def _write_parquet(table: pyarrow.Table, path: str, filesystem: Any) -> None:
+    """Writes a Parquet file. A local file is replaced in one step, so that readers
+    never see half of it and a failed write leaves it unchanged."""
+    if filesystem is not None or "://" in path:
+        pq.write_table(table, path, filesystem=filesystem)
+        return
+
+    path = os.path.realpath(path)
+    temp_path = f"{path}.{uuid.uuid4().hex}.tmp"
+    try:
+        pq.write_table(table, temp_path)
+        _copy_owner_and_mode(path, temp_path)
+        os.replace(temp_path, path)
+    finally:
+        Path(temp_path).unlink(missing_ok=True)
 
 
 class DaskRetrievalJob(RetrievalJob):
@@ -709,17 +744,14 @@ class DaskOfflineStore(OfflineStore):
         filesystem, path = FileSource.create_filesystem_and_path(
             str(absolute_path), file_options.s3_endpoint_override
         )
-        prev_table = pyarrow.parquet.read_table(
-            path, filesystem=filesystem, memory_map=True
-        )
-        if table.schema != prev_table.schema:
-            table = table.cast(prev_table.schema)
-        new_table = pyarrow.concat_tables([table, prev_table])
-        writer = pyarrow.parquet.ParquetWriter(
-            path, table.schema, filesystem=filesystem
-        )
-        writer.write_table(new_table)
-        writer.close()
+        with _append_locks.setdefault(os.path.realpath(path), threading.Lock()):
+            prev_table = pyarrow.parquet.read_table(
+                path, filesystem=filesystem, memory_map=True
+            )
+            if table.schema != prev_table.schema:
+                table = table.cast(prev_table.schema)
+            new_table = pyarrow.concat_tables([table, prev_table])
+            _write_parquet(new_table, path, filesystem)
 
     @staticmethod
     def compute_monitoring_metrics(
