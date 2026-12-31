@@ -174,7 +174,6 @@ _DATA_SOURCE_FOR_OFFLINE_STORE = {
 }
 
 
-@typechecked
 class DataSource(ABC):
     """
     DataSource that can be used to source features.
@@ -216,6 +215,7 @@ class DataSource(ABC):
     created_timestamp: Optional[datetime]
     last_updated_timestamp: Optional[datetime]
 
+    @typechecked
     def __init__(
         self,
         *,
@@ -458,10 +458,10 @@ class DataSource(ABC):
     def source_type(self) -> DataSourceProto.SourceType.ValueType: ...
 
 
-@typechecked
 class KafkaSource(DataSource):
     """A KafkaSource allow users to register Kafka streams as data sources."""
 
+    @typechecked
     def __init__(
         self,
         *,
@@ -619,7 +619,6 @@ class KafkaSource(DataSource):
         return DataSourceProto.STREAM_KAFKA
 
 
-@typechecked
 class RequestSource(DataSource):
     """
     RequestSource that can be used to provide input features for on demand transforms
@@ -639,6 +638,7 @@ class RequestSource(DataSource):
     tags: Dict[str, str]
     owner: str
 
+    @typechecked
     def __init__(
         self,
         *,
@@ -735,7 +735,6 @@ class RequestSource(DataSource):
         return DataSourceProto.REQUEST_SOURCE
 
 
-@typechecked
 class KinesisSource(DataSource):
     """A KinesisSource allows users to register Kinesis streams as data sources."""
 
@@ -776,6 +775,7 @@ class KinesisSource(DataSource):
     def get_table_query_string(self) -> str:
         raise NotImplementedError
 
+    @typechecked
     def __init__(
         self,
         *,
@@ -874,7 +874,6 @@ class PushMode(enum.Enum):
     ONLINE_AND_OFFLINE = 3
 
 
-@typechecked
 class PushSource(DataSource):
     """
     A source that can be used to ingest features on request
@@ -885,6 +884,7 @@ class PushSource(DataSource):
     batch_source: Optional[DataSource] = None
     upstream_feature_view_names: List[str] = []
 
+    @typechecked
     def __init__(
         self,
         *,

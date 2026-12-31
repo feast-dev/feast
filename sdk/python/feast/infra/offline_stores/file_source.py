@@ -29,13 +29,13 @@ from feast.value_type import ValueType
 logger = logging.getLogger(__name__)
 
 
-@typechecked
 class FileSource(DataSource):
     """A FileSource object defines a data source that a DaskOfflineStore or DuckDBOfflineStore class can use."""
 
     def source_type(self) -> DataSourceProto.SourceType.ValueType:
         return DataSourceProto.BATCH_FILE
 
+    @typechecked
     def __init__(
         self,
         *,

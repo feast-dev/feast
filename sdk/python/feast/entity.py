@@ -24,7 +24,6 @@ from feast.protos.feast.core.Entity_pb2 import EntitySpecV2 as EntitySpecProto
 from feast.value_type import ValueType
 
 
-@typechecked
 class Entity:
     """
     An entity defines a collection of entities for which features can be defined. An
@@ -52,6 +51,7 @@ class Entity:
     created_timestamp: Optional[datetime]
     last_updated_timestamp: Optional[datetime]
 
+    @typechecked
     def __init__(
         self,
         *,

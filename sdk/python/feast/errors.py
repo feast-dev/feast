@@ -1,10 +1,10 @@
 import importlib
 import json
 import logging
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, List, Optional, Set
 
 from colorama import Fore, Style
-from fastapi import status as HttpStatusCode
 
 if TYPE_CHECKING:
     from grpc import StatusCode as GrpcStatusCode
@@ -23,7 +23,7 @@ class FeastError(Exception):
         return GrpcStatusCode.INTERNAL
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_500_INTERNAL_SERVER_ERROR
+        return HTTPStatus.INTERNAL_SERVER_ERROR.value
 
     def __str__(self) -> str:
         if hasattr(self, "__overridden_message__"):
@@ -99,7 +99,7 @@ class FeastObjectNotFoundException(FeastError):
         return GrpcStatusCode.NOT_FOUND
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_404_NOT_FOUND
+        return HTTPStatus.NOT_FOUND.value
 
 
 class EntityNotFoundException(FeastObjectNotFoundException):
@@ -157,7 +157,7 @@ class SequenceReadNotSupported(FeastError):
         )
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_422_UNPROCESSABLE_ENTITY
+        return HTTPStatus.UNPROCESSABLE_ENTITY.value
 
 
 class FeatureViewPinConflict(FeastError):
@@ -526,7 +526,7 @@ class PushSourceNotFoundException(FeastError):
         super().__init__(f"Unable to find push source '{push_source_name}'.")
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_422_UNPROCESSABLE_ENTITY
+        return HTTPStatus.UNPROCESSABLE_ENTITY.value
 
 
 class ReadOnlyRegistryException(FeastError):
@@ -593,7 +593,7 @@ class FeastPermissionError(FeastError, PermissionError):
         return GrpcStatusCode.PERMISSION_DENIED
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_403_FORBIDDEN
+        return HTTPStatus.FORBIDDEN.value
 
 
 class FeastProjectPermissionsNotConfiguredError(FeastPermissionError):
