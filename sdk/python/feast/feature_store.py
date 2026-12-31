@@ -2604,7 +2604,10 @@ class FeatureStore:
                 }
             )
             if not df.empty:
-                all_source_dfs.append(df)
+                # Sources may store timestamps with and without a time zone;
+                # normalise each one so the combined column stays comparable
+                # when taking the newest timestamp per entity below.
+                all_source_dfs.append(utils.make_df_tzaware(df))
 
         if not all_source_dfs:
             _logger.warning(

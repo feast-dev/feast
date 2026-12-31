@@ -798,26 +798,32 @@ def test_materialize_odfv_with_source_field_mapping(test_feature_store, tmp_path
     "test_feature_store",
     [lazy_fixture("feature_store_with_local_registry")],
 )
+@pytest.mark.parametrize("mixed_tz", [False, True])
 def test_materialize_odfv_sources_updated_at_different_times(
-    test_feature_store, tmp_path
+    test_feature_store, tmp_path, mixed_tz
 ):
     """Sources last updated at different times still combine at the newest.
 
     Regression test for
     https://github.com/feast-dev/feast/issues/7566: materializing also
     transformed each entity as of the older source update, where the
-    newer source had no value yet, and that row could win online.
+    newer source had no value yet, and that row could win online. With
+    ``mixed_tz``, one source stores naive timestamps and the other
+    tz-aware ones, which must not break picking the newest timestamp.
     """
     now = datetime.now(timezone.utc).replace(microsecond=0)
     driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
 
-    def source_view(name, value, hours_ago):
+    def source_view(name, value, hours_ago, tz_aware=True):
         path = tmp_path / f"{name}.parquet"
+        event_timestamp = now - timedelta(hours=hours_ago)
+        if not tz_aware:
+            event_timestamp = event_timestamp.replace(tzinfo=None)
         pd.DataFrame(
             {
                 "driver_id": [1, 2],
                 name: [value, value],
-                "event_timestamp": [now - timedelta(hours=hours_ago)] * 2,
+                "event_timestamp": [event_timestamp] * 2,
             }
         ).to_parquet(path)
         return FeatureView(
@@ -828,7 +834,7 @@ def test_materialize_odfv_sources_updated_at_different_times(
             source=FileSource(path=str(path), timestamp_field="event_timestamp"),
         )
 
-    a_view = source_view("a", 1.0, hours_ago=10)
+    a_view = source_view("a", 1.0, hours_ago=10, tz_aware=not mixed_tz)
     b_view = source_view("b", 100.0, hours_ago=1)
 
     def total(inputs: pd.DataFrame) -> pd.DataFrame:
