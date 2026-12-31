@@ -30,6 +30,7 @@ jobs:
         include:
           - { backend: cassandra, task: test }
           - { backend: clickhouse, task: test }
+          - { backend: duckdb, task: test }
           - { backend: elasticsearch, task: test }
           - { backend: milvus, task: test }
           - { backend: mongodb, task: test }
