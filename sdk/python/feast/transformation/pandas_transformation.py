@@ -34,8 +34,6 @@ class PandasTransformation(Transformation):
         # Ensure required parameters are not None before calling parent constructor
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
 
         return cast(
             "PandasTransformation",
@@ -70,8 +68,6 @@ class PandasTransformation(Transformation):
         # Ensure required parameters are not None before calling parent constructor
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
 
         return_annotation = get_type_hints(udf).get("return", inspect._empty)
         if return_annotation not in (inspect._empty, pd.DataFrame):
