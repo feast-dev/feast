@@ -38,6 +38,7 @@ WRITE_COMMANDS = DESTRUCTIVE_COMMANDS | {
     "feature-views enable",
     "feature-views disable",
     "feature-views set-state",
+    "feature-services sync",
     "registry create-schema",
     "dbt import",
     "init",

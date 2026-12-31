@@ -289,7 +289,28 @@ class RemoteOnlineStore(OnlineStore):
         }
 
         if isinstance(features, FeatureService):
-            req_body["feature_service"] = features.name
+            if features._selected_model_version:
+                req_body["feature_service"] = features.name
+                req_body["model_version"] = features._selected_model_version
+            elif features._detached:
+                # The server does not know this service, so list its features.
+                if any(
+                    p.name_alias or p.join_key_map
+                    for p in features.feature_view_projections
+                ):
+                    raise ValueError(
+                        f"FeatureService '{features.name}' is not applied and renames "
+                        f"feature views or join keys, which a remote feature server "
+                        f"cannot resolve. Request it from the registry with "
+                        f"store.get_feature_service(name, model_version=...)."
+                    )
+                req_body["features"] = [
+                    f"{p.name_to_use()}:{feature.name}"
+                    for p in features.feature_view_projections
+                    for feature in p.features
+                ]
+            else:
+                req_body["feature_service"] = features.name
         else:
             req_body["features"] = features
 

@@ -70,6 +70,7 @@ from feast.errors import (
     FeastError,
     FeastObjectNotFoundException,
     FeatureViewNotFoundException,
+    ModelVersionNotFoundException,
     ProjectNotFoundException,
 )
 from feast.feast_object import ALL_FEATURE_VIEW_TYPES, FeastObject
@@ -160,6 +161,13 @@ class MaterializeIncrementalRequest(BaseModel):
 class GetOnlineFeaturesRequest(BaseModel):
     entities: Dict[str, List[Any]]
     feature_service: Optional[str] = None
+    model_version: Optional[str] = Field(
+        None,
+        description=(
+            "For a feature service backed by a model: the model version whose "
+            "features to return. Defaults to the version synced last."
+        ),
+    )
     features: List[str] = []
     full_feature_names: bool = False
     include_feature_view_version_metadata: bool = False
@@ -349,6 +357,11 @@ async def _get_features(
     request: Union[GetOnlineFeaturesRequest, GetOnlineDocumentsRequest],
     store: "feast.FeatureStore",
 ):
+    model_version = getattr(request, "model_version", None)
+    if model_version is not None and not request.feature_service:
+        raise HTTPException(
+            status_code=422, detail="model_version requires feature_service"
+        )
     if request.feature_service:
         feature_service = await run_in_threadpool(
             store.get_feature_service, request.feature_service, allow_cache=True
@@ -356,6 +369,10 @@ async def _get_features(
         assert_permissions(
             resource=feature_service, actions=[AuthzedAction.READ_ONLINE]
         )
+        if model_version is not None:
+            feature_service = feature_service.for_model_version(model_version)
+        elif feature_service.model and not feature_service.current_model_version:
+            raise ModelVersionNotFoundException(request.feature_service, None, [])
         features = feature_service  # type: ignore
     elif is_auth_necessary(get_security_manager()):
         all_feature_views, all_on_demand_feature_views = await run_in_threadpool(

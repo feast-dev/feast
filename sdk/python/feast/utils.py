@@ -34,7 +34,9 @@ from feast.constants import FEAST_FS_YAML_FILE_PATH_ENV_NAME
 from feast.entity import Entity
 from feast.errors import (
     FeatureNameCollisionError,
+    FeatureServiceNotFoundException,
     FeatureViewNotFoundException,
+    ModelVersionNotFoundException,
     RequestDataNotFoundInEntityRowsException,
 )
 from feast.field import Field
@@ -1368,6 +1370,13 @@ def _get_features(
 
     _feature_refs = []
     if isinstance(_features, FeatureService):
+        if _features._detached:
+            return [
+                f"{projection.name_to_use()}:{feature.name}"
+                for projection in _features.feature_view_projections
+                for feature in projection.features
+            ]
+
         # Create cache key for feature service resolution
         cache_key = f"{_features.name}:{project}:{hash(tuple(str(fv) for fv in _features.feature_view_projections))}"
 
@@ -1377,13 +1386,18 @@ def _get_features(
                 return registry._feature_service_cache[cache_key]
 
         # Resolve feature service from registry
-        feature_service_from_registry = registry.get_feature_service(
-            _features.name, project, allow_cache
+        feature_service_from_registry = _resolve_feature_service(
+            registry, project, _features, allow_cache
         )
         # Unresolved string-ref services have no projections yet, so skip the
         # inconsistency check; we resolve from the registry regardless.
         is_unresolved = bool(getattr(_features, "_pending_feature_refs", None))
-        if not is_unresolved and feature_service_from_registry != _features:
+        if (
+            not is_unresolved
+            and not _features.model
+            and not feature_service_from_registry._detached
+            and feature_service_from_registry != _features
+        ):
             warnings.warn(
                 "The FeatureService object that has been passed in as an argument is "
                 "inconsistent with the version from the registry. Potentially a newer version "
@@ -1397,12 +1411,49 @@ def _get_features(
             )
 
         # Cache the result if caching is enabled and available
-        if allow_cache and hasattr(registry, "_feature_service_cache"):
+        if (
+            allow_cache
+            and hasattr(registry, "_feature_service_cache")
+            and not feature_service_from_registry._detached
+        ):
             registry._feature_service_cache[cache_key] = _feature_refs
     else:
         assert isinstance(_features, list)
         _feature_refs = _features
     return _feature_refs
+
+
+def _resolve_feature_service(
+    registry: "BaseRegistry",
+    project: str,
+    feature_service: "FeatureService",
+    allow_cache: bool = False,
+) -> "FeatureService":
+    """Return the feature service whose features should be read.
+
+    That is the registry's version when the service has been applied. The passed
+    object is used as is when it has not been applied, when it was loaded from a
+    model, or when the registry only points to a model: that pointer describes the
+    deployed version, which must not replace the features being trained on.
+    """
+    if feature_service._detached:
+        return feature_service
+
+    try:
+        applied = registry.get_feature_service(
+            feature_service.name, project, allow_cache
+        )
+    except FeatureServiceNotFoundException:
+        if feature_service.model:
+            raise
+        return feature_service.detach(registry, project)
+
+    if applied.model:
+        if not feature_service.model:
+            return feature_service.detach(registry, project)
+        if not applied.current_model_version:
+            raise ModelVersionNotFoundException(applied.name, None, [])
+    return applied
 
 
 def _list_feature_views(
@@ -1448,12 +1499,15 @@ def _get_feature_views_to_use(
     from feast.on_demand_feature_view import OnDemandFeatureView
 
     if isinstance(features, FeatureService):
-        # An unresolved string-ref service has no projections until applied, so
-        # resolve it from the registry (matching _get_features). Never applied ->
-        # get_feature_service raises FeatureServiceNotFoundException.
-        if getattr(features, "_pending_feature_refs", None):
-            features = registry.get_feature_service(
-                features.name, project, allow_cache=allow_cache
+        # Services with string refs, inferred features or a model have incomplete
+        # projections until resolved (matching _get_features).
+        if (
+            features._pending_feature_refs
+            or features.model
+            or not all(p.features for p in features.feature_view_projections)
+        ):
+            features = _resolve_feature_service(
+                registry, project, features, allow_cache
             )
         feature_views = [
             (projection.name, projection.version_tag, projection)
@@ -1683,7 +1737,22 @@ def _get_cached_request_context(
     registry_ts = getattr(registry, "cached_registry_proto_created", None)
 
     if isinstance(features, _FS):
-        features_key: tuple = ("__fs__", features.name)
+        # The name alone is not enough: model versions and services that were not
+        # applied can share it while having different features.
+        features_key: tuple = (
+            "__fs__",
+            features.name,
+            features._detached,
+            tuple(features._pending_feature_refs),
+            tuple(
+                (
+                    projection.name_to_use(),
+                    tuple(projection.join_key_map.items()),
+                    tuple(feature.name for feature in projection.features),
+                )
+                for projection in features.feature_view_projections
+            ),
+        )
     else:
         features_key = tuple(features)
 

@@ -65,7 +65,9 @@ from feast.errors import (
     ConflictingFeatureViewNames,
     DataFrameSerializationError,
     DataSourceRepeatNamesException,
+    FeatureServiceNotFoundException,
     FeatureViewNotFoundException,
+    ModelFeatureSyncError,
     ProjectNotFoundException,
     ProjectObjectNotFoundException,
     PushSourceNotFoundException,
@@ -967,7 +969,10 @@ class FeatureStore:
         )
 
     def get_feature_service(
-        self, name: str, allow_cache: bool = False
+        self,
+        name: str,
+        allow_cache: bool = False,
+        model_version: Optional[str] = None,
     ) -> FeatureService:
         """
         Retrieves a feature service.
@@ -975,14 +980,20 @@ class FeatureStore:
         Args:
             name: Name of feature service.
             allow_cache: Whether to allow returning feature services from a cached registry.
+            model_version: For a service backed by a model, the model version whose
+                features to use instead of the version synced last.
 
         Returns:
             The specified feature service.
 
         Raises:
             FeatureServiceNotFoundException: The feature service could not be found.
+            ModelVersionNotFoundException: The model version has not been synced.
         """
-        return self.registry.get_feature_service(name, self.project, allow_cache)
+        service = self.registry.get_feature_service(name, self.project, allow_cache)
+        if model_version is not None:
+            return service.for_model_version(model_version)
+        return service
 
     def get_feature_view(
         self, name: str, allow_registry_cache: bool = False
@@ -1280,12 +1291,113 @@ class FeatureStore:
             ]
         }
         for feature_service in feature_services_to_update:
+            if feature_service.model:
+                self._load_model_features_for_apply(feature_service, fvs_to_resolve_map)
+                continue
             # Resolve string feature refs (e.g. "driver_stats@v2") before
             # inference. No-op for object-only services.
             feature_service.resolve_pending_refs(
                 self.project, self.registry, fvs_to_update=fvs_to_resolve_map
             )
             feature_service.infer_features(fvs_to_update=fvs_to_update_map)
+
+    def _load_model_features(
+        self,
+        feature_service: FeatureService,
+        feature_views: Optional[Dict[str, BaseFeatureView]] = None,
+    ) -> None:
+        """Set *feature_service*'s features from the model it points to."""
+        assert feature_service.model
+        if self.mlflow is None:
+            raise ValueError(
+                f"FeatureService '{feature_service.name}' reads its features from "
+                f"'{feature_service.model}'. Enable 'mlflow' in feature_store.yaml "
+                f"and install the 'feast[mlflow]' extra."
+            )
+        version, projections = self.mlflow.load_model_projections(
+            feature_service.model, feature_views
+        )
+        feature_service.set_model_version(version, projections)
+
+    def _load_model_features_for_apply(
+        self,
+        feature_service: FeatureService,
+        feature_views: Dict[str, BaseFeatureView],
+    ) -> None:
+        """Fill in a model-backed service that is defined in the feature repo.
+
+        The repo only holds the pointer, so versions synced earlier are carried
+        over. If the model cannot be read, applying still succeeds: the pointer may
+        be created before the first model, and an MLflow outage must not block
+        unrelated changes or drop features that are being served.
+        """
+        try:
+            applied = self.registry.get_feature_service(
+                feature_service.name, self.project
+            )
+        except FeatureServiceNotFoundException:
+            applied = None
+        if applied is not None and applied.model == feature_service.model:
+            feature_service.model_versions = applied.model_versions
+            feature_service.current_model_version = applied.current_model_version
+            feature_service.feature_view_projections = applied.feature_view_projections
+
+        try:
+            self._load_model_features(feature_service, feature_views)
+        except Exception as e:
+            kept = feature_service.current_model_version
+            warnings.warn(
+                f"Could not read the features of '{feature_service.model}' for "
+                f"feature service '{feature_service.name}'; "
+                + (f"keeping version {kept}" if kept else "it has no features yet")
+                + f". Run `feast feature-services sync` to retry. Cause: {e}"
+            )
+
+    def sync_model_feature_services(
+        self, names: Optional[List[str]] = None
+    ) -> Dict[str, Tuple[Optional[str], str]]:
+        """Update model-backed feature services to the versions they point to now.
+
+        Run this after promoting a model, or on a schedule. Each service is updated
+        on its own: one that fails keeps serving its last good version.
+
+        Args:
+            names: Feature services to sync. Defaults to all model-backed ones.
+
+        Returns:
+            The previous and current model version by feature service name.
+
+        Raises:
+            ModelFeatureSyncError: If any service could not be synced. The others
+                have still been updated.
+        """
+        if names:
+            services = [self.get_feature_service(name) for name in names]
+            for service in services:
+                if not service.model:
+                    raise ValueError(
+                        f"FeatureService '{service.name}' is not backed by a model."
+                    )
+        else:
+            services = [s for s in self.list_feature_services() if s.model]
+
+        versions: Dict[str, Tuple[Optional[str], str]] = {}
+        errors: Dict[str, Exception] = {}
+        for service in services:
+            previous = service.current_model_version
+            try:
+                self._load_model_features(service)
+                self.registry.apply_feature_service(service, self.project)
+            except Exception as e:
+                errors[service.name] = e
+                continue
+            assert service.current_model_version
+            versions[service.name] = (previous, service.current_model_version)
+
+        self._clear_feature_service_cache()
+        if errors:
+            raise ModelFeatureSyncError(errors, versions)
+        return versions
 
     def _validate_materialize_version(
         self,

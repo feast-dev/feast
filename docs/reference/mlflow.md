@@ -307,6 +307,73 @@ Resolution order:
 1. Model version tag `feast.feature_service` (set by `register_model()`)
 2. Training run tag `feast.feature_service` (set by auto-logging)
 
+### Keep the feature definition with the model
+
+Instead of registering a feature service for every model, you can store the list of
+features inside the model and let Feast read it from there.
+
+**Train and push.** Pass a `FeatureService` that was never applied to Feast:
+
+```python
+inputs = FeatureService(name="fraud", features=[card_activity[["spend_7d"]], card_risk])
+
+df = store.get_historical_features(entity_df=entity_df, features=inputs).to_df()
+
+with store.mlflow.start_run() as run:
+    store.mlflow.log_model(model, "model", features=inputs)
+store.mlflow.register_model(f"runs:/{run.info.run_id}/model", "fraud")
+```
+
+The definition is saved in the model's metadata, so it is frozen with the model
+version. It holds names only (feature views, aliases, join key mappings and
+features), not data source details. When you call MLflow's own `log_model`, pass
+`metadata=store.mlflow.features_metadata(inputs)`. To read a definition back, use
+`store.mlflow.load_features("models:/fraud@production")`.
+
+**Serve.** Apply one pointer per model to the feature repo. It does not change when a
+new version is pushed:
+
+```python
+fraud = FeatureService(name="fraud", model="models:/fraud@production")
+```
+
+Then update Feast after each promotion, or on a schedule:
+
+```bash
+feast feature-services sync
+```
+
+`feast apply` syncs too. Feast stores the definitions in its own registry, so serving
+does not depend on MLflow. If a version cannot be read, or needs a feature that does not
+exist, the last good version stays in use: `sync` fails, and `apply` prints a warning.
+
+**Request the version you have loaded.** During a rollout some servers still run the
+previous model, so they should name their version:
+
+```python
+store.get_online_features(
+    features=store.get_feature_service("fraud", model_version="3"), entity_rows=rows
+)
+```
+
+Over HTTP, send `"feature_service": "fraud", "model_version": "3"`. Without a version you
+get the one synced last. Feast keeps the 10 most recently synced versions.
+
+{% hint style="warning" %}
+Whoever can push or promote a version of the model decides which features are returned to
+everyone with `READ_ONLINE` on the feature service. Make sure access control is enabled in
+MLflow: open source MLflow does not enable it by default.
+{% endhint %}
+
+Limitations:
+
+- The Go feature server serves the version synced last and rejects `model_version`.
+- `precompute_online` cannot be combined with `model`.
+- Feature view versions are only pinned if you pin them yourself, e.g. `"card_risk@v2"`.
+
+[examples/model-backed-feature-services](https://github.com/feast-dev/feast/tree/master/examples/model-backed-feature-services)
+runs the whole flow.
+
 ### Reproduce training from a past run
 
 ```python
