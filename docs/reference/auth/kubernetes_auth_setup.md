@@ -114,7 +114,17 @@ policy = CombinedGroupNamespacePolicy(
 
 ### Server Configuration
 
-The server automatically extracts groups, namespaces and roles when using Kubernetes authentication. No additional configuration is required beyond the existing Kubernetes auth setup.
+By default, Feast supplements the groups returned by Kubernetes TokenReview for a service account with groups discovered through RoleBindings in the account's namespace and ClusterRoleBindings. Feast lists ClusterRoles once per discovery when there are group subjects to check. If Kubernetes denies `list` with HTTP 403, Feast falls back to individual `get` requests for the referenced roles.
+
+If your policies do not depend on these additional groups, disable discovery in the server's `feature_store.yaml`:
+
+```yaml
+auth:
+  type: kubernetes
+  enable_namespace_group_discovery: false
+```
+
+Alternatively, set `FEAST_KUBERNETES_ENABLE_NAMESPACE_GROUP_DISCOVERY=false` on the server container. An explicit YAML setting takes precedence. This skips both sources of supplemental groups, not TokenReview, the service account's own namespace, or role resolution in the Feast namespace. Regular user lookups are unchanged and can still require listing ClusterRoleBindings.
 
 ### Client Configuration
 
