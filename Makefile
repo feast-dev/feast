@@ -173,13 +173,13 @@ benchmark-python-local: ## Run integration + benchmark tests for Python (local d
 ##@ Tests
 
 PYTEST_UNIT_WORKERS ?= 8
+# Set to false to skip measuring coverage, which slows the tests down.
+PYTEST_UNIT_COVERAGE ?= true
 
 test-python-unit: ## Run Python unit tests (use pattern=<pattern> to filter tests, e.g., pattern=milvus, pattern=test_online_retrieval.py, pattern=test_online_retrieval.py::test_get_online_features_milvus)
 	# --no-sync: CI installs via hashed uv pip sync first; re-sync can downgrade protobuf.
 	uv run --no-sync python -m pytest -n $(PYTEST_UNIT_WORKERS) --color=yes $(if $(pattern),-k "$(pattern)") \
-		--cov=feast \
-		--cov-report=xml \
-		--cov-report=term-missing \
+		$(if $(filter true,$(PYTEST_UNIT_COVERAGE)),--cov=feast --cov-report=xml --cov-report=term-missing) \
 		sdk/python/tests/unit
 
 # Standalone `feast mcp` server (feast[mcp-server] extra). Already covered by

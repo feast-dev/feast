@@ -30,6 +30,8 @@ jobs:
     env:
       OS: ${{ matrix.os }}
       PYTHON: ${{ matrix.python-version }}
+      # Only the 3.12 job uploads coverage.
+      PYTEST_UNIT_COVERAGE: ${{ matrix.python-version == '3.12' }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Python
@@ -97,6 +99,7 @@ jobs:
       RAY_DISABLE_RUNTIME_ENV_HOOK: "1"
       PYTHONDONTWRITEBYTECODE: "1"
       PYTEST_UNIT_WORKERS: "4"
+      PYTEST_UNIT_COVERAGE: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
