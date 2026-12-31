@@ -21,6 +21,7 @@ Usage: `Fixes #<issue number>`, or `Fixes (paste link of issue)`.
 -->
 
 # Checks
+- [ ] **Required** I understand all changes in this PR, including any AI-assisted code, and can explain how they work and why they are needed.
 - [ ] I've made sure the tests are passing.
 - [ ] My commits are signed off (`git commit -s`)
 - [ ] My PR title follows [conventional commits](https://www.conventionalcommits.org/) format
