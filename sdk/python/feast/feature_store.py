@@ -1198,12 +1198,14 @@ class FeatureStore:
     ):
         """Makes inferences for entities, feature views, odfvs, and feature services."""
         lvs_to_update = lvs_to_update or []
+        provider = self._get_provider()
 
         update_data_sources_with_inferred_event_timestamp_col(
-            data_sources_to_update, self.config
+            provider, data_sources_to_update, self.config
         )
 
         update_data_sources_with_inferred_event_timestamp_col(
+            provider,
             [
                 view.batch_source
                 for view in views_to_update
@@ -1213,6 +1215,7 @@ class FeatureStore:
         )
 
         update_data_sources_with_inferred_event_timestamp_col(
+            provider,
             [
                 view.batch_source
                 for view in sfvs_to_update
@@ -1222,13 +1225,13 @@ class FeatureStore:
         )
 
         update_data_sources_with_inferred_event_timestamp_col(
+            provider,
             [lv.batch_source for lv in lvs_to_update if lv.batch_source is not None],
             self.config,
         )
 
         # New feature views may reference previously applied entities.
         entities = self._list_entities()
-        provider = self._get_provider()
         update_feature_views_with_inferred_features_and_entities(
             provider,
             views_to_update,

@@ -5,6 +5,7 @@ import pytest
 from feast import RepoConfig
 from feast.errors import RegistryInferenceFailure
 from feast.inference import update_data_sources_with_inferred_event_timestamp_col
+from feast.infra.provider import get_provider
 from tests.utils.data_source_test_creator import prep_file_source
 
 
@@ -12,19 +13,20 @@ from tests.utils.data_source_test_creator import prep_file_source
 def test_update_file_data_source_with_inferred_event_timestamp_col(simple_dataset_1):
     df_with_two_viable_timestamp_cols = simple_dataset_1.copy(deep=True)
     df_with_two_viable_timestamp_cols["ts_2"] = simple_dataset_1["ts_1"]
+    config = RepoConfig(
+        provider="local",
+        project="test",
+        registry="test.pb",
+        entity_key_serialization_version=3,
+    )
+    provider = get_provider(config)
 
     with prep_file_source(df=simple_dataset_1) as file_source:
         data_sources = [
             file_source,
         ]
         update_data_sources_with_inferred_event_timestamp_col(
-            data_sources,
-            RepoConfig(
-                provider="local",
-                project="test",
-                registry="test.pb",
-                entity_key_serialization_version=3,
-            ),
+            provider, data_sources, config
         )
         actual_event_timestamp_cols = [
             source.timestamp_field for source in data_sources
@@ -36,13 +38,7 @@ def test_update_file_data_source_with_inferred_event_timestamp_col(simple_datase
         with pytest.raises(RegistryInferenceFailure):
             # two viable timestamp_fields
             update_data_sources_with_inferred_event_timestamp_col(
-                [file_source],
-                RepoConfig(
-                    provider="local",
-                    project="test",
-                    registry="test.pb",
-                    entity_key_serialization_version=3,
-                ),
+                provider, [file_source], config
             )
 
 
@@ -56,14 +52,14 @@ def test_update_data_sources_with_inferred_event_timestamp_col(universal_data_so
         data_source.timestamp_field = None
         data_source.event_timestamp_column = None
 
+    config = RepoConfig(
+        provider="local",
+        project="test",
+        registry="test.pb",
+        entity_key_serialization_version=3,
+    )
     update_data_sources_with_inferred_event_timestamp_col(
-        data_sources_copy.values(),
-        RepoConfig(
-            provider="local",
-            project="test",
-            registry="test.pb",
-            entity_key_serialization_version=3,
-        ),
+        get_provider(config), data_sources_copy.values(), config
     )
     actual_event_timestamp_cols = [
         source.timestamp_field for source in data_sources_copy.values()
