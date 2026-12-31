@@ -163,12 +163,21 @@ class RemoteRetrievalJob(RetrievalJob):
     # Invoked to synchronously execute the underlying query and return the result as an arrow table
     # This is where do_get service is invoked
     def _to_arrow_internal(self, timeout: Optional[int] = None) -> pa.Table:
-        return _send_retrieve_remote(
+        table = _send_retrieve_remote(
             self.api,
             self.api_parameters,
             self.entity_df,
             self.table,
             self.client,
+        )
+        # The server runs the on demand transformations, so RetrievalJob.to_arrow skips
+        # them here, along with dropping their inputs.
+        return table.drop_columns(
+            [
+                col
+                for col in table.column_names
+                if col in self._unrequested_odfv_input_columns
+            ]
         )
 
     @property
