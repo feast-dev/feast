@@ -770,6 +770,27 @@ def _validate_feature_refs(feature_refs: List[str], full_feature_names: bool = F
         raise FeatureNameCollisionError(collided_feature_refs, full_feature_names)
 
 
+def _validate_grouped_feature_refs(
+    grouped_refs: List[Tuple[Union["FeatureView", "OnDemandFeatureView"], List[str]]],
+    full_feature_names: bool = False,
+):
+    """
+    Validates that there are no collisions among the features that a request reads.
+
+    Besides the requested features, these are the inputs of the requested on demand
+    feature views, so _validate_feature_refs can't find all collisions before the
+    features are grouped.
+    """
+    _validate_feature_refs(
+        [
+            f"{view.projection.name_to_use()}:{feature_name}"
+            for view, feature_names in grouped_refs
+            for feature_name in feature_names
+        ],
+        full_feature_names,
+    )
+
+
 def _group_feature_refs(
     features: List[str],
     all_feature_views: List["FeatureView"],
@@ -1621,6 +1642,7 @@ def _get_online_request_context(
         requested_feature_views,
         requested_on_demand_feature_views,
     )
+    _validate_grouped_feature_refs(grouped_refs, full_feature_names)
 
     # Build expected result names, including version tag when present so
     # multi-version queries (e.g. fv@v1:feat, fv@v2:feat) match the response.

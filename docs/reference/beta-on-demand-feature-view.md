@@ -260,6 +260,8 @@ store.push("driver_hourly_stats_view", data)
 **Note**: The name of the on demand feature view is the function name (e.g., `transformed_conv_rate`).
 {% endhint %}
 
+Feast also reads the source features of the on demand feature views in a request. If two features that it reads have the same name, retrieval fails with a `FeatureNameCollisionError`, even if the transformation doesn't use them. To avoid this, select the features that you need in `sources`, for example `driver_hourly_stats_view[["conv_rate"]]`, or set `full_feature_names=True`.
+
 #### Offline Features
 
 Retrieve historical features by referencing individual features or using a feature service:
