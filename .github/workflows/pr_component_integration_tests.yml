@@ -18,9 +18,11 @@ permissions:
 jobs:
   component-test:
     name: component-test (${{ matrix.backend }})
+    # Any label event runs this, not just a test label: a skipped check counts as passed.
     if:
-      ((github.event.action == 'labeled' && (github.event.label.name == 'approved' || github.event.label.name == 'lgtm' || github.event.label.name == 'ok-to-test')) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ok-to-test') || contains(github.event.pull_request.labels.*.name, 'approved') || contains(github.event.pull_request.labels.*.name, 'lgtm')))) &&
+      (contains(github.event.pull_request.labels.*.name, 'ok-to-test') ||
+      contains(github.event.pull_request.labels.*.name, 'approved') ||
+      contains(github.event.pull_request.labels.*.name, 'lgtm')) &&
       github.event.pull_request.base.repo.full_name == 'feast-dev/feast'
     runs-on: ubuntu-latest
     timeout-minutes: 60
