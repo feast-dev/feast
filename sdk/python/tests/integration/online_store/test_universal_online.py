@@ -1,5 +1,4 @@
 import asyncio
-import os
 import random
 import time
 import unittest
@@ -58,8 +57,6 @@ from tests.utils.data_source_test_creator import prep_file_source
 def test_connection_pool_online_stores(
     environment, universal_data_sources, fake_ingest_data, conn_type
 ):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
     fs.config.online_store.conn_type = conn_type
     fs.config.online_store.min_conn = 1
@@ -92,8 +89,6 @@ def test_connection_pool_online_stores(
 @pytest.mark.integration
 @pytest.mark.universal_online_stores(only=["redis"])
 def test_entity_ttl_online_store(environment, universal_data_sources, fake_ingest_data):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
     # setting ttl setting in online store to 1 second
     fs.config.online_store.key_ttl_seconds = 1
@@ -120,8 +115,8 @@ def test_entity_ttl_online_store(environment, universal_data_sources, fake_inges
     assertpy.assert_that(df["acc_rate"].iloc[0]).is_close_to(0.6, 1e-6)
     assertpy.assert_that(df["conv_rate"].iloc[0]).is_close_to(0.5, 1e-6)
 
-    # simulate time passing for testing ttl
-    time.sleep(1)
+    # wait well past the 1 second ttl
+    time.sleep(2)
 
     # retrieve the same entity again
     df = fs.get_online_features(
@@ -142,8 +137,6 @@ def test_entity_ttl_online_store(environment, universal_data_sources, fake_inges
 @pytest.mark.integration
 @pytest.mark.universal_online_stores(only=["redis", "pgvector"])
 def test_write_to_online_store_event_check(environment):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
 
     # write same data points 3 with different timestamps

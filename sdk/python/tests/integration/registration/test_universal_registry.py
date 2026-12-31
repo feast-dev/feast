@@ -444,7 +444,7 @@ all_fixtures = [
     ),
 ]
 
-if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
+if os.getenv("FEAST_RUN_CLOUD_TESTS") == "True":
     all_fixtures.extend(
         [
             "s3_registry",

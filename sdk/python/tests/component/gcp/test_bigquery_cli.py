@@ -14,7 +14,7 @@ from tests.utils.e2e_test_validation import validate_nullable_online_store
 
 
 @pytest.mark.skipif(
-    os.getenv("FEAST_IS_LOCAL_TEST") == "True", reason="Needs real BigQuery"
+    os.getenv("FEAST_RUN_CLOUD_TESTS") != "True", reason="Needs real BigQuery"
 )
 def test_nullable_online_store() -> None:
     validate_nullable_online_store(

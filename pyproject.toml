@@ -339,16 +339,16 @@ feast = { path = ".", editable = true, extras = ["duckdb", "delta", "grpcio", "t
 
 [tool.pixi.feature.duckdb-tests.tasks]
 install-delta-extension = "python -c \"import duckdb; duckdb.connect().install_extension('delta')\""
-test = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+test = { depends-on = ["install-delta-extension"], cmd = "python -m pytest -n 8 --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.duckdb_repo_configuration" } }
 
 [tool.pixi.feature.ray-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["ray", "delta", "grpcio", "test"] }
 
 [tool.pixi.feature.ray-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.ray_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+test-offline = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.ray_repo_configuration" } }
 # Two processes: the engine tests restart Ray, which the other tests share for the session.
-test-compute-engine = { cmd = "python -m pytest -v sdk/python/tests/component/ray/test_compute.py sdk/python/tests/component/ray/test_source_feature_views.py", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test-compute-units = { cmd = "python -m pytest -v --ignore=sdk/python/tests/component/ray/test_compute.py --ignore=sdk/python/tests/component/ray/test_source_feature_views.py sdk/python/tests/component/ray", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-compute-engine = { cmd = "python -m pytest -v sdk/python/tests/component/ray/test_compute.py sdk/python/tests/component/ray/test_source_feature_views.py", env = { PYTHONPATH = "." } }
+test-compute-units = { cmd = "python -m pytest -v --ignore=sdk/python/tests/component/ray/test_compute.py --ignore=sdk/python/tests/component/ray/test_source_feature_views.py sdk/python/tests/component/ray", env = { PYTHONPATH = "." } }
 test-compute = { depends-on = ["test-compute-engine", "test-compute-units"] }
 test = { depends-on = ["test-offline", "test-compute"] }
 
@@ -357,12 +357,12 @@ feast = { path = ".", editable = true, extras = ["aws", "grpcio", "test"] }
 moto = "<5"
 
 [tool.pixi.feature.aws-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/aws", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True", AWS_ACCESS_KEY_ID = "test", AWS_SECRET_ACCESS_KEY = "test", AWS_EC2_METADATA_DISABLED = "true" } }  # pragma: allowlist secret
+test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/aws", env = { PYTHONPATH = "." } }
+test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration", FEAST_LOCAL_ONLINE_CONTAINER = "True", AWS_ACCESS_KEY_ID = "test", AWS_SECRET_ACCESS_KEY = "test", AWS_EC2_METADATA_DISABLED = "true" } }  # pragma: allowlist secret
 # Needs credentials. Not marked as a local test, so missing credentials fail instead of skipping.
-test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/aws/test_redshift_cli.py", env = { PYTHONPATH = "." } }
+test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/aws/test_redshift_cli.py", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
 # Everything that runs without credentials.
 test-local = { depends-on = ["test-component", "test-emulated"] }
 test = { depends-on = ["test-offline", "test-online", "test-component", "test-cloud"] }
@@ -371,12 +371,12 @@ test = { depends-on = ["test-offline", "test-online", "test-component", "test-cl
 feast = { path = ".", editable = true, extras = ["gcp", "grpcio", "test"] }
 
 [tool.pixi.feature.gcp-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/gcp", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True" } }
+test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/gcp", env = { PYTHONPATH = "." } }
+test-emulated = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.gcp_repo_configuration", FEAST_LOCAL_ONLINE_CONTAINER = "True" } }
 # Needs credentials. Not marked as a local test, so missing credentials fail instead of skipping.
-test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/gcp/test_bigquery_cli.py", env = { PYTHONPATH = "." } }
+test-cloud = { cmd = "python -m pytest -v sdk/python/tests/component/gcp/test_bigquery_cli.py", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
 # Everything that runs without credentials.
 test-local = { depends-on = ["test-component", "test-emulated"] }
 test = { depends-on = ["test-offline", "test-online", "test-component", "test-cloud"] }
@@ -385,33 +385,33 @@ test = { depends-on = ["test-offline", "test-online", "test-component", "test-cl
 feast = { path = ".", editable = true, extras = ["snowflake", "grpcio", "test"] }
 
 [tool.pixi.feature.snowflake-tests.tasks]
-test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.snowflake_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.snowflake_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/snowflake", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-offline = { cmd = "python -m pytest -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.snowflake_repo_configuration" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.snowflake_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/snowflake", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-offline", "test-online", "test-component"] }
 
 [tool.pixi.feature.milvus-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["milvus", "grpcio", "test"] }
 
 [tool.pixi.feature.milvus-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.milvus_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/milvus", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.milvus_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/milvus", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.remote-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["k8s", "grpcio", "test"] }
 
 [tool.pixi.feature.remote-tests.tasks]
-test-offline = { cmd = "python -m pytest -n 4 --dist loadgroup -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.remote_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/remote", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-offline = { cmd = "python -m pytest -n 4 --dist loadgroup -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.remote_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/remote", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-offline", "test-component"] }
 
 [tool.pixi.feature.redis-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["redis", "glide", "grpcio", "test"] }
 
 [tool.pixi.feature.redis-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.redis_repo_configuration", FEAST_IS_LOCAL_TEST = "True", FEAST_LOCAL_ONLINE_CONTAINER = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/redis", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.redis_repo_configuration", FEAST_LOCAL_ONLINE_CONTAINER = "True" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/redis", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.postgres-tests.pypi-dependencies]
@@ -419,42 +419,42 @@ feast = { path = ".", editable = true, extras = ["postgres", "redis", "grpcio", 
 
 [tool.pixi.feature.postgres-tests.tasks]
 # Types only: these stores' test loaders cannot write the struct column in the shared retrieval data.
-test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.postgres_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.postgres_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.postgres_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-pgvector = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.pgvector_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/postgres", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.postgres_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.postgres_offline_store.tests" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.postgres_repo_configuration" } }
+test-pgvector = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.postgres_online_store.pgvector_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/postgres", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-offline", "test-online", "test-pgvector", "test-component"] }
 
 [tool.pixi.feature.mysql-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["mysql", "grpcio", "test"] }
 
 [tool.pixi.feature.mysql-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.mysql_online_store.mysql_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/mysql", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.mysql_online_store.mysql_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/mysql", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.mongodb-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["mongodb", "grpcio", "test"] }
 
 [tool.pixi.feature.mongodb-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.mongodb_online_store.mongodb_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/mongodb", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.mongodb_online_store.mongodb_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/mongodb", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.qdrant-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["qdrant", "grpcio", "test"] }
 
 [tool.pixi.feature.qdrant-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.qdrant_online_store.qdrant_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/qdrant", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.qdrant_online_store.qdrant_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/qdrant", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.singlestore-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["singlestore", "grpcio", "test"] }
 
 [tool.pixi.feature.singlestore-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.singlestore_online_store.singlestore_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/singlestore", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.singlestore_online_store.singlestore_repo_configuration" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/singlestore", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-online", "test-component"] }
 
 [tool.pixi.feature.clickhouse-tests.pypi-dependencies]
@@ -462,43 +462,43 @@ feast = { path = ".", editable = true, extras = ["clickhouse", "postgres", "redi
 
 [tool.pixi.feature.clickhouse-tests.tasks]
 # Types only: these stores' test loaders cannot write the struct column in the shared retrieval data.
-test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.clickhouse_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.clickhouse_offline_store.tests", FEAST_IS_LOCAL_TEST = "True" } }
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/clickhouse", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-offline = { cmd = "python -m pytest -v --integration sdk/python/tests/integration/offline_store/test_universal_types.py", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.offline_stores.contrib.clickhouse_repo_configuration", PYTEST_PLUGINS = "feast.infra.offline_stores.contrib.clickhouse_offline_store.tests" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/clickhouse", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-offline", "test-component"] }
 
 [tool.pixi.feature.trino-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["trino", "redis", "grpcio", "test"] }
 
 [tool.pixi.feature.trino-tests.tasks]
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/trino", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/trino", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.spark-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["spark", "redis", "delta", "aws", "grpcio", "test"] }
 
 [tool.pixi.feature.spark-tests.tasks]
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/spark", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/spark", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.scylladb-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["scylladb", "grpcio", "test"] }
 
 [tool.pixi.feature.scylladb-tests.tasks]
-test-component = { cmd = "python -m pytest -v sdk/python/tests/component/scylladb", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
+test-component = { cmd = "python -m pytest -v sdk/python/tests/component/scylladb", env = { PYTHONPATH = "." } }
 test = { depends-on = ["test-component"] }
 
 [tool.pixi.feature.cassandra-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["cassandra", "grpcio", "test"] }
 
 [tool.pixi.feature.cassandra-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.cassandra_online_store.cassandra_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.cassandra_online_store.cassandra_repo_configuration" } }
 test = { depends-on = ["test-online"] }
 
 [tool.pixi.feature.elasticsearch-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["elasticsearch", "grpcio", "test"] }
 
 [tool.pixi.feature.elasticsearch-tests.tasks]
-test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.elasticsearch_online_store.elasticsearch_repo_configuration", FEAST_IS_LOCAL_TEST = "True" } }
+test-online = { cmd = "python -m pytest -v --integration --ignore=sdk/python/tests/integration/online_store/test_hybrid_online_store.py --ignore-glob='*chronon*' sdk/python/tests/integration/online_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "feast.infra.online_stores.elasticsearch_online_store.elasticsearch_repo_configuration" } }
 test = { depends-on = ["test-online"] }
 
 [tool.pixi.feature.registration-tests.pypi-dependencies]
@@ -506,8 +506,8 @@ feast = { path = ".", editable = true, extras = ["aws", "gcp", "grpcio", "postgr
 grpcio-testing = ">=1.56.2"
 
 [tool.pixi.feature.registration-tests.tasks]
-test = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = ".", FEAST_IS_LOCAL_TEST = "True" } }
-test-ci = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = "." } }
+test = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = "." } }
+test-ci = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
 
 [tool.pixi.environments]
 aws-tests = ["py311", "aws-tests"]

@@ -165,10 +165,10 @@ compile-protos-python: ## Compile Python protobuf files
 	python infra/scripts/generate_protos.py
 
 benchmark-python: ## Run integration + benchmark tests for Python
-	IS_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+	IS_TEST=True FEAST_RUN_CLOUD_TESTS=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
 
 benchmark-python-local: ## Run integration + benchmark tests for Python (local dev mode)
-	IS_TEST=True FEAST_IS_LOCAL_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+	IS_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
 
 ##@ Tests
 
@@ -206,7 +206,6 @@ test-python-smoke: ## Quick smoke test for development
 		-n 4 --tb=short
 
 test-python-integration: ## Run Python integration tests (no cloud credentials needed)
-	FEAST_IS_LOCAL_TEST=True \
 	FEAST_LOCAL_ONLINE_CONTAINER=True \
 	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
 		-m "not ray_offline_stores_only" \
