@@ -19,43 +19,16 @@
         - Runs all of the unit tests that should always pass.
     - `linter`
         - Lints your pr for styling or complexity issues using mypy, isort, and flake.
-    - `fork-pr-integration-tests-[provider]`
-        - Run all of the integration tests to test Feast functionality on your fork for a specific provider.
-        - The `.github/workflows` folder has examples of common workflows(`aws`, `gcp`, and `snowflake`).
-            1. Move the `fork_pr_integration_tests_[provider].yml` from `.github/fork_workflows` to `.github/workflows`.
-            2. Edit `fork_pr_integration_tests_[provider].yml` (more details below) to only run the integration tests that are relevant to your area of interest.
-            3. Push the workflow to your branch and it should automatically be added to the actions on your fork.
     - `build_wheels`
         - Release verification workflow to use for [release](release-process.md).
 
-## Integration Test Workflow Changes
-Fork specific integration tests are run by the `fork_pr_integration_tests.yml_[provider]` yaml workflow files.
+## Integration tests on your own cloud account
+Pull requests to `feast-dev/feast` run the tests that need no credentials. Tests on real AWS and GCP services run nightly on `master`.
 
-1. Under the `integration-test-python` job, replace `your github repo` with your feast github repo name.
-2. If your offline store/online store needs special setup, add it to the job similar to how gcp is setup.
+To test a change against a cloud service before it is merged, set up your credentials as described in the [Development Guide](development-guide.md), then run the tests for that provider:
 
-    ```yaml
-      - name: Authenticate to Google Cloud
-        uses: 'google-github-actions/auth@v1'
-        with:
-          credentials_json: '${{ secrets.GCP_SA_KEY }}'
-      - name: Set up gcloud SDK
-        uses: google-github-actions/setup-gcloud@v1
-        with:
-          project_id: ${{ secrets.GCP_PROJECT_ID }}
-    ```
-
-3. Add any environment variables that you need to your github [secrets](https://github.com/Azure/actions-workflow-samples/blob/master/assets/create-secrets-for-GitHub-workflows.md).
-    - For specific github secrets that you will need to test the already supported datastores(e.g AWS, Bigquery, Snowflake, etc.) refer to this [guide](https://github.com/feast-dev/feast/blob/master/CONTRIBUTING.md) under the `Integration Tests` section.
-    - Access these by setting environment variables as `secrets.SECRET_NAME`.
-4. To limit pytest in your github workflow to test only your specific tests, leverage the `-k` option for pytest.
-
-    ```bash
-    pytest -n 8 --cov=./ --cov-report=xml --color=yes sdk/python/tests --integration --durations=5 --timeout=1200 --timeout_method=thread -k "BigQuery and not dynamo and not Redshift"
-    ```
-
-    - Each test in Feast is parametrized by its offline and online store so we can filter out tests by name. The above command chooses only tests with BigQuery that do not use Dynamo or Redshift.
-
-5. Every time a pull request or a change to a pull request is made, the integration tests, the local integration tests, the unit tests, and the linter should run.
-
-> Sample fork setups can be found here: [snowflake](https://github.com/kevjumba/feast/pull/30) and [bigquery](https://github.com/kevjumba/feast/pull/31).
+```bash
+make test-python-aws-integration
+make test-python-gcp-integration
+make test-python-snowflake-integration
+```
