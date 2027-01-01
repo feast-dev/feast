@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import gc
 import importlib
+import importlib.util
 import logging
 import multiprocessing
 import os
@@ -21,7 +23,7 @@ from datetime import timedelta
 from multiprocessing import Process
 from sys import platform
 from textwrap import dedent
-from typing import Any, Dict, List, Optional, Tuple, no_type_check
+from typing import Any, Dict, Generator, List, Optional, Tuple, no_type_check
 from unittest import mock
 
 import pandas as pd
@@ -38,6 +40,29 @@ from tests.data.data_creator import (
     create_image_dataset,
 )
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
+
+# torch, scikit-learn and faiss each bundle OpenMP, and macOS crashes if faiss
+# loads before the other two.
+if platform == "darwin":
+    for _module in ("torch", "sklearn"):
+        if importlib.util.find_spec(_module):
+            importlib.import_module(_module)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection() -> Generator[None, None, None]:
+    """Pause garbage collection while test modules load.
+
+    Almost everything they import lives until the process ends, so scanning it
+    repeatedly is wasted work. Freezing it keeps later collections fast too.
+    """
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        gc.enable()
+
 
 IntegrationTestRepoConfig: Any = None
 Environment = Any
@@ -218,7 +243,9 @@ def pytest_collection_modifyitems(config, items: List[Item]):
     should_run_integration = config.getoption("--integration") is True
     should_run_benchmark = config.getoption("--benchmark") is True
 
-    integration_tests = [t for t in items if "integration" in t.keywords]
+    # Check the marker itself: keywords also hold folder names since pytest 8, so
+    # everything under tests/integration would match.
+    integration_tests = [t for t in items if t.get_closest_marker("integration")]
     if not should_run_integration:
         for t in integration_tests:
             items.remove(t)
@@ -227,7 +254,7 @@ def pytest_collection_modifyitems(config, items: List[Item]):
         for t in integration_tests:
             items.append(t)
 
-    benchmark_tests = [t for t in items if "benchmark" in t.keywords]
+    benchmark_tests = [t for t in items if t.get_closest_marker("benchmark")]
     if not should_run_benchmark:
         for t in benchmark_tests:
             items.remove(t)
