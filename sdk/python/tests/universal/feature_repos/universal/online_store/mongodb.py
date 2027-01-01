@@ -8,6 +8,8 @@ from tests.universal.feature_repos.universal.online_store_creator import (
 
 
 class MongoDBOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         # MongoDbContainer from testcontainers sets up authentication by default
