@@ -112,6 +112,9 @@ class TextChunker(BaseChunker):
     def _load(self, source: Any) -> str:
         from pathlib import Path
 
+        # A missing text is not a document that says "None" or "nan".
+        if pd.api.types.is_scalar(source) and pd.isna(source):
+            return ""
         if isinstance(source, Path) and source.exists():
             return Path(source).read_text()
         if isinstance(source, str):
@@ -130,6 +133,11 @@ class TextChunker(BaseChunker):
                 f"chunk_overlap ({self.config.chunk_overlap}) must be less than "
                 f"chunk_size ({self.config.chunk_size})"
             )
+        if self.config.chunk_size < self.config.min_chunk_size:
+            raise ValueError(
+                f"min_chunk_size ({self.config.min_chunk_size}) must not be greater "
+                f"than chunk_size ({self.config.chunk_size})"
+            )
 
         start = 0
         hit_char_limit = False
@@ -138,9 +146,14 @@ class TextChunker(BaseChunker):
             end = self._fit_to_max_chars(words, start, window_end)
 
             # Words left over after a chunk was shortened are not in any other
-            # chunk, so min_chunk_size must not drop them.
+            # chunk, so min_chunk_size must not drop them. It must not drop the
+            # first chunk either, or a short document would be lost.
             hit_char_limit = hit_char_limit or end < window_end
-            if end - start < self.config.min_chunk_size and not hit_char_limit:
+            if (
+                chunks
+                and end - start < self.config.min_chunk_size
+                and not hit_char_limit
+            ):
                 break
 
             # Slice the original text so unspaced scripts are not split by spaces.

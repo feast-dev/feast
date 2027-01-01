@@ -135,6 +135,7 @@ func (u *repeatedValue) ToProto() *prototypes.RepeatedValue {
 
 type getOnlineFeaturesRequest struct {
 	FeatureService   *string                  `json:"feature_service"`
+	ModelVersion     *string                  `json:"model_version"`
 	Features         []string                 `json:"features"`
 	Entities         map[string]repeatedValue `json:"entities"`
 	FullFeatureNames bool                     `json:"full_feature_names"`
@@ -177,6 +178,11 @@ func (s *httpServer) getOnlineFeatures(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logSpanContext.Error().Err(err).Msg("Error decoding JSON request data")
 		writeJSONError(w, fmt.Errorf("Error decoding JSON request data: %+v", err), http.StatusInternalServerError)
+		return
+	}
+	// Serving the current version instead would silently feed a model the wrong features.
+	if request.ModelVersion != nil {
+		writeJSONError(w, fmt.Errorf("model_version is not supported by the Go feature server"), http.StatusBadRequest)
 		return
 	}
 	var featureService *model.FeatureService

@@ -23,7 +23,6 @@ from feast.protos.feast.core.Project_pb2 import ProjectSpec as ProjectSpecProto
 from feast.utils import _utc_now
 
 
-@typechecked
 class Project:
     """
     Project is a collection of Feast Objects. Projects provide complete isolation of
@@ -45,6 +44,7 @@ class Project:
     created_timestamp: datetime
     last_updated_timestamp: datetime
 
+    @typechecked
     def __init__(
         self,
         *,

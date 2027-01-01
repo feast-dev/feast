@@ -7,6 +7,13 @@ from tests.universal.feature_repos.universal.online_store.mysql import (
 )
 
 FULL_REPO_CONFIGS = [
-    IntegrationTestRepoConfig(online_store_creator=MySQLOnlineStoreCreator),
-    IntegrationTestRepoConfig(online_store_creator=BatchWriteMySQLOnlineStoreCreator),
+    # online_store is only the key the suite registers each config under; without
+    # distinct values, one config silently replaces the other.
+    IntegrationTestRepoConfig(
+        online_store="mysql", online_store_creator=MySQLOnlineStoreCreator
+    ),
+    IntegrationTestRepoConfig(
+        online_store="mysql_batch_write",
+        online_store_creator=BatchWriteMySQLOnlineStoreCreator,
+    ),
 ]
