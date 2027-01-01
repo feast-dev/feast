@@ -2800,7 +2800,9 @@ class FeatureStore:
         transformed_df = self._transform_on_demand_feature_view_df(
             feature_view, input_df
         )
-        self.write_to_online_store(feature_view.name, df=transformed_df)
+        self.write_to_online_store(
+            feature_view.name, df=transformed_df, transform_on_write=False
+        )
 
     def _get_remote_materialize_url(self) -> str:
         """Get the feature server URL from online_store.path for remote materialization."""

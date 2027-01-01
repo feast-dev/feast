@@ -923,8 +923,8 @@ class TestSingletonTransformOnWrite(unittest.TestCase):
             "delta",
         ]
 
-    def _materialize_singleton_view(self, source: dict, udf) -> None:
-        """Materialize a singleton write ODFV over a file-backed feature view."""
+    def _materialize_view(self, source: dict, udf, singleton: bool = True) -> None:
+        """Materialize a Python write ODFV over a file-backed feature view."""
         now = datetime.now(timezone.utc)
         source_path = os.path.join(self.data_dir, "driver_stats.parquet")
         num_rows = len(source["driver_id"])
@@ -941,7 +941,7 @@ class TestSingletonTransformOnWrite(unittest.TestCase):
             source=FileSource(path=source_path, timestamp_field="event_timestamp"),
             ttl=timedelta(days=1),
         )
-        singleton_view = on_demand_feature_view(
+        write_view = on_demand_feature_view(
             entities=[self.driver],
             sources=[stats_view],
             schema=[
@@ -950,19 +950,19 @@ class TestSingletonTransformOnWrite(unittest.TestCase):
             ],
             mode="python",
             write_to_online_store=True,
-            singleton=True,
+            singleton=singleton,
         )(udf)
 
-        self.store.apply([self.driver, stats_view, singleton_view])
+        self.store.apply([self.driver, stats_view, write_view])
         self.store.materialize(
-            now - timedelta(days=1), now, feature_views=[singleton_view.name]
+            now - timedelta(days=1), now, feature_views=[write_view.name]
         )
 
     def test_materialize_writes_scalar_outputs(self):
         def materialized_view(inputs: dict[str, Any]) -> dict[str, Any]:
             return {"conv_plus_acc": inputs["conv_rate"] + inputs["acc_rate"]}
 
-        self._materialize_singleton_view(
+        self._materialize_view(
             {
                 "driver_id": [1001, 1002],
                 "conv_rate": [0.25, 0.5],
@@ -979,12 +979,83 @@ class TestSingletonTransformOnWrite(unittest.TestCase):
         def one_element_view(inputs: dict[str, Any]) -> dict[str, Any]:
             return {"conv_plus_acc": [inputs["conv_rate"] + inputs["acc_rate"]]}
 
-        self._materialize_singleton_view(
+        self._materialize_view(
             {"driver_id": [1001], "conv_rate": [0.25], "acc_rate": [1.0]},
             one_element_view,
         )
 
         assert self._read_online("one_element_view", "conv_plus_acc", [1001]) == [1.25]
+
+    def test_materialize_transforms_singleton_rows_once(self):
+        def percent_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            # The output replaces an input, so a second run would scale it again.
+            conv_rate = inputs["conv_rate"] * 100
+            return {
+                "conv_rate": conv_rate,
+                "conv_plus_acc": conv_rate + inputs["acc_rate"],
+            }
+
+        self._materialize_view(
+            {"driver_id": [1001], "conv_rate": [0.25], "acc_rate": [1.0]},
+            percent_view,
+        )
+
+        assert self._read_online("percent_view", "conv_plus_acc", [1001]) == [26.0]
+
+    def test_materialize_transforms_batches_once(self):
+        def percent_batch_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            conv_rate = [rate * 100 for rate in inputs["conv_rate"]]
+            return {
+                "conv_rate": conv_rate,
+                "conv_plus_acc": [
+                    conv + acc for conv, acc in zip(conv_rate, inputs["acc_rate"])
+                ],
+            }
+
+        self._materialize_view(
+            {
+                "driver_id": [1001, 1002],
+                "conv_rate": [0.25, 0.5],
+                "acc_rate": [1.0, 2.0],
+            },
+            percent_batch_view,
+            singleton=False,
+        )
+
+        assert self._read_online(
+            "percent_batch_view", "conv_plus_acc", [1001, 1002]
+        ) == [26.0, 52.0]
+
+    def test_materialize_accepts_fewer_output_rows(self):
+        def active_view(inputs: dict[str, Any]) -> dict[str, Any]:
+            # Feast infers the features from a sample without the join key.
+            driver_ids = inputs.get("driver_id", [1001])
+            rows = [
+                (driver_id, conv + acc)
+                for driver_id, conv, acc in zip(
+                    driver_ids, inputs["conv_rate"], inputs["acc_rate"]
+                )
+                if conv > 0
+            ]
+            return {
+                "driver_id": [driver_id for driver_id, _ in rows],
+                "conv_plus_acc": [total for _, total in rows],
+            }
+
+        self._materialize_view(
+            {
+                "driver_id": [1001, 1002],
+                "conv_rate": [0.25, 0.0],
+                "acc_rate": [1.0, 2.0],
+            },
+            active_view,
+            singleton=False,
+        )
+
+        assert self._read_online("active_view", "conv_plus_acc", [1001, 1002]) == [
+            1.25,
+            None,
+        ]
 
     def test_nullable_int64_outputs_keep_precision(self):
         @on_demand_feature_view(
