@@ -10,7 +10,7 @@ import tempfile
 from importlib.abc import Loader
 from importlib.machinery import ModuleSpec
 from pathlib import Path
-from typing import List, Optional, Set, Union
+from typing import List, Optional, Set
 
 import click
 from click.exceptions import BadParameter
@@ -21,6 +21,7 @@ from feast.constants import FEATURE_STORE_YAML_ENV_NAME
 from feast.data_source import DataSource, KafkaSource, KinesisSource
 from feast.diff.registry_diff import extract_objects_for_keep_delete_update_add
 from feast.entity import Entity
+from feast.feast_object import FeastObject
 from feast.feature_service import FeatureService
 from feast.feature_store import FeatureStore
 from feast.feature_view import DUMMY_ENTITY, FeatureView
@@ -341,28 +342,12 @@ def extract_objects_for_apply_delete(project, registry, repo):
         objs_to_add,
     ) = extract_objects_for_keep_delete_update_add(registry, project, repo)
 
-    all_to_apply: List[
-        Union[
-            Entity,
-            FeatureView,
-            OnDemandFeatureView,
-            StreamFeatureView,
-            FeatureService,
-        ]
-    ] = []
+    all_to_apply: List[FeastObject] = []
     for object_type in FEAST_OBJECT_TYPES:
         to_apply = set(objs_to_add[object_type]).union(objs_to_update[object_type])
         all_to_apply.extend(to_apply)
 
-    all_to_delete: List[
-        Union[
-            Entity,
-            FeatureView,
-            OnDemandFeatureView,
-            StreamFeatureView,
-            FeatureService,
-        ]
-    ] = []
+    all_to_delete: List[FeastObject] = []
     for object_type in FEAST_OBJECT_TYPES:
         all_to_delete.extend(objs_to_delete[object_type])
 

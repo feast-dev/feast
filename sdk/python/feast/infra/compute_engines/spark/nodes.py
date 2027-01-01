@@ -2,7 +2,7 @@ import json
 import logging
 from collections import defaultdict
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, cast
 
 import pandas as pd
 from pyspark.sql import DataFrame, SparkSession, Window
@@ -25,7 +25,7 @@ from pyspark.sql.types import (
     DataType as SparkDataType,
 )
 
-from feast import BatchFeatureView, StreamFeatureView
+from feast import FeatureView
 from feast.aggregation import Aggregation, resolve_shared_time_window
 from feast.aggregation.tiling.orchestrator import tile_and_window
 from feast.data_source import DataSource
@@ -593,7 +593,7 @@ class SparkWriteNode(DAGNode):
     def __init__(
         self,
         name: str,
-        feature_view: Union[BatchFeatureView, StreamFeatureView],
+        feature_view: FeatureView,
         inputs=None,
     ):
         super().__init__(name, inputs=inputs)

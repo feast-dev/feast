@@ -270,3 +270,4 @@ Desktop.ini
 .claude/settings.local.json
 .claude/todos/
 .claude/cache/
+.secrets

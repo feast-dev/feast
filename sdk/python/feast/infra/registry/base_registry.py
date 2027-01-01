@@ -1270,10 +1270,18 @@ class BaseRegistry(ABC):
                     on_demand_feature_view.feature_transformation,
                     SubstraitTransformation,
                 ):
-                    odfv_dict["spec"]["featureTransformation"]["substraitPlan"][
-                        "body"
-                    ] = on_demand_feature_view.feature_transformation.substrait_plan
+                    # MessageToDict already provides the Substrait plan as a
+                    # base64 string. Keep that serialized value unchanged.
+                    pass
                 else:
+                    feature_transformation = odfv_dict["spec"].get(
+                        "featureTransformation", {}
+                    )
+                    user_defined_function = feature_transformation.get(
+                        "userDefinedFunction"
+                    )
+                    if user_defined_function is not None:
+                        user_defined_function["body"] = None
                     # The transformation proto sets only one of these oneof
                     # fields (e.g. a Python UDF has no substraitPlan), so null
                     # out whichever is present rather than assuming both.

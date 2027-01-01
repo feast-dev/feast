@@ -96,7 +96,7 @@ class MonitoringService:
         self._job_manager: Optional[DQMJobManager] = None
         self._calculator = MetricsCalculator()
         self._monitoring_tables_ensured = False
-        self._offline_store_cache = None
+        self._offline_store_cache: Optional[OfflineStore] = None
 
     def _get_offline_store(self):
         if self._offline_store_cache is None:
