@@ -5,7 +5,6 @@ import warnings
 from types import FunctionType
 from typing import Any, List, Optional, Union, cast
 
-import dill
 import pyarrow
 from typeguard import typechecked
 
@@ -29,7 +28,7 @@ from feast.protos.feast.core.OnDemandFeatureView_pb2 import (
 from feast.protos.feast.core.Transformation_pb2 import (
     UserDefinedFunctionV2 as UserDefinedFunctionProto,
 )
-from feast.transformation.base import Transformation
+from feast.transformation.base import Transformation, get_udf_source
 from feast.transformation.mode import TransformationMode
 from feast.transformation.pandas_transformation import PandasTransformation
 from feast.transformation.python_transformation import PythonTransformation
@@ -168,7 +167,7 @@ class OnDemandFeatureView(BaseFeatureView):
         sources: Optional[List[OnDemandSourceType]] = None,
         input_schema: Optional[List[Field]] = None,
         udf: Optional[FunctionType] = None,
-        udf_string: Optional[str] = "",
+        udf_string: Optional[str] = None,
         feature_transformation: Optional[Transformation] = None,
         mode: str = "pandas",
         description: str = "",
@@ -235,7 +234,11 @@ class OnDemandFeatureView(BaseFeatureView):
         self.input_schema = input_schema
         self.mode = mode.lower()
         self.udf = udf
-        self.udf_string = udf_string
+        self.udf_string = (
+            get_udf_source(udf)
+            if (udf is not None and udf_string is None)
+            else ("" if udf_string is None else udf_string)
+        )
         self.source_feature_view_projections: dict[str, FeatureViewProjection] = {}
         self.source_request_sources: dict[str, RequestSource] = {}
         self._input_schema_sentinel: Optional[RequestSource] = None
@@ -1453,7 +1456,7 @@ def on_demand_feature_view(
             obj.__module__ = "__main__"
 
     def decorator(user_function):
-        udf_string = dill.source.getsource(user_function)
+        udf_string = get_udf_source(user_function)
         mainify(user_function)
 
         on_demand_feature_view_obj = OnDemandFeatureView(
