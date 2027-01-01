@@ -46,6 +46,27 @@ message FeatureServiceSpec {
   // When true, pre-computed vectors store only values and a schema fingerprint,
   // not the repeated feature name list.
   bool precompute_omit_names = 9;
+
+  // Set when the features come from a model registry instead of being listed
+  // here. `features` then holds the features of `model.current_version`.
+  ModelReference model = 10;
+}
+
+// Points a feature service at a model whose versions define the features.
+message ModelReference {
+  // Model registry URI, e.g. "models:/fraud@production".
+  string uri = 1;
+
+  // Model version that `uri` resolved to at the last sync. Empty before the first sync.
+  string current_version = 2;
+
+  // Definitions that can still be requested, oldest sync first.
+  repeated ModelVersionFeatures versions = 3;
+}
+
+message ModelVersionFeatures {
+  string version = 1;
+  repeated FeatureViewProjection features = 2;
 }
 
 
