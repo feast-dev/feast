@@ -13,6 +13,7 @@
 # limitations under the License.
 import gc
 import importlib
+import importlib.util
 import logging
 import multiprocessing
 import os
@@ -39,6 +40,10 @@ from tests.data.data_creator import (
     create_image_dataset,
 )
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
+
+# torch and faiss each bundle OpenMP, and macOS crashes if faiss loads first.
+if platform == "darwin" and importlib.util.find_spec("torch"):
+    importlib.import_module("torch")
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -235,7 +240,9 @@ def pytest_collection_modifyitems(config, items: List[Item]):
     should_run_integration = config.getoption("--integration") is True
     should_run_benchmark = config.getoption("--benchmark") is True
 
-    integration_tests = [t for t in items if "integration" in t.keywords]
+    # Check the marker itself: keywords also hold folder names since pytest 8, so
+    # everything under tests/integration would match.
+    integration_tests = [t for t in items if t.get_closest_marker("integration")]
     if not should_run_integration:
         for t in integration_tests:
             items.remove(t)
@@ -244,7 +251,7 @@ def pytest_collection_modifyitems(config, items: List[Item]):
         for t in integration_tests:
             items.append(t)
 
-    benchmark_tests = [t for t in items if "benchmark" in t.keywords]
+    benchmark_tests = [t for t in items if t.get_closest_marker("benchmark")]
     if not should_run_benchmark:
         for t in benchmark_tests:
             items.remove(t)
