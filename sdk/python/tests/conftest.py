@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import gc
 import importlib
 import logging
 import multiprocessing
@@ -21,7 +22,7 @@ from datetime import timedelta
 from multiprocessing import Process
 from sys import platform
 from textwrap import dedent
-from typing import Any, Dict, List, Optional, Tuple, no_type_check
+from typing import Any, Dict, Generator, List, Optional, Tuple, no_type_check
 from unittest import mock
 
 import pandas as pd
@@ -38,6 +39,22 @@ from tests.data.data_creator import (
     create_image_dataset,
 )
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection() -> Generator[None, None, None]:
+    """Pause garbage collection while test modules load.
+
+    Almost everything they import lives until the process ends, so scanning it
+    repeatedly is wasted work. Freezing it keeps later collections fast too.
+    """
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        gc.enable()
+
 
 IntegrationTestRepoConfig: Any = None
 Environment = Any
