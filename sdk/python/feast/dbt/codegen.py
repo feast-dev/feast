@@ -49,6 +49,8 @@ from feast.types import {{ type_imports | join(', ') }}
 from feast.infra.offline_stores.bigquery_source import BigQuerySource
 {% elif data_source_type == 'snowflake' %}
 from feast.infra.offline_stores.snowflake_source import SnowflakeSource
+{% elif data_source_type == 'athena' %}
+from feast.infra.offline_stores.contrib.athena_offline_store.athena_source import AthenaSource
 {% elif data_source_type == 'file' %}
 from feast.infra.offline_stores.file_source import FileSource
 {% endif %}
@@ -86,6 +88,16 @@ from feast.infra.offline_stores.file_source import FileSource
     name="{{ source.name }}",
     database="{{ source.database }}",
     schema="{{ source.schema }}",
+    table="{{ source.table }}",
+    timestamp_field="{{ source.timestamp_field }}",
+    description="{{ source.description }}",
+    tags={{ source.tags }},
+)
+{% elif data_source_type == 'athena' %}
+{{ source.var_name }} = AthenaSource(
+    name="{{ source.name }}",
+    data_source="{{ source.data_source }}",
+    database="{{ source.database }}",
     table="{{ source.table }}",
     timestamp_field="{{ source.timestamp_field }}",
     description="{{ source.description }}",
@@ -318,6 +330,12 @@ class DbtCodeGenerator:
                 source_data["database"] = model.database
                 source_data["schema"] = model.schema
                 source_data["table"] = model.alias
+            elif self.data_source_type == "athena":
+                # dbt-athena's database is the Athena catalog and its schema is
+                # the Athena database.
+                source_data["data_source"] = model.database
+                source_data["database"] = model.schema
+                source_data["table"] = model.alias
             elif self.data_source_type == "file":
                 source_data["path_literal"] = repr(
                     _resolve_file_path(self.file_path_template, model.name)
@@ -409,7 +427,7 @@ def generate_feast_code(
     Args:
         models: List of DbtModel objects
         entity_columns: Entity column name(s) - single string or list of strings
-        data_source_type: Type of data source (bigquery, snowflake, file)
+        data_source_type: Type of data source (bigquery, snowflake, athena, file)
         timestamp_field: Timestamp column name
         ttl_days: TTL in days for feature views
         manifest_path: Path to manifest for documentation

@@ -201,6 +201,17 @@ class TestDbtToFeastMapper:
         assert source.table == "driver_stats"
         assert source.timestamp_field == "event_timestamp"
 
+    def test_create_athena_data_source(self, sample_model):
+        """Test creating an Athena data source."""
+        mapper = DbtToFeastMapper(data_source_type="athena")
+        source = mapper.create_data_source(sample_model)
+
+        assert source.name == "driver_stats_source"
+        assert source.data_source == "my_database"
+        assert source.database == "analytics"
+        assert source.table == "driver_stats"
+        assert source.timestamp_field == "event_timestamp"
+
     def test_create_file_data_source(self, sample_model):
         """Test creating a file data source."""
         mapper = DbtToFeastMapper(data_source_type="file")
