@@ -128,7 +128,10 @@ class FeastMlflowClient:
         features: Optional["FeatureService"] = None,
         **kwargs: Any,
     ):
-        """Log a model and auto-attach ``feast_features.json``.
+        """Log a model together with the features it needs.
+
+        Without ``features``, the ones that the active run retrieved are saved to
+        the run as ``feast_features.json`` instead.
 
         Args:
             model: The model object.
@@ -144,10 +147,13 @@ class FeastMlflowClient:
                 **(kwargs.get("metadata") or {}),
                 **self.features_metadata(features),
             }
+        from feast.mlflow_integration.model_features import MODEL_METADATA_KEY
+
         flavor_name = _FLAVOR_MAP.get(flavor, "pyfunc")
         flavor_mod = getattr(self._mlflow, flavor_name, self._mlflow.pyfunc)
         flavor_mod.log_model(model, artifact_path, **kwargs)
-        self._log_required_features()
+        if MODEL_METADATA_KEY not in (kwargs.get("metadata") or {}):
+            self._log_required_features()
 
     def features_metadata(self, features: "FeatureService") -> Dict[str, Any]:
         """Model metadata for *features*, to pass to MLflow's own ``log_model``."""

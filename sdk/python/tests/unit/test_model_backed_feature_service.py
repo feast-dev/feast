@@ -31,6 +31,7 @@ from feast.infra.online_stores.remote import RemoteOnlineStore, RemoteOnlineStor
 from feast.mlflow_integration.client import FeastMlflowClient
 from feast.mlflow_integration.model_features import (
     ModelFeaturesError,
+    feature_refs_from_model_metadata,
     projections_from_model_metadata,
     to_model_metadata,
 )
@@ -571,6 +572,91 @@ def test_resolver_checks_each_version_against_its_own_features(env, tmp_path):
     logged["1"] = ["cards:count"]
     with pytest.raises(FeastMlflowModelResolutionError, match="mismatch"):
         resolver.resolve("models:/fraud/1")
+
+
+@pytest.fixture
+def real_mlflow(env, tmp_path, monkeypatch):
+    """The environment's store, connected to a real MLflow database."""
+    mlflow = pytest.importorskip("mlflow")
+    dummy = pytest.importorskip("sklearn.dummy")
+    monkeypatch.chdir(tmp_path)
+    uri = f"sqlite:///{tmp_path}/mlflow.db"
+    store = FeatureStore(
+        config=RepoConfig(
+            project="demo",
+            provider="local",
+            registry=env.store.config.registry,
+            online_store=env.store.config.online_store,
+            entity_key_serialization_version=3,
+            mlflow={"enabled": True, "tracking_uri": uri},
+        )
+    )
+    model = dummy.DummyClassifier().fit([[0], [1]], [0, 1])
+    previous = mlflow.get_tracking_uri()
+
+    def log(retrieved=None, **services):
+        """Log one model per service in one run. Returns the run's file, if any."""
+        with store.mlflow.start_run() as run:
+            mlflow.set_tag("feast.feature_service", "svc")
+            if retrieved:
+                mlflow.set_tag("feast.feature_refs", retrieved)
+            for name, service in services.items():
+                store.mlflow.log_model(
+                    model,
+                    name,
+                    features=service,
+                    registered_model_name=name,
+                    pip_requirements=[],
+                )
+        client, run_id = store.mlflow.client, run.info.run_id
+        if "feast_features.json" not in [a.path for a in client.list_artifacts(run_id)]:
+            return None
+        with open(client.download_artifacts(run_id, "feast_features.json")) as f:
+            return json.load(f)
+
+    yield SimpleNamespace(store=store, log=log)
+    mlflow.set_tracking_uri(previous)
+
+
+def test_models_are_checked_against_their_own_features(env, real_mlflow):
+    spend = FeatureService(name="svc", features=[env.cards[["spend"]]])
+    both = FeatureService(name="x", features=[env.cards[["spend", "count"]]])
+    real_mlflow.store.apply([spend])
+    resolve = real_mlflow.store.mlflow.resolve_features
+
+    # What the run retrieved does not matter when the model has its own features.
+    assert real_mlflow.log("cards:spend,cards:count", a=spend, b=both) is None
+    assert resolve("models:/a/1") == "svc"
+    with pytest.raises(FeastMlflowModelResolutionError, match="mismatch"):
+        resolve("models:/b/1")
+
+
+def test_models_without_features_use_what_the_run_retrieved(env, real_mlflow):
+    spend = FeatureService(name="svc", features=[env.cards[["spend"]]])
+    real_mlflow.store.apply([spend])
+    resolve = real_mlflow.store.mlflow.resolve_features
+
+    # A model with its own features in the same run does not use the file.
+    assert real_mlflow.log("cards:count", a=None, b=spend) == ["cards:count"]
+    with pytest.raises(FeastMlflowModelResolutionError, match="mismatch"):
+        resolve("models:/a/1")
+    assert resolve("models:/b/1") == "svc"
+    assert real_mlflow.log("cards:spend", a=None) == ["cards:spend"]
+    assert resolve("models:/a/2") == "svc"
+
+
+def test_feature_refs_match_the_projections(env):
+    service = FeatureService(
+        name="x", features=[env.cards[["count", "spend"]].with_name("a"), env.other]
+    )
+    service.feature_view_projections[1].version_tag = 2
+    assert feature_refs_from_model_metadata(to_model_metadata(service)) == [
+        f"{projection.name_to_use()}:{feature.name}"
+        for projection in service.feature_view_projections
+        for feature in projection.features
+    ]
+    assert feature_refs_from_model_metadata(None) is None
+    assert feature_refs_from_model_metadata({"other": 1}) is None
 
 
 # --- offline server

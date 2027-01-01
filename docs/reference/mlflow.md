@@ -110,7 +110,7 @@ When a model is logged via `store.mlflow.log_model()`:
 
 | Artifact | Description |
 |----------|-------------|
-| `feast_features.json` | JSON list of feature references the model was trained on |
+| `feast_features.json` | JSON list of the feature references the run retrieved. Only written when `log_model` is called without `features` |
 
 ### Entity DataFrame metadata
 
@@ -256,7 +256,7 @@ These functions add automatic Feast tagging and lineage on top of their MLflow c
 | Function | Enhancement |
 |----------|-------------|
 | `store.mlflow.start_run(run_name, tags)` | Auto-tags run with `feast.project` |
-| `store.mlflow.log_model(model, path, flavor)` | Auto-attaches `feast_features.json` artifact |
+| `store.mlflow.log_model(model, path, flavor, features)` | Stores `features` in the model's metadata, or attaches `feast_features.json` if they are not passed |
 | `store.mlflow.register_model(model_uri, name)` | Auto-tags model version with `feast.feature_service` |
 | `store.mlflow.load_model(model_uri)` | Auto-tags prediction run with training lineage |
 
@@ -329,6 +329,9 @@ version. It holds names only (feature views, aliases, join key mappings and
 features), not data source details. When you call MLflow's own `log_model`, pass
 `metadata=store.mlflow.features_metadata(inputs)`. To read a definition back, use
 `store.mlflow.load_features("models:/fraud@production")`.
+
+Models logged with `features` do not get a `feast_features.json`; `resolve_features`
+checks the feature service against the model's metadata instead.
 
 **Serve.** Apply one pointer per model to the feature repo. It does not change when a
 new version is pushed:

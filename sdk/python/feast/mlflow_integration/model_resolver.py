@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from feast.errors import ModelVersionNotFoundException
 
@@ -121,35 +121,57 @@ class FeastMlflowModelResolver:
             except ModelVersionNotFoundException as e:
                 raise FeastMlflowModelResolutionError(str(e)) from e
 
-        if not self._has_artifact(model_version.run_id, "feast_features.json"):
+        expected_features = self._logged_features(model_version)
+        if expected_features is None:
             return
 
+        expected_set = set(expected_features)
+        actual_set = {
+            f"{proj.name_to_use()}:{feat.name}"
+            for proj in fs.feature_view_projections
+            for feat in proj.features
+        }
+        if expected_set != actual_set:
+            missing = expected_set - actual_set
+            extra = actual_set - expected_set
+            raise FeastMlflowModelResolutionError(
+                f"Feature mismatch for service '{fs_name}'. "
+                f"Missing: {missing}, Extra: {extra}"
+            )
+
+    def _logged_features(self, model_version: Any) -> Optional[List[str]]:
+        """Return the features a model version was logged with, if known.
+
+        Models logged without ``features`` have no definition in their metadata.
+        For those, use what their run retrieved, saved in ``feast_features.json``.
+        """
+        from feast.infra.data_sources.mlflow.auth import mlflow_tracking_scope
+        from feast.mlflow_integration.model_features import (
+            feature_refs_from_model_metadata,
+        )
+
+        try:
+            with mlflow_tracking_scope(self._store.config.mlflow.get_tracking_uri()):
+                info = self._mlflow.models.get_model_info(
+                    f"models:/{model_version.name}/{model_version.version}"
+                )
+            features = feature_refs_from_model_metadata(info.metadata)
+            if features is not None:
+                return features
+        except Exception as e:
+            _logger.debug("Could not read the model's metadata: %s", e)
+
+        if not self._has_artifact(model_version.run_id, "feast_features.json"):
+            return None
         try:
             local_path = self._client.download_artifacts(
                 model_version.run_id, "feast_features.json"
             )
             with open(local_path) as f:
-                expected_features = json.load(f)
-
-            actual_features = []
-            for proj in fs.feature_view_projections:
-                for feat in proj.features:
-                    actual_features.append(f"{proj.name_to_use()}:{feat.name}")
-
-            expected_set = set(expected_features)
-            actual_set = set(actual_features)
-
-            if expected_set != actual_set:
-                missing = expected_set - actual_set
-                extra = actual_set - expected_set
-                raise FeastMlflowModelResolutionError(
-                    f"Feature mismatch for service '{fs_name}'. "
-                    f"Missing: {missing}, Extra: {extra}"
-                )
-        except FeastMlflowModelResolutionError:
-            raise
+                return list(json.load(f))
         except Exception as e:
-            _logger.debug("Could not validate feast_features.json: %s", e)
+            _logger.debug("Could not read feast_features.json: %s", e)
+            return None
 
     def _has_artifact(self, run_id: str, artifact_name: str) -> bool:
         try:

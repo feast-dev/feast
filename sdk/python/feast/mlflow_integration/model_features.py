@@ -55,6 +55,25 @@ def to_model_metadata(feature_service: FeatureService) -> Dict[str, Any]:
     }
 
 
+def feature_refs_from_model_metadata(
+    metadata: Optional[Dict[str, Any]],
+) -> Optional[List[str]]:
+    """List the features in a model's metadata as ``view:feature``.
+
+    Returns None if the metadata has no definition that this Feast version reads.
+    """
+    definition = (metadata or {}).get(MODEL_METADATA_KEY)
+    if definition is None or definition.get("format_version") != _FORMAT_VERSION:
+        return None
+    refs: List[str] = []
+    for entry in definition["feature_views"]:
+        view = entry["alias"] or entry["name"]
+        if entry["version"] is not None:
+            view = f"{view}@v{entry['version']}"
+        refs.extend(f"{view}:{feature}" for feature in entry["features"])
+    return refs
+
+
 def projections_from_model_metadata(
     metadata: Optional[Dict[str, Any]],
     model_uri: str,
