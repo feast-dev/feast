@@ -41,9 +41,12 @@ from tests.data.data_creator import (
 )
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
 
-# torch and faiss each bundle OpenMP, and macOS crashes if faiss loads first.
-if platform == "darwin" and importlib.util.find_spec("torch"):
-    importlib.import_module("torch")
+# torch, scikit-learn and faiss each bundle OpenMP, and macOS crashes if faiss
+# loads before the other two.
+if platform == "darwin":
+    for _module in ("torch", "sklearn"):
+        if importlib.util.find_spec(_module):
+            importlib.import_module(_module)
 
 
 @pytest.hookimpl(hookwrapper=True)
