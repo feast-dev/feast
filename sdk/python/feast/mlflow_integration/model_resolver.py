@@ -11,6 +11,26 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 
+def _parse_model_uri(model_uri: str) -> Optional[tuple[str, str, bool]]:
+    """Return the model name, selector, and whether it is an alias."""
+    match = re.match(r"^models:/([^/]+)/(.+)$", model_uri)
+    if match:
+        name, selector = match.groups()
+        return name, selector, not selector.isdigit()
+    match = re.match(r"^models:/([^/@]+)@([^/]+)$", model_uri)
+    if match:
+        name, alias = match.groups()
+        return name, alias, True
+    return None
+
+
+def _get_model_version(client: Any, parsed: tuple[str, str, bool]) -> Any:
+    name, selector, is_alias = parsed
+    if is_alias:
+        return client.get_model_version_by_alias(name, selector)
+    return client.get_model_version(name, selector)
+
+
 class FeastMlflowModelResolutionError(Exception):
     """Raised when a model URI cannot be resolved to a feature service."""
 
@@ -38,7 +58,7 @@ class FeastMlflowModelResolver:
 
         Args:
             model_uri: MLflow model URI in the form
-                ``models:/<name>/<version_or_alias>``.
+                ``models:/<name>/<version_or_alias>`` or ``models:/<name>@<alias>``.
 
         Raises:
             FeastMlflowModelResolutionError: If URI is invalid, resolution
@@ -46,23 +66,16 @@ class FeastMlflowModelResolver:
         """
         from mlflow.exceptions import MlflowException
 
-        pattern = r"^models:/([^/]+)/(.+)$"
-        match = re.match(pattern, model_uri)
-        if not match:
+        parsed = _parse_model_uri(model_uri)
+        if parsed is None:
             raise FeastMlflowModelResolutionError(
                 f"Invalid model_uri format: '{model_uri}'. "
-                f"Expected 'models:/<model_name>/<version_or_alias>'."
+                "Expected 'models:/<model_name>/<version_or_alias>' or "
+                "'models:/<model_name>@<alias>'."
             )
 
-        model_name, version_or_alias = match.group(1), match.group(2)
-
         try:
-            if version_or_alias.isdigit():
-                mv = self._client.get_model_version(model_name, version_or_alias)
-            else:
-                mv = self._client.get_model_version_by_alias(
-                    model_name, version_or_alias
-                )
+            mv = _get_model_version(self._client, parsed)
         except MlflowException as e:
             raise FeastMlflowModelResolutionError(
                 f"Could not resolve model '{model_uri}': {e}"

@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import tempfile
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+from feast.mlflow_integration.model_resolver import _get_model_version, _parse_model_uri
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -165,7 +166,25 @@ class FeastMlflowClient:
 
     def load_model(self, model_uri: str, **kwargs: Any):
         """Load a model and auto-tag the active prediction run with training lineage."""
-        model = self._mlflow.pyfunc.load_model(model_uri, **kwargs)
+        load_uri = model_uri
+        model_version = None
+        lineage_client = self._client
+        alias_lookup_attempted = False
+        try:
+            parsed = _parse_model_uri(model_uri)
+            if (
+                self._mlflow.active_run() is not None
+                and parsed is not None
+                and model_uri == f"models:/{parsed[0]}@{parsed[1]}"
+            ):
+                alias_lookup_attempted = True
+                lineage_client = self._mlflow.MlflowClient()
+                model_version = _get_model_version(lineage_client, parsed)
+                load_uri = f"models:/{parsed[0]}/{model_version.version}"
+        except Exception as e:
+            _logger.debug("Failed to resolve model alias for lineage: %s", e)
+
+        model = self._mlflow.pyfunc.load_model(load_uri, **kwargs)
 
         try:
             active = self._mlflow.active_run()
@@ -177,27 +196,27 @@ class FeastMlflowClient:
             if parsed is None:
                 return model
 
-            model_name, version_or_alias = parsed
-            try:
-                if version_or_alias.isdigit():
-                    mv = self._client.get_model_version(model_name, version_or_alias)
-                else:
-                    mv = self._client.get_model_version_by_alias(
-                        model_name, version_or_alias
-                    )
-            except Exception:
-                return model
+            model_name = parsed[0]
+            if alias_lookup_attempted:
+                if model_version is None:
+                    return model
+                mv = model_version
+            else:
+                try:
+                    mv = _get_model_version(self._client, parsed)
+                except Exception:
+                    return model
 
-            self._client.set_tag(run_id, "feast.model_name", model_name)
-            self._client.set_tag(run_id, "feast.model_version", str(mv.version))
+            lineage_client.set_tag(run_id, "feast.model_name", model_name)
+            lineage_client.set_tag(run_id, "feast.model_version", str(mv.version))
 
             if mv.run_id:
-                self._client.set_tag(run_id, "feast.training_run_id", mv.run_id)
+                lineage_client.set_tag(run_id, "feast.training_run_id", mv.run_id)
                 try:
-                    training_run = self._client.get_run(mv.run_id)
+                    training_run = lineage_client.get_run(mv.run_id)
                     fs_name = training_run.data.tags.get("feast.feature_service")
                     if fs_name:
-                        self._client.set_tag(run_id, "feast.feature_service", fs_name)
+                        lineage_client.set_tag(run_id, "feast.feature_service", fs_name)
                 except Exception:
                     pass
 
@@ -302,12 +321,3 @@ class FeastMlflowClient:
             timestamp_column=timestamp_column,
             max_rows=max_rows,
         )
-
-
-def _parse_model_uri(model_uri: str) -> Optional[tuple]:
-    """Parse ``models:/<name>/<version_or_alias>`` into a tuple."""
-    pattern = r"^models:/([^/]+)/(.+)$"
-    match = re.match(pattern, model_uri)
-    if match:
-        return match.group(1), match.group(2)
-    return None
