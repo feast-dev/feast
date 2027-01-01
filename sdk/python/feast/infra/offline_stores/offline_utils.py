@@ -1,3 +1,4 @@
+import copy
 import logging
 import uuid
 from dataclasses import asdict, dataclass
@@ -17,8 +18,10 @@ from feast.errors import (
 )
 from feast.feature_view import FeatureView
 from feast.importer import import_class
+from feast.infra.data_sources.mlflow import MlflowDatasetSource
 from feast.infra.offline_stores.offline_store import OfflineStore
 from feast.infra.registry.base_registry import BaseRegistry
+from feast.labeling.label_view import LabelView
 from feast.repo_config import RepoConfig
 from feast.type_map import feast_value_type_to_pa
 from feast.utils import (
@@ -286,6 +289,23 @@ def _parse_pa_type_str(pa_type_str: str) -> pa.DataType:
         pa_type_str,
     )
     return pa.string()
+
+
+def resolve_offline_write_view(feature_view: FeatureView) -> FeatureView:
+    """Returns the view to pass to ``OfflineStore.offline_write_batch``.
+
+    An ``MlflowDatasetSource`` is read-only, so a view backed by one is written
+    to the batch source that it wraps.
+    """
+    source = feature_view.batch_source
+    if not isinstance(source, MlflowDatasetSource):
+        return feature_view
+
+    feature_view = copy.copy(feature_view)
+    # LabelView derives its batch_source from its source.
+    attribute = "source" if isinstance(feature_view, LabelView) else "batch_source"
+    setattr(feature_view, attribute, source.batch_source)
+    return feature_view
 
 
 def get_pyarrow_schema_from_batch_source(

@@ -20,10 +20,10 @@ from feast.saved_dataset import SavedDatasetStorage
 from feast.value_type import ValueType
 
 
-@typechecked
 class SnowflakeSource(DataSource):
     """A SnowflakeSource object defines a data source that a SnowflakeOfflineStore class can use."""
 
+    @typechecked
     def __init__(
         self,
         *,

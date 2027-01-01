@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     from feast.infra.registry.base_registry import BaseRegistry
 
 
-@typechecked
 class FeatureService:
     """
     A feature service defines a logical group of features from one or more feature views.
@@ -64,6 +63,7 @@ class FeatureService:
     precompute_online: bool = False
     precompute_omit_names: bool = False
 
+    @typechecked
     def __init__(
         self,
         *,

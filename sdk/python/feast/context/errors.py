@@ -1,6 +1,5 @@
+from http import HTTPStatus
 from typing import Iterable
-
-from fastapi import status as HttpStatusCode
 
 from feast.errors import FeastError
 
@@ -18,7 +17,7 @@ class TokenizerNotFoundError(ContextError):
         )
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_400_BAD_REQUEST
+        return HTTPStatus.BAD_REQUEST.value
 
 
 class TokenizerUnavailableError(ContextError):
@@ -36,7 +35,7 @@ class TokenizerUnavailableError(ContextError):
         self.tokenizer_name = name
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_400_BAD_REQUEST
+        return HTTPStatus.BAD_REQUEST.value
 
 
 class TokenizerLoadError(ContextError):
@@ -51,7 +50,7 @@ class TokenizerLoadError(ContextError):
         self.tokenizer_name = name
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_400_BAD_REQUEST
+        return HTTPStatus.BAD_REQUEST.value
 
 
 class TokenBudgetExceededError(ContextError):
@@ -75,7 +74,7 @@ class TokenBudgetExceededError(ContextError):
         self.max_tokens = max_tokens
 
     def http_status_code(self) -> int:
-        return HttpStatusCode.HTTP_400_BAD_REQUEST
+        return HTTPStatus.BAD_REQUEST.value
 
 
 class RequiredSectionError(TokenBudgetExceededError):

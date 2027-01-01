@@ -100,10 +100,9 @@ def _round_trip(tmp_path):
     ]
 
 
-# feast imports torch whenever it is installed (feast.torch_wrapper). On macOS
-# the torch and faiss-cpu wheels each ship their own libomp, and faiss train()
-# then aborts with "OMP: Error #15". So the round trip runs in a fresh process
-# that keeps torch out.
+# Another test in this process may have loaded torch. On macOS the torch and
+# faiss-cpu wheels each ship their own libomp, and faiss train() then aborts with
+# "OMP: Error #15". So the round trip runs in a fresh process that keeps torch out.
 _CHILD = """
 import importlib.util
 import json
