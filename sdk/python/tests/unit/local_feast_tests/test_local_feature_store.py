@@ -796,7 +796,10 @@ def test_materialize_odfv_with_source_field_mapping(test_feature_store, tmp_path
 
 @pytest.mark.parametrize(
     "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
+    [
+        lazy_fixture("feature_store_with_local_registry"),
+        lazy_fixture("feature_store_with_duckdb"),
+    ],
 )
 @pytest.mark.parametrize("mixed_tz", [False, True])
 def test_materialize_odfv_sources_updated_at_different_times(
@@ -810,6 +813,8 @@ def test_materialize_odfv_sources_updated_at_different_times(
     newer source had no value yet, and that row could win online. With
     ``mixed_tz``, one source stores naive timestamps and the other
     tz-aware ones, which must not break picking the newest timestamp.
+    Runs on both offline stores: Dask normalises timestamps itself, so
+    only the DuckDB case guards the mixed-tz regression.
     """
     now = datetime.now(timezone.utc).replace(microsecond=0)
     driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
@@ -1142,6 +1147,22 @@ def feature_store_with_local_registry():
             project="default",
             provider="local",
             online_store=SqliteOnlineStoreConfig(path=online_store_path),
+            entity_key_serialization_version=3,
+        )
+    )
+
+
+@pytest.fixture
+def feature_store_with_duckdb():
+    fd, registry_path = mkstemp()
+    fd, online_store_path = mkstemp()
+    return FeatureStore(
+        config=RepoConfig(
+            registry=registry_path,
+            project="default",
+            provider="local",
+            online_store=SqliteOnlineStoreConfig(path=online_store_path),
+            offline_store={"type": "duckdb"},
             entity_key_serialization_version=3,
         )
     )
