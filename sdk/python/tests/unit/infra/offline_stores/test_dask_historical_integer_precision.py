@@ -13,9 +13,8 @@ from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
 from feast.types import Int64, ValueType
 
 
-@pytest.mark.parametrize("reverse", [False, True])
 def test_historical_integer_precision_with_missing_and_expired_rows(
-    tmp_path: Path, reverse: bool
+    tmp_path: Path,
 ) -> None:
     timestamp = pd.Timestamp("2025-01-03T00:00:00Z")
     large = 9007199254740993
@@ -48,8 +47,6 @@ def test_historical_integer_precision_with_missing_and_expired_rows(
     requests = pd.DataFrame(
         {"driver_id": [1, 2, 3], "event_timestamp": [timestamp] * 3}
     )
-    if reverse:
-        requests = requests.iloc[::-1].reset_index(drop=True)
     job = store.get_historical_features(entity_df=requests, features=["stats:value"])
     result = job.to_df().set_index("driver_id")
     assert result.loc[1, "value"] == large
@@ -80,9 +77,13 @@ def test_historical_integer_precision_with_missing_and_expired_rows(
     assert matched.to_arrow()["value"].to_pylist() == [large]
 
 
-def test_merge_preserves_integer_precision_across_partitions() -> None:
+@pytest.mark.parametrize("reverse", [False, True])
+def test_merge_preserves_integer_precision_across_partitions(reverse: bool) -> None:
     large = 9007199254740993
-    requests = dd.from_pandas(pd.DataFrame({"driver_id": [1, 2, 3, 4]}), npartitions=2)
+    driver_ids = [1, 2, 3, 4]
+    if reverse:
+        driver_ids.reverse()
+    requests = dd.from_pandas(pd.DataFrame({"driver_id": driver_ids}), npartitions=2)
     source = dd.from_pandas(
         pd.DataFrame({"driver_id": [1, 3], "value": [large, large + 2]}),
         npartitions=2,
