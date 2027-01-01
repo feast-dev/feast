@@ -1696,7 +1696,7 @@ class TestOnDemandTransformationsWithWrites(unittest.TestCase):
                 "chunk_text": ["how are you?", "This is a test."],
             }
 
-            if sys.version_info[0:2] == (3, 10):
+            if hasattr(sqlite3.Connection, "enable_load_extension"):
                 query_embedding = [0.05] * 5
                 online_python_vec_response = self.store.retrieve_online_documents_v2(
                     features=[

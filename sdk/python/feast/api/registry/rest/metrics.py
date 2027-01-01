@@ -480,7 +480,12 @@ def get_metrics_router(grpc_handler, server=None) -> APIRouter:
             visits = [v for v in visits if v.get("object") == object_type]
 
         server_limit = getattr(server, "recent_visits_limit", 100) if server else 100
-        visits = visits[-server_limit:]
+        if project:
+            # Visits of one project are stored oldest first
+            visits = visits[-server_limit:]
+        else:
+            # Visits merged across projects are sorted newest first above
+            visits = visits[:server_limit]
 
         page = pagination_params.get("page", 0)
         limit = pagination_params.get("limit", 0)

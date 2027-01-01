@@ -1,8 +1,13 @@
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 
 from feast import Entity, FeatureView, Field, FileSource, RepoConfig, ValueType
-from feast.infra.online_stores.sqlite import SqliteOnlineStore, SqliteOnlineStoreConfig
+from feast.infra.online_stores.sqlite import (
+    SqliteOnlineStore,
+    SqliteOnlineStoreConfig,
+    _initialize_conn,
+)
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import FloatList
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
@@ -118,3 +123,11 @@ def test_keyword_search_matches_first_word_without_protobuf_length_prefix() -> N
     )
 
     assert [key for _, key, _ in results] == [_entity_key(0)]
+
+
+def test_store_opens_without_sqlite_vec(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "sqlite_vec", None)
+
+    conn = _initialize_conn(":memory:", enable_sqlite_vec=True)
+
+    assert conn.execute("SELECT 1").fetchone() == (1,)

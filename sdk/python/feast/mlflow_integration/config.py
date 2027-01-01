@@ -40,8 +40,10 @@ class DatasetSyncConfig(FeastBaseModel):
         values are target Feast column names. """
 
     watermark_key: StrictStr = WATERMARK_TAG_KEY
-    """ str: MLflow dataset tag key used to track the last sync timestamp
-        for incremental syncing. Defaults to 'feast_last_sync_time'. """
+    """ str: Prefix of the MLflow dataset tag keys used to track the last sync
+        timestamp for incremental syncing. The project and the view name are
+        appended to it. Deployments that share both, and the MLflow dataset,
+        need different prefixes. Defaults to 'feast_last_sync_time'. """
 
     default_batch_size: StrictInt = DEFAULT_BATCH_SIZE
     """ int: Default batch size for write_to_online_store during sync.

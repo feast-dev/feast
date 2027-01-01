@@ -23,7 +23,6 @@ from feast.saved_dataset import SavedDatasetStorage
 from feast.type_map import ValueType, cb_columnar_type_to_feast_value_type
 
 
-@typechecked
 class CouchbaseColumnarSource(DataSource):
     """A CouchbaseColumnarSource object defines a data source that a CouchbaseColumnarOfflineStore class can use."""
 
@@ -31,6 +30,7 @@ class CouchbaseColumnarSource(DataSource):
         # TODO: Add Couchbase to DataSourceProto.SourceType
         return DataSourceProto.CUSTOM_SOURCE
 
+    @typechecked
     def __init__(
         self,
         name: Optional[str] = None,

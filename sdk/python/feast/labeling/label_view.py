@@ -24,7 +24,6 @@ from feast.value_type import ValueType
 warnings.simplefilter("once", DeprecationWarning)
 
 
-@typechecked
 class LabelView(BaseFeatureView):
     """A LabelView manages mutable labels decoupled from immutable feature data.
 
@@ -80,6 +79,7 @@ class LabelView(BaseFeatureView):
     conflict_policy: ConflictPolicy
     reference_feature_view: Optional[str]
 
+    @typechecked
     def __init__(
         self,
         *,

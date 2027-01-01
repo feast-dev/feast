@@ -20,7 +20,7 @@ Below are supported vector databases and implemented features:
 
 *Note: V2 Support means the SDK supports retrieval of features along with vector embeddings from vector similarity search.
 
-Note: SQLite is in limited access and only working on Python 3.10. It will be updated as [sqlite_vec](https://github.com/asg017/sqlite-vec/) progresses.
+Note: Vector search in SQLite uses the [sqlite_vec](https://github.com/asg017/sqlite-vec/) extension, which needs a Python build that can load SQLite extensions. See [Installation with SQLite](#installation-with-sqlite).
 
 {% hint style="danger" %}
 We will be deprecating the `retrieve_online_documents` method in the SDK in the future. 
