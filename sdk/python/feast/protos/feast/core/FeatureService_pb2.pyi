@@ -67,6 +67,7 @@ class FeatureServiceSpec(google.protobuf.message.Message):
     LOGGING_CONFIG_FIELD_NUMBER: builtins.int
     PRECOMPUTE_ONLINE_FIELD_NUMBER: builtins.int
     PRECOMPUTE_OMIT_NAMES_FIELD_NUMBER: builtins.int
+    MODEL_FIELD_NUMBER: builtins.int
     name: builtins.str
     """Name of the Feature Service. Must be unique. Not updated."""
     project: builtins.str
@@ -94,6 +95,11 @@ class FeatureServiceSpec(google.protobuf.message.Message):
     """When true, pre-computed vectors store only values and a schema fingerprint,
     not the repeated feature name list.
     """
+    @property
+    def model(self) -> global___ModelReference:
+        """Set when the features come from a model registry instead of being listed
+        here. `features` then holds the features of `model.current_version`.
+        """
     def __init__(
         self,
         *,
@@ -106,11 +112,56 @@ class FeatureServiceSpec(google.protobuf.message.Message):
         logging_config: global___LoggingConfig | None = ...,
         precompute_online: builtins.bool = ...,
         precompute_omit_names: builtins.bool = ...,
+        model: global___ModelReference | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing_extensions.Literal["logging_config", b"logging_config"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing_extensions.Literal["description", b"description", "features", b"features", "logging_config", b"logging_config", "name", b"name", "owner", b"owner", "precompute_omit_names", b"precompute_omit_names", "precompute_online", b"precompute_online", "project", b"project", "tags", b"tags"]) -> None: ...
+    def HasField(self, field_name: typing_extensions.Literal["logging_config", b"logging_config", "model", b"model"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing_extensions.Literal["description", b"description", "features", b"features", "logging_config", b"logging_config", "model", b"model", "name", b"name", "owner", b"owner", "precompute_omit_names", b"precompute_omit_names", "precompute_online", b"precompute_online", "project", b"project", "tags", b"tags"]) -> None: ...
 
 global___FeatureServiceSpec = FeatureServiceSpec
+
+class ModelReference(google.protobuf.message.Message):
+    """Points a feature service at a model whose versions define the features."""
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    URI_FIELD_NUMBER: builtins.int
+    CURRENT_VERSION_FIELD_NUMBER: builtins.int
+    VERSIONS_FIELD_NUMBER: builtins.int
+    uri: builtins.str
+    """Model registry URI, e.g. "models:/fraud@production"."""
+    current_version: builtins.str
+    """Model version that `uri` resolved to at the last sync. Empty before the first sync."""
+    @property
+    def versions(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___ModelVersionFeatures]:
+        """Definitions that can still be requested, oldest sync first."""
+    def __init__(
+        self,
+        *,
+        uri: builtins.str = ...,
+        current_version: builtins.str = ...,
+        versions: collections.abc.Iterable[global___ModelVersionFeatures] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["current_version", b"current_version", "uri", b"uri", "versions", b"versions"]) -> None: ...
+
+global___ModelReference = ModelReference
+
+class ModelVersionFeatures(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    VERSION_FIELD_NUMBER: builtins.int
+    FEATURES_FIELD_NUMBER: builtins.int
+    version: builtins.str
+    @property
+    def features(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[feast.core.FeatureViewProjection_pb2.FeatureViewProjection]: ...
+    def __init__(
+        self,
+        *,
+        version: builtins.str = ...,
+        features: collections.abc.Iterable[feast.core.FeatureViewProjection_pb2.FeatureViewProjection] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing_extensions.Literal["features", b"features", "version", b"version"]) -> None: ...
+
+global___ModelVersionFeatures = ModelVersionFeatures
 
 class FeatureServiceMeta(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
