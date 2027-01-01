@@ -76,8 +76,11 @@ def filters_contain_numeric_comparison(
 ) -> bool:
     """Return True if any leaf comparison uses a numeric value."""
     if isinstance(filter_obj, ComparisonFilter):
-        return isinstance(filter_obj.value, (int, float)) and not isinstance(
-            filter_obj.value, bool
+        # "in" and "nin" carry a list of values
+        value = filter_obj.value
+        values = value if isinstance(value, list) else [value]
+        return any(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in values
         )
     if isinstance(filter_obj, CompoundFilter):
         return any(filters_contain_numeric_comparison(f) for f in filter_obj.filters)
