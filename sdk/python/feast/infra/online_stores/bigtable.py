@@ -30,7 +30,10 @@ from pydantic import (
 
 from feast import Entity, FeatureView, utils
 from feast.feature_view import DUMMY_ENTITY_NAME
-from feast.infra.online_stores.helpers import compute_entity_id
+from feast.infra.online_stores.helpers import (
+    compute_entity_id,
+    compute_versioned_name,
+)
 from feast.infra.online_stores.online_store import OnlineStore
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
@@ -65,6 +68,13 @@ BATCHED_FILTER_VIEW_OVERHEAD_BYTES = 32
 GO_MAX_INT = 2**31 - 1
 GoPositiveInt = Annotated[StrictInt, Field(gt=0, le=GO_MAX_INT)]
 GoNonNegativeInt = Annotated[StrictInt, Field(ge=0, le=GO_MAX_INT)]
+
+
+def _versioned_fv_name(table: FeatureView, config: RepoConfig) -> str:
+    """Return the version-qualified feature view name when versioning is enabled."""
+    return compute_versioned_name(
+        table, config.registry.enable_online_feature_view_versioning
+    )
 
 
 class BigtableOnlineStoreConfig(FeastConfigBaseModel):
@@ -181,11 +191,12 @@ class BigtableOnlineStore(OnlineStore):
         # Requests spanning several feature views are batched per Bigtable table by
         # `_read_features_per_fv`; see https://github.com/feast-dev/feast/issues/3259
         feature_view = table
+        fv_name = _versioned_fv_name(feature_view, config)
         bt_table_name = self._get_table_name(config=config, feature_view=feature_view)
         row_keys = [
             self._compute_row_key(
                 entity_key=entity_key,
-                feature_view_name=feature_view.name,
+                feature_view_name=fv_name,
                 config=config,
             )
             for entity_key in entity_keys
@@ -230,18 +241,18 @@ class BigtableOnlineStore(OnlineStore):
 
         reads = []
         keys_by_table: Dict[str, Dict[bytes, None]] = {}
-        # Per Bigtable table and feature view: the features requested from the view,
-        # where None stands for every column. One feature view requested under two
-        # aliases reads the same rows, so its row keys are deduplicated and its
-        # requested features merged.
+        # Per Bigtable table and stored feature view name: the features requested
+        # from that version, where None stands for every column. Aliases of the
+        # same version share row keys and their requested features are merged.
         views_by_table: Dict[str, Dict[str, Optional[Set[str]]]] = {}
         for table, requested_features in grouped_refs:
+            fv_name = _versioned_fv_name(table, config)
             table_entity_values, idxs, output_len = utils._get_unique_entities(
                 table, join_key_values, entity_name_to_join_key_map
             )
             row_keys = [
                 self._compute_row_key(
-                    entity_key=entity_key, feature_view_name=table.name, config=config
+                    entity_key=entity_key, feature_view_name=fv_name, config=config
                 )
                 for entity_key in utils._get_entity_key_protos(table_entity_values)
             ]
@@ -250,8 +261,8 @@ class BigtableOnlineStore(OnlineStore):
             bt_table_name = self._get_table_name(config=config, feature_view=table)
             keys_by_table.setdefault(bt_table_name, {}).update(dict.fromkeys(row_keys))
             views = views_by_table.setdefault(bt_table_name, {})
-            requested = views.get(table.name, set())
-            views[table.name] = (
+            requested = views.get(fv_name, set())
+            views[fv_name] = (
                 requested | set(requested_features)
                 if requested is not None and requested_features
                 else None
@@ -430,6 +441,7 @@ class BigtableOnlineStore(OnlineStore):
         progress: Optional[Callable[[int], Any]],
     ) -> None:
         feature_view = table
+        fv_name = _versioned_fv_name(feature_view, config)
         bt_table_name = self._get_table_name(config=config, feature_view=feature_view)
 
         client = self._get_client(online_config=config.online_store)
@@ -458,7 +470,7 @@ class BigtableOnlineStore(OnlineStore):
                         self._write_rows_to_bt,
                         rows_to_write=rows_to_write,
                         bt_table=bt_table,
-                        feature_view_name=feature_view.name,
+                        feature_view_name=fv_name,
                         config=config,
                         progress=progress,
                     )

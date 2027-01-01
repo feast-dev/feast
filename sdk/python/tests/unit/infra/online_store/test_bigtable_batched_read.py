@@ -3,7 +3,7 @@
 import re
 from datetime import timedelta
 from typing import Dict, List, Optional, Tuple
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -227,6 +227,43 @@ def test_views_on_same_entities_share_one_read_rows_call(setup):
         "fv1__f1": [11, None],
         "fv2__f2": [12, None],
     }
+
+
+def test_get_online_features_batches_versioned_views(
+    setup: Tuple[BigtableOnlineStore, RepoConfig, _FakeBigtable],
+) -> None:
+    store, config, fake = setup
+    config.registry.enable_online_feature_view_versioning = True
+    scores = _feature_view("scores", ["score"])
+    scores.current_version_number = 3
+    trips = _feature_view("trips", ["count"])
+    trips.current_version_number = 4
+    registry = Mock(enable_online_versioning=True)
+    registry.list_entities.return_value = [DRIVER]
+    registry.get_feature_view_by_version.return_value = scores
+    registry.get_any_feature_view.return_value = trips
+
+    # Version 0 rows coexist with the pinned scores and latest trips rows.
+    for name, feature, value in [
+        ("scores", "score", 10),
+        ("scores_v2", "score", 12),
+        ("trips", "count", 20),
+        ("trips_v4", "count", 24),
+    ]:
+        fv = _feature_view(name, [feature])
+        _write(store, config, fake, fv, "driver_id", {1: {feature: value}})
+
+    with patch.object(BigtableOnlineStore, "_get_client", return_value=fake):
+        response = store.get_online_features(
+            config=config,
+            features=["scores@v2:score", "trips:count"],
+            entity_rows=[{"driver_id": 1}],
+            registry=registry,
+            project=config.project,
+        )
+
+    assert len(fake.calls) == 1
+    assert response.to_dict() == {"driver_id": [1], "score": [12], "count": [24]}
 
 
 def test_batched_read_uses_the_read_app_profile():
