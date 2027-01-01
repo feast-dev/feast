@@ -906,3 +906,27 @@ def test_end_to_end_pipeline(mock_fs_cls, mock_load_config, mock_apply_total, tm
     assert len(result) > 2
     assert set(result["source_id"].unique()) == {"doc1", "doc2"}
     mock_fs_cls.return_value.write_to_online_store.assert_called_once()
+
+
+@pytest.mark.parametrize("as_str", [False, True])
+def test_text_chunker_reads_files_as_utf8(tmp_path, monkeypatch, as_str):
+    """The platform default encoding (cp1252 on Windows) must not be used."""
+    from pathlib import Path
+
+    path = tmp_path / "doc.txt"
+    text = "Caf\u00e9 \u6771\u4eac " + " ".join(["word"] * 30)
+    path.write_text(text, encoding="utf-8")
+    real_open = Path.open
+
+    def cp1252_open(self, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        if "b" not in mode and encoding in (None, "locale"):
+            encoding = "cp1252"
+        return real_open(self, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", cp1252_open)
+
+    chunks = TextChunker().load_parse_and_chunk(
+        str(path) if as_str else path, "doc1", "text"
+    )
+
+    assert chunks[0]["text"] == text

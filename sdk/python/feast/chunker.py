@@ -116,10 +116,10 @@ class TextChunker(BaseChunker):
         if pd.api.types.is_scalar(source) and pd.isna(source):
             return ""
         if isinstance(source, Path) and source.exists():
-            return Path(source).read_text()
+            return Path(source).read_text(encoding="utf-8")
         if isinstance(source, str):
             if source.endswith(".txt") and Path(source).exists():
-                return Path(source).read_text()
+                return Path(source).read_text(encoding="utf-8")
         return str(source)
 
     def _chunk_by_words(
