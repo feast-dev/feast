@@ -3,8 +3,13 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
-import torch
-from transformers import (
+
+# Skip at collection time when the rag extra is not installed; the imports
+# below need both packages.
+torch = pytest.importorskip("torch")
+pytest.importorskip("transformers")
+
+from transformers import (  # noqa: E402
     BartConfig,
     BertConfig,
     PreTrainedModel,
@@ -12,10 +17,10 @@ from transformers import (
     RagConfig,
 )
 
-from feast import FeatureStore
-from feast.rag_retriever import FeastIndex, FeastRAGRetriever
-from feast.repo_config import RepoConfig
-from tests.utils.rag_test_utils import MockVectorStore
+from feast import FeatureStore  # noqa: E402
+from feast.rag_retriever import FeastIndex, FeastRAGRetriever  # noqa: E402
+from feast.repo_config import RepoConfig  # noqa: E402
+from tests.utils.rag_test_utils import MockVectorStore  # noqa: E402
 
 
 class MockTokenizer(PreTrainedTokenizer):

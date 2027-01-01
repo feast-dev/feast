@@ -21,14 +21,20 @@ import io
 from typing import List
 
 try:
+    from PIL import Image
+
+    _pillow_available = True
+except ImportError:
+    _pillow_available = False
+
+try:
     import timm
     import torch
-    from PIL import Image
     from sklearn.preprocessing import normalize
     from timm.data import resolve_data_config
     from timm.data.transforms_factory import create_transform
 
-    _image_dependencies_available = True
+    _image_dependencies_available = _pillow_available
 except ImportError:
     _image_dependencies_available = False
 
@@ -42,6 +48,15 @@ def _check_image_dependencies():
         raise ImportError(
             "Image processing dependencies are not installed. "
             "Please install with: pip install feast[image]"
+        )
+
+
+def _check_pillow():
+    """Check if Pillow is available. It is the only dependency of the image helpers."""
+    if not _pillow_available:
+        raise ImportError(
+            "Pillow is required for image validation and metadata extraction. "
+            "It is included in the ``image`` extra (``feast[image]``)."
         )
 
 
@@ -241,6 +256,7 @@ def validate_image_format(image_bytes: bytes) -> bool:
     Returns:
         True if valid image, False otherwise
     """
+    _check_pillow()
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             img.verify()
@@ -259,6 +275,7 @@ def get_image_metadata(image_bytes: bytes) -> dict:
     Raises:
         ValueError: If image cannot be processed
     """
+    _check_pillow()
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             return {
