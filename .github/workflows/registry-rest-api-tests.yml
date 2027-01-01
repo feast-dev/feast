@@ -64,10 +64,9 @@ jobs:
                   containerPath: /var/lib/containerd
               extraPortMappings:
                 - containerPort: 80
-                  hostPort: 80
-                  protocol: TCP
-                - containerPort: 443
-                  hostPort: 443
+                  # Docker allocates this port at bind time.
+                  hostPort: -1
+                  listenAddress: "127.0.0.1"
                   protocol: TCP
               kubeadmConfigPatches:
                 - |
@@ -76,6 +75,15 @@ jobs:
                     kubeletExtraArgs:
                       node-labels: "ingress-ready=true"
           EOF
+
+      - name: Discover KIND ingress port
+        run: |
+          mapping=$(docker port "${KIND_CLUSTER}-control-plane" 80/tcp)
+          if [[ ! $mapping =~ ^127\.0\.0\.1:([0-9]+)$ ]]; then
+            echo "::error::Expected one loopback port mapping for KIND ingress, got: $mapping"
+            exit 1
+          fi
+          echo "FEAST_KIND_INGRESS_PORT=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
 
       - name: Set up kubernetes context
         run: |
