@@ -35,7 +35,7 @@ from feast.protos.feast.core.Transformation_pb2 import (
 from feast.protos.feast.core.Transformation_pb2 import (
     UserDefinedFunctionV2 as UserDefinedFunctionProtoV2,
 )
-from feast.transformation.base import Transformation
+from feast.transformation.base import Transformation, get_udf_source
 from feast.transformation.mode import TransformationMode
 
 warnings.simplefilter("once", RuntimeWarning)
@@ -124,7 +124,7 @@ class StreamFeatureView(FeatureView):
         mode: Union[str, TransformationMode] = TransformationMode.PYTHON,
         timestamp_field: Optional[str] = "",
         udf: Optional[FunctionType] = None,
-        udf_string: Optional[str] = "",
+        udf_string: Optional[str] = None,
         feature_transformation: Optional[Transformation] = None,
         stream_engine: Optional[Dict[str, Any]] = None,
         enable_tiling: bool = False,
@@ -155,7 +155,11 @@ class StreamFeatureView(FeatureView):
 
         self.mode = mode
         self.udf = udf
-        self.udf_string = udf_string
+        self.udf_string = (
+            get_udf_source(udf)
+            if (udf is not None and udf_string is None)
+            else ("" if udf_string is None else udf_string)
+        )
         self.aggregations = aggregations or []
         self.timestamp_field = timestamp_field or ""
         self.feature_transformation = (
@@ -506,7 +510,7 @@ def stream_feature_view(
             obj.__module__ = "__main__"
 
     def decorator(user_function):
-        udf_string = dill.source.getsource(user_function)
+        udf_string = get_udf_source(user_function)
         mainify(user_function)
         stream_feature_view_obj = StreamFeatureView(
             name=user_function.__name__,
