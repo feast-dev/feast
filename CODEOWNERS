@@ -27,6 +27,9 @@
 /sdk/python/feast/infra/offline_stores/bigquery_source.py @sudohainguyen
 /sdk/python/tests/universal/feature_repos/universal/data_sources/bigquery.py @sudohainguyen
 
+# Hugging Face offline store
+/sdk/python/feast/infra/offline_stores/contrib/huggingface_offline_store/ @lhoestq @ParagEkbote
+
 # ==== Online Stores ====
 
 # HBase

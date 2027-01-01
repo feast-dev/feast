@@ -2998,6 +2998,7 @@ spec:
                                 - file
                                 - dask
                                 - duckdb
+                                - hf_datasets
                                 type: string
                             type: object
                           store:
@@ -10869,6 +10870,7 @@ spec:
                                     - file
                                     - dask
                                     - duckdb
+                                    - hf_datasets
                                     type: string
                                 type: object
                               store:
@@ -16830,6 +16832,7 @@ spec:
                                 - file
                                 - dask
                                 - duckdb
+                                - hf_datasets
                                 type: string
                             type: object
                           store:
@@ -21511,6 +21514,7 @@ spec:
                                     - file
                                     - dask
                                     - duckdb
+                                    - hf_datasets
                                     type: string
                                 type: object
                               store:

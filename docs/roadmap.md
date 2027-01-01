@@ -31,6 +31,7 @@ The list below contains the functionality that contributors are planning to deve
   * [x] [BigQuery](https://docs.feast.dev/reference/offline-stores/bigquery)
   * [x] [DuckDB](https://docs.feast.dev/reference/offline-stores/duckdb)
   * [x] [Dask](https://docs.feast.dev/reference/offline-stores/dask)
+  * [x] [Hugging Face Datasets (contrib)](https://docs.feast.dev/reference/offline-stores/huggingface)
   * [x] [Remote](https://docs.feast.dev/reference/offline-stores/remote-offline-store)
   * [x] [Azure Synapse + Azure SQL (contrib plugin)](https://docs.feast.dev/reference/offline-stores/mssql)
   * [x] [Hive (community plugin)](https://github.com/baineng/feast-hive)

@@ -14,6 +14,10 @@ Please see [Offline Store](../../getting-started/components/offline-store.md) fo
 [dask.md](dask.md)
 {% endcontent-ref %}
 
+{% content-ref url="huggingface.md" %}
+[huggingface.md](huggingface.md)
+{% endcontent-ref %}
+
 {% content-ref url="snowflake.md" %}
 [snowflake.md](snowflake.md)
 {% endcontent-ref %}
