@@ -80,8 +80,10 @@ from feast.filter_models import ComparisonFilter, CompoundFilter
 from feast.infra.feature_servers.base_config import MetricsConfig
 from feast.permissions.action import WRITE, AuthzedAction
 from feast.permissions.security_manager import (
+    assert_all_permissions,
     assert_permissions,
     assert_permissions_to_update,
+    authorization_blocks,
     get_security_manager,
     is_auth_necessary,
 )
@@ -345,6 +347,16 @@ def _emit_online_audit(
         logger.warning("Failed to emit online audit log", exc_info=True)
 
 
+async def _authorize(check: Callable, *args: Any, **kwargs: Any) -> Any:
+    """Run a permission check without blocking the event loop.
+
+    Feast's own checks only take CPU time, so they skip the thread pool.
+    """
+    if authorization_blocks():
+        return await run_in_threadpool(check, *args, **kwargs)
+    return check(*args, **kwargs)
+
+
 async def _get_features(
     request: Union[GetOnlineFeaturesRequest, GetOnlineDocumentsRequest],
     store: "feast.FeatureStore",
@@ -353,8 +365,10 @@ async def _get_features(
         feature_service = await run_in_threadpool(
             store.get_feature_service, request.feature_service, allow_cache=True
         )
-        assert_permissions(
-            resource=feature_service, actions=[AuthzedAction.READ_ONLINE]
+        await _authorize(
+            assert_permissions,
+            resource=feature_service,
+            actions=[AuthzedAction.READ_ONLINE],
         )
         features = feature_service  # type: ignore
     elif is_auth_necessary(get_security_manager()):
@@ -366,14 +380,11 @@ async def _get_features(
             allow_cache=True,
             hide_dummy_entity=False,
         )
-        for feature_view in all_feature_views:
-            assert_permissions(
-                resource=feature_view, actions=[AuthzedAction.READ_ONLINE]
-            )
-        for od_feature_view in all_on_demand_feature_views:
-            assert_permissions(
-                resource=od_feature_view, actions=[AuthzedAction.READ_ONLINE]
-            )
+        await _authorize(
+            assert_all_permissions,
+            resources=[*all_feature_views, *all_on_demand_feature_views],
+            actions=[AuthzedAction.READ_ONLINE],
+        )
         features = request.features  # type: ignore
     else:
         features = request.features  # type: ignore
@@ -858,7 +869,9 @@ def get_app(
         for obj in vs_registry.list_vector_stores():
             fv = vs_registry.resolve(obj["id"])
             try:
-                assert_permissions(resource=fv, actions=[AuthzedAction.DESCRIBE])
+                await _authorize(
+                    assert_permissions, resource=fv, actions=[AuthzedAction.DESCRIBE]
+                )
                 permitted.append(obj)
             except Exception:
                 pass
@@ -871,7 +884,9 @@ def get_app(
     async def get_vector_store(vector_store_id: str) -> JSONResponse:
         try:
             fv = vs_registry.resolve(vector_store_id)
-            assert_permissions(resource=fv, actions=[AuthzedAction.DESCRIBE])
+            await _authorize(
+                assert_permissions, resource=fv, actions=[AuthzedAction.DESCRIBE]
+            )
         except FeatureViewNotFoundException:
             return JSONResponse(
                 status_code=404,
@@ -897,7 +912,8 @@ def get_app(
         ) as metrics_ctx:
             try:
                 feature_view = vs_registry.resolve(vector_store_id)
-                assert_permissions(
+                await _authorize(
+                    assert_permissions,
                     resource=feature_view,
                     actions=[AuthzedAction.READ_ONLINE],
                 )
@@ -980,8 +996,11 @@ def get_app(
                 )
             }
 
-            for feature_view in fvs_with_push_sources:
-                assert_permissions(resource=feature_view, actions=actions)
+            await _authorize(
+                assert_all_permissions,
+                resources=list(fvs_with_push_sources),
+                actions=actions,
+            )
 
             async def _push_with_to(push_to: PushMode) -> None:
                 """
@@ -1058,7 +1077,9 @@ def get_app(
         feature_view_name = request.feature_view_name
         allow_registry_cache = request.allow_registry_cache
         resource = await _get_feast_object(feature_view_name, allow_registry_cache)
-        assert_permissions(resource=resource, actions=[AuthzedAction.WRITE_ONLINE])
+        await _authorize(
+            assert_permissions, resource=resource, actions=[AuthzedAction.WRITE_ONLINE]
+        )
         await run_in_threadpool(
             store.write_to_online_store,
             feature_view_name=feature_view_name,
@@ -1073,17 +1094,23 @@ def get_app(
     ) -> None:
         if project is not None and project != store.project:
             raise HTTPException(400, "Infrastructure belongs to the server project")
-        tables_to_keep = _decode_authorized(
-            request.tables_to_keep, AuthzedAction.UPDATE
+        tables_to_keep = await _authorize(
+            _decode_authorized, request.tables_to_keep, AuthzedAction.UPDATE
         )
-        tables_to_delete = _decode_authorized(
-            request.tables_to_delete, AuthzedAction.DELETE
+        tables_to_delete = await _authorize(
+            _decode_authorized, request.tables_to_delete, AuthzedAction.DELETE
         )
-        entities_to_keep = _decode_authorized(
-            request.entities_to_keep, AuthzedAction.UPDATE, entities=True
+        entities_to_keep = await _authorize(
+            _decode_authorized,
+            request.entities_to_keep,
+            AuthzedAction.UPDATE,
+            entities=True,
         )
-        entities_to_delete = _decode_authorized(
-            request.entities_to_delete, AuthzedAction.DELETE, entities=True
+        entities_to_delete = await _authorize(
+            _decode_authorized,
+            request.entities_to_delete,
+            AuthzedAction.DELETE,
+            entities=True,
         )
         if not any(
             (tables_to_keep, tables_to_delete, entities_to_keep, entities_to_delete)
@@ -1107,12 +1134,16 @@ def get_app(
             raise HTTPException(400, "Infrastructure belongs to the server project")
         server_project = _server_project()
         # Some backends remove shared infrastructure even when the lists are empty.
-        assert_permissions(resource=server_project, actions=[AuthzedAction.DELETE])
+        await _authorize(
+            assert_permissions, resource=server_project, actions=[AuthzedAction.DELETE]
+        )
         if server_project.tags.get(PROTECTED_PROJECT_TAG) == "true":
             raise HTTPException(403, "Cannot tear down a protected project")
-        tables = _decode_authorized(request.tables, AuthzedAction.DELETE)
-        entities = _decode_authorized(
-            request.entities, AuthzedAction.DELETE, entities=True
+        tables = await _authorize(
+            _decode_authorized, request.tables, AuthzedAction.DELETE
+        )
+        entities = await _authorize(
+            _decode_authorized, request.entities, AuthzedAction.DELETE, entities=True
         )
         await run_in_threadpool(
             store._get_provider().online_store.teardown,
@@ -1210,8 +1241,11 @@ def get_app(
         force: bool = Query(False),
     ):
         with feast_metrics.track_request_latency("/materialize") as metrics_ctx:
-            fv_names = _authorize_materialize_views(
-                store, request.feature_views, version=request.version
+            fv_names = await _authorize(
+                _authorize_materialize_views,
+                store,
+                request.feature_views,
+                version=request.version,
             )
             start_date, end_date = _parse_materialize_timestamps(request)
 
@@ -1272,8 +1306,11 @@ def get_app(
         with feast_metrics.track_request_latency(
             "/materialize-incremental"
         ) as metrics_ctx:
-            fv_names = _authorize_materialize_views(
-                store, request.feature_views, version=request.version
+            fv_names = await _authorize(
+                _authorize_materialize_views,
+                store,
+                request.feature_views,
+                version=request.version,
             )
             end_date = utils.make_tzaware(parser.parse(request.end_ts))
 

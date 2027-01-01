@@ -596,6 +596,29 @@ class FeastPermissionError(FeastError, PermissionError):
         return HTTPStatus.FORBIDDEN.value
 
 
+class AuthorizationUnavailableError(FeastPermissionError):
+    """The external authorization engine gave no decision, so access is denied.
+
+    A permission error, so that code handling denials never lets the request through.
+    """
+
+    error_code: str = "AUTHORIZATION_UNAVAILABLE"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The authorization service gave no decision. Try again later, or ask an "
+            "administrator to check the feature store's server logs."
+        )
+
+    def grpc_status_code(self) -> "GrpcStatusCode":
+        from grpc import StatusCode as GrpcStatusCode
+
+        return GrpcStatusCode.UNAVAILABLE
+
+    def http_status_code(self) -> int:
+        return HTTPStatus.SERVICE_UNAVAILABLE.value
+
+
 class FeastProjectPermissionsNotConfiguredError(FeastPermissionError):
     """Raised when the registry enforces permissions (some project defines them)
     but the requested project has none of its own, so no policy can grant access.
