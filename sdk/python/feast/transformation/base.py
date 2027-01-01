@@ -25,27 +25,24 @@ def get_udf_source(udf: Any) -> str:
     object's filename and remains reliable when ``udf.__module__`` has been
     rewritten to ``"__main__"`` (for example, by ``mainify``) or when ``udf``
     is passed directly as a parameter to a Transformation or FeatureView class.
-    Unwraps ``functools.partial`` and inspects the class for callable instances.
     Falls back to ``dill.source.getsource`` for interactive/REPL-defined
     callables, and returns ``""`` when no source is recoverable.
+
+    Also returns ``""`` for callables that their source alone cannot reproduce:
+    ``functools.partial`` objects, callable instances and functions wrapped with
+    ``functools.wraps``. ``resolve_udf`` prefers re-executing the source over the
+    original callable, so bound arguments, instance state or the wrapper would be
+    dropped silently.
     """
     if udf is None:
         return ""
     if isinstance(udf, str):
         return udf
-    target: Any = udf
-    while isinstance(target, functools.partial):
-        target = target.func
-    if (
-        callable(target)
-        and not inspect.isroutine(target)
-        and not inspect.isclass(target)
-        and type(target).__module__ != "builtins"
-    ):
-        target = type(target)
+    if not inspect.isfunction(udf) or hasattr(udf, "__wrapped__"):
+        return ""
     for extractor in (inspect.getsource, dill.source.getsource):
         try:
-            return extractor(target)
+            return extractor(udf)
         except (OSError, TypeError, SyntaxError):
             continue
     return ""

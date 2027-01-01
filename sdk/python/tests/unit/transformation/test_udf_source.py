@@ -25,6 +25,7 @@ from feast.transformation.python_transformation import PythonTransformation
 from feast.transformation.ray_transformation import RayTransformation
 from feast.transformation.sql_transformation import SQLTransformation
 from feast.transformation.trino_transformation import TrinoTransformation
+from feast.transformation.udf_rehydrate import resolve_udf
 from feast.types import Float64, Int64
 from feast.value_type import ValueType
 
@@ -47,9 +48,29 @@ def _sample_sql_udf(table_name: str) -> str:
     return f"SELECT * FROM {table_name}"
 
 
-class _CallableTransform:
-    def __call__(self, features_df: pd.DataFrame) -> pd.DataFrame:
-        return features_df
+def _scale(value, factor=2):
+    return value * factor
+
+
+class _Scaler:
+    def __init__(self, factor):
+        self.factor = factor
+
+    def __call__(self, value):
+        return value * self.factor
+
+
+def _plus_one(fn):
+    @functools.wraps(fn)
+    def wrapper(value):
+        return fn(value) + 1
+
+    return wrapper
+
+
+@_plus_one
+def _wrapped_scale(value):
+    return value * 2
 
 
 def test_get_udf_source_regular_function():
@@ -86,19 +107,34 @@ def test_get_udf_source_builtin_returns_empty_string():
     assert get_udf_source(sum) == ""
 
 
-def test_get_udf_source_partial_and_nested_partial():
-    partial_fn = functools.partial(_sample_pandas_udf)
-    nested_partial = functools.partial(partial_fn)
-    for fn in (partial_fn, nested_partial):
-        src = get_udf_source(fn)
-        assert "def _sample_pandas_udf" in src
-        assert "class partial" not in src
+@pytest.mark.parametrize(
+    "udf, expected",
+    [
+        (functools.partial(_scale, factor=7), 7),
+        (functools.partial(functools.partial(_scale, factor=7)), 7),
+        (_Scaler(7), 7),
+        (_wrapped_scale, 3),
+    ],
+    ids=["partial", "nested_partial", "callable_instance", "wraps"],
+)
+def test_udf_not_reproducible_from_source_keeps_its_behavior(udf, expected):
+    tx = PythonTransformation(udf=udf, name="scale")
+    assert tx.udf_string == ""
+
+    resolved = resolve_udf(udf_string=tx.udf_string, fallback_udf=tx.udf)
+    assert resolved(1) == expected
 
 
-def test_get_udf_source_callable_instance():
-    src = get_udf_source(_CallableTransform())
-    assert "class _CallableTransform" in src
-    assert "dill.loads" not in src
+def test_feature_view_keeps_wrapped_udf_behavior():
+    bfv = BatchFeatureView(
+        name="wrapped_bfv",
+        mode="python",
+        source=FileSource(path="test.parquet", timestamp_field="ts"),
+        schema=[Field(name="x", dtype=Int64)],
+        udf=_wrapped_scale,
+    )
+    tx = bfv.feature_transformation
+    assert resolve_udf(udf_string=tx.udf_string, fallback_udf=tx.udf)(1) == 3
 
 
 def test_get_udf_source_exec_function_returns_empty_string():
