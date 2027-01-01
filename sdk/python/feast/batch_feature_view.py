@@ -4,8 +4,6 @@ import warnings
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
-import dill
-
 from feast import flags_helper
 from feast.aggregation import Aggregation
 from feast.base_feature_view import BaseFeatureView
@@ -15,7 +13,7 @@ from feast.feature_view import FeatureView
 from feast.field import Field
 from feast.online_config import OnlineConfig
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
-from feast.transformation.base import Transformation
+from feast.transformation.base import Transformation, get_udf_source
 from feast.transformation.mode import TransformationMode
 
 warnings.simplefilter("once", RuntimeWarning)
@@ -101,7 +99,7 @@ class BatchFeatureView(FeatureView):
         org: str = "",
         schema: Optional[List[Field]] = None,
         udf: Optional[Callable[[Any], Any]] = None,
-        udf_string: Optional[str] = "",
+        udf_string: Optional[str] = None,
         feature_transformation: Optional[Transformation] = None,
         batch_engine: Optional[Dict[str, Any]] = None,
         aggregations: Optional[List[Aggregation]] = None,
@@ -143,7 +141,11 @@ class BatchFeatureView(FeatureView):
 
         self.mode = mode
         self.udf = udf
-        self.udf_string = udf_string
+        self.udf_string = (
+            get_udf_source(udf)
+            if (udf is not None and udf_string is None)
+            else ("" if udf_string is None else udf_string)
+        )
         self.feature_transformation = (
             feature_transformation or self.get_feature_transformation()
         )
@@ -316,7 +318,7 @@ def batch_feature_view(
             obj.__module__ = "__main__"
 
     def decorator(user_function):
-        udf_string = dill.source.getsource(user_function)
+        udf_string = get_udf_source(user_function)
         mainify(user_function)
         batch_feature_view_obj = BatchFeatureView(
             name=name or user_function.__name__,
