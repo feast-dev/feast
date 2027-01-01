@@ -37,7 +37,7 @@ class SparkTransformation(Transformation):
         cls,
         mode: Union[TransformationMode, str],
         udf: Any,
-        udf_string: str,
+        udf_string: Optional[str] = None,
         spark_config: Dict[str, Any] = {},
         name: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
@@ -51,7 +51,7 @@ class SparkTransformation(Transformation):
         Args:
             mode: (required) The mode of the transformation. Choose one from TransformationMode.SPARK or TransformationMode.SPARK_SQL.
             udf: (required) The user-defined transformation function.
-            udf_string: (required) The string representation of the udf. The dill get source doesn't
+            udf_string: (optional) The string representation of the udf. Inferred from ``udf`` when omitted.
             spark_config: (optional) The spark configuration to use for the transformation.
             name: (optional) The name of the transformation.
             tags: (optional) Metadata tags for the transformation.
@@ -75,7 +75,7 @@ class SparkTransformation(Transformation):
         self,
         mode: Union[TransformationMode, str],
         udf: Any,
-        udf_string: str,
+        udf_string: Optional[str] = None,
         spark_config: Dict[str, Any] = {},
         name: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
