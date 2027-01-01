@@ -306,6 +306,7 @@ class TrinoRetrievalJob(RetrievalJob):
         destination_table: Optional[str] = None,
         timeout: int = 1800,
         retry_cadence: int = 10,
+        allow_overwrite: bool = False,
     ) -> Optional[str]:
         """
         Triggers the execution of a historical feature retrieval query and exports the results to a Trino table.
@@ -323,6 +324,10 @@ class TrinoRetrievalJob(RetrievalJob):
 
         # TODO: Implement the timeout logic
         try:
+            if allow_overwrite:
+                self._client.execute_query(
+                    query_text=f"DROP TABLE IF EXISTS {destination_table}"
+                )
             create_query = f"CREATE TABLE {destination_table} AS ({self._query})"
             self._client.execute_query(query_text=create_query)
         finally:
@@ -342,7 +347,11 @@ class TrinoRetrievalJob(RetrievalJob):
             raise ValueError(
                 f"The storage object is not a `SavedDatasetTrinoStorage` but is instead a {type(storage)}"
             )
-        self.to_trino(destination_table=storage.trino_options.table)
+        destination_table = storage.trino_options.table
+
+        self.to_trino(
+            destination_table=destination_table, allow_overwrite=bool(allow_overwrite)
+        )
 
     @property
     def metadata(self) -> Optional[RetrievalMetadata]:
