@@ -1,4 +1,5 @@
 import copy
+import decimal
 import functools
 import uuid
 import warnings
@@ -1355,6 +1356,13 @@ class OnDemandFeatureView(BaseFeatureView):
             # UUID types
             ValueType.UUID: [uuid.uuid4()],
             ValueType.TIME_UUID: [uuid.uuid1()],
+            ValueType.DECIMAL: [decimal.Decimal("1.0")],
+            ValueType.ZONED_TIMESTAMP: [_utc_now()],
+            # Map, JSON and struct types
+            ValueType.MAP: [{"key": "value"}],
+            ValueType.JSON: [{"key": "value"}],
+            ValueType.STRUCT: [{"key": "value"}],
+            ValueType.SCALAR_MAP: [{1: "value"}],
             # List types
             ValueType.BYTES_LIST: [[b"hello world"]],
             ValueType.STRING_LIST: [["hello world"]],
@@ -1366,6 +1374,11 @@ class OnDemandFeatureView(BaseFeatureView):
             ValueType.UNIX_TIMESTAMP_LIST: [[_utc_now()]],
             ValueType.UUID_LIST: [[uuid.uuid4(), uuid.uuid4()]],
             ValueType.TIME_UUID_LIST: [[uuid.uuid1(), uuid.uuid1()]],
+            ValueType.DECIMAL_LIST: [[decimal.Decimal("1.0")]],
+            ValueType.MAP_LIST: [[{"key": "value"}]],
+            ValueType.JSON_LIST: [[{"key": "value"}]],
+            ValueType.STRUCT_LIST: [[{"key": "value"}]],
+            ValueType.VALUE_LIST: [[[1]]],
             # Set types
             ValueType.BYTES_SET: [{b"hello world", b"foo bar"}],
             ValueType.STRING_SET: [{"hello world", "foo bar"}],
@@ -1377,6 +1390,9 @@ class OnDemandFeatureView(BaseFeatureView):
             ValueType.UNIX_TIMESTAMP_SET: [{_utc_now()}],
             ValueType.UUID_SET: [{uuid.uuid4(), uuid.uuid4()}],
             ValueType.TIME_UUID_SET: [{uuid.uuid1(), uuid.uuid1()}],
+            ValueType.DECIMAL_SET: [{decimal.Decimal("1.0"), decimal.Decimal("2.0")}],
+            # Read back as a list, because lists and sets cannot be set elements
+            ValueType.VALUE_SET: [[[1]]],
         }
 
     @staticmethod
