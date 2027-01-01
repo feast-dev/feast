@@ -20,7 +20,18 @@ from feast.infra.offline_stores.contrib.spark_offline_store.spark_source import 
 from feast.infra.provider import get_provider
 from feast.on_demand_feature_view import on_demand_feature_view
 from feast.repo_config import RepoConfig
-from feast.types import Float32, Float64, Int64, String, UnixTimestamp
+from feast.types import (
+    Array,
+    Decimal,
+    Float32,
+    Float64,
+    Int64,
+    Json,
+    Map,
+    String,
+    UnixTimestamp,
+    ZonedTimestamp,
+)
 from feast.value_type import ValueType
 from tests.utils.data_source_test_creator import prep_file_source
 
@@ -110,6 +121,53 @@ def test_on_demand_features_valid_type_inference():
         return data
 
     object_string_test_view.infer_features()
+
+
+@pytest.mark.parametrize("mode", ["pandas", "python"])
+@pytest.mark.parametrize(
+    "dtype, convert, output_dtype",
+    [
+        (Decimal, lambda value: float(value) * 2, Float64),
+        (Array(Decimal), lambda value: float(sum(value)), Float64),
+        (ZonedTimestamp, lambda value: value.isoformat(), String),
+        (Map, lambda value: ",".join(value), String),
+        (Json, lambda value: str(value.get("city")), String),
+    ],
+)
+def test_on_demand_feature_view_infers_from_input_type(
+    mode, dtype, convert, output_dtype
+):
+    """Every input type needs a sample value to run the transformation with."""
+
+    def transform(inputs):
+        if mode == "pandas":
+            return pd.DataFrame({"output": inputs["value"].map(convert)})
+        return {"output": [convert(value) for value in inputs["value"]]}
+
+    view = on_demand_feature_view(
+        sources=[
+            RequestSource(name="request", schema=[Field(name="value", dtype=dtype)])
+        ],
+        schema=[Field(name="output", dtype=output_dtype)],
+        mode=mode,
+    )(transform)
+
+    view.infer_features()
+
+
+def test_on_demand_feature_view_has_sample_for_every_value_type():
+    @on_demand_feature_view(
+        sources=[
+            RequestSource(name="request", schema=[Field(name="value", dtype=Int64)])
+        ],
+        schema=[Field(name="output", dtype=Int64)],
+    )
+    def view(features_df: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"output": features_df["value"]})
+
+    samples = view._get_sample_values_by_type()
+
+    assert set(ValueType) - set(samples) == {ValueType.UNKNOWN, ValueType.NULL}
 
 
 def test_on_demand_features_invalid_type_inference():
