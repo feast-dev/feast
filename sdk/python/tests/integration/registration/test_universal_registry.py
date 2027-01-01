@@ -24,7 +24,6 @@ import grpc_testing
 import pandas as pd
 import pyarrow.fs as fs
 import pytest
-from pytest_lazyfixture import lazy_fixture
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 from testcontainers.core.waiting_utils import wait_for_logs
@@ -422,34 +421,40 @@ def mock_remote_registry():
     yield registry
 
 
+@pytest.fixture
+def test_registry(request):
+    """The registry fixture named by the test's parameter."""
+    return request.getfixturevalue(request.param)
+
+
 all_fixtures = [
-    lazy_fixture("local_registry"),
+    "local_registry",
     pytest.param(
-        lazy_fixture("pg_registry"),
+        "pg_registry",
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry"),
+        "mysql_registry",
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
-    lazy_fixture("sqlite_registry"),
+    "sqlite_registry",
     pytest.param(
-        lazy_fixture("mock_remote_registry"),
+        "mock_remote_registry",
         marks=pytest.mark.rbac_remote_integration_test,
     ),
 ]
 
-if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
+if os.getenv("FEAST_RUN_CLOUD_TESTS") == "True":
     all_fixtures.extend(
         [
-            lazy_fixture("s3_registry"),
-            lazy_fixture("gcs_registry"),
+            "s3_registry",
+            "gcs_registry",
             pytest.param(
-                lazy_fixture("hdfs_registry"),
+                "hdfs_registry",
                 marks=pytest.mark.xdist_group(name="hdfs_registry"),
             ),
             pytest.param(
-                lazy_fixture("snowflake_registry"),
+                "snowflake_registry",
                 marks=pytest.mark.xdist_group(name="snowflake_registry"),
             ),
         ]
@@ -457,36 +462,34 @@ if os.getenv("FEAST_IS_LOCAL_TEST", "False") != "True":
 else:
     all_fixtures.append(
         pytest.param(
-            lazy_fixture("minio_registry"),
+            "minio_registry",
             marks=pytest.mark.xdist_group(name="minio_registry"),
         )
     )
 
 sql_fixtures = [
+    pytest.param("pg_registry", marks=pytest.mark.xdist_group(name="pg_registry")),
     pytest.param(
-        lazy_fixture("pg_registry"), marks=pytest.mark.xdist_group(name="pg_registry")
-    ),
-    pytest.param(
-        lazy_fixture("mysql_registry"),
+        "mysql_registry",
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
-    lazy_fixture("sqlite_registry"),
+    "sqlite_registry",
 ]
 
 async_sql_fixtures = [
     pytest.param(
-        lazy_fixture("pg_registry_async"),
+        "pg_registry_async",
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry_async"),
+        "mysql_registry_async",
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
 ]
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("test_registry", all_fixtures)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_entity_success(test_registry):
     entity = Entity(
         name="driver_car_id",
@@ -570,10 +573,7 @@ def assert_project(project_name, test_registry, allow_cache=False):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_feature_view_success(test_registry: BaseRegistry):
     # Create Feature Views
     batch_source = FileSource(
@@ -664,14 +664,15 @@ def test_apply_feature_view_success(test_registry: BaseRegistry):
     "test_registry",
     [
         pytest.param(
-            lazy_fixture("mysql_registry"),
+            "mysql_registry",
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
         pytest.param(
-            lazy_fixture("mysql_registry_async"),
+            "mysql_registry_async",
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
     ],
+    indirect=True,
 )
 def test_apply_feature_view_large_proto_roundtrip_mysql(test_registry: BaseRegistry):
     """Regression for the MySQL BLOB 64 KB truncation bug.
@@ -724,10 +725,11 @@ def test_apply_feature_view_large_proto_roundtrip_mysql(test_registry: BaseRegis
     "test_registry",
     [
         pytest.param(
-            lazy_fixture("mysql_registry"),
+            "mysql_registry",
             marks=pytest.mark.xdist_group(name="mysql_registry"),
         ),
     ],
+    indirect=True,
 )
 def test_warn_if_narrow_blob_columns_detects_real_blob(test_registry, caplog):
     """Exercise the startup BLOB diagnostic against a real MySQL schema.
@@ -767,10 +769,7 @@ def test_warn_if_narrow_blob_columns_detects_real_blob(test_registry, caplog):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_feature_view_without_source_success(test_registry: BaseRegistry):
     """Test that a FeatureView with no source can be applied, retrieved, updated, and deleted."""
     entity = Entity(name="fs1_my_entity_1", join_keys=["test"])
@@ -842,10 +841,7 @@ def test_apply_feature_view_without_source_success(test_registry: BaseRegistry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    sql_fixtures,
-)
+@pytest.mark.parametrize("test_registry", sql_fixtures, indirect=True)
 def test_apply_on_demand_feature_view_success(test_registry: BaseRegistry):
     # Create Feature Views
     driver_stats = FileSource(
@@ -936,13 +932,14 @@ def test_apply_on_demand_feature_view_success(test_registry: BaseRegistry):
 @pytest.mark.parametrize(
     "test_registry",
     [
-        lazy_fixture("local_registry"),
-        lazy_fixture("sqlite_registry"),
+        "local_registry",
+        "sqlite_registry",
         pytest.param(
-            lazy_fixture("mock_remote_registry"),
+            "mock_remote_registry",
             marks=pytest.mark.rbac_remote_integration_test,
         ),
     ],
+    indirect=True,
 )
 def test_list_all_feature_views_updated_since(test_registry: BaseRegistry):
     """Test that list_all_feature_views correctly filters by updated_since."""
@@ -992,10 +989,7 @@ def test_list_all_feature_views_updated_since(test_registry: BaseRegistry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_data_source(test_registry):
     # Create Feature Views
     batch_source = FileSource(
@@ -1055,10 +1049,7 @@ def test_apply_data_source(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_data_source_with_timestamps(test_registry):
     """Test that data source timestamps are properly stored and updated in registry."""
     project = "project"
@@ -1106,10 +1097,7 @@ def test_apply_data_source_with_timestamps(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    [lazy_fixture("local_registry")],
-)
+@pytest.mark.parametrize("test_registry", ["local_registry"], indirect=True)
 def test_apply_data_source_cross_project_isolation(test_registry):
     """Test that apply_data_source uses project-scoped filtering.
 
@@ -1167,10 +1155,7 @@ def test_apply_data_source_cross_project_isolation(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    [lazy_fixture("local_registry")],
-)
+@pytest.mark.parametrize("test_registry", ["local_registry"], indirect=True)
 def test_delete_data_source_project_scoped(test_registry):
     """Test that delete_data_source only removes the source from the given project.
 
@@ -1211,10 +1196,7 @@ def test_delete_data_source_project_scoped(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_modify_feature_views_success(test_registry):
     # Create Feature Views
     batch_source = FileSource(
@@ -1540,10 +1522,7 @@ def test_modify_feature_views_success(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    sql_fixtures,
-)
+@pytest.mark.parametrize("test_registry", sql_fixtures, indirect=True)
 def test_update_infra(test_registry):
     # Create infra object
     project = "project"
@@ -1571,10 +1550,7 @@ def test_update_infra(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    sql_fixtures,
-)
+@pytest.mark.parametrize("test_registry", sql_fixtures, indirect=True)
 def test_registry_cache(test_registry):
     # Create Feature Views
     batch_source = FileSource(
@@ -1635,10 +1611,7 @@ def test_registry_cache(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    async_sql_fixtures,
-)
+@pytest.mark.parametrize("test_registry", async_sql_fixtures, indirect=True)
 def test_registry_cache_thread_async(test_registry):
     # Create Feature View
     batch_source = FileSource(
@@ -1673,10 +1646,7 @@ def test_registry_cache_thread_async(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_stream_feature_view_success(test_registry: BaseRegistry):
     # Create Feature Views
     def simple_udf(x: int):
@@ -1747,10 +1717,7 @@ def test_apply_stream_feature_view_success(test_registry: BaseRegistry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_feature_service_success(test_registry):
     # Create Feature Service
     file_source = FileSource(name="my_file_source", path="test.parquet")
@@ -1786,10 +1753,7 @@ def test_apply_feature_service_success(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_registry",
-    all_fixtures,
-)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_modify_feature_service_success(test_registry):
     # Create Feature Service
     file_source = FileSource(name="my_file_source", path="test.parquet")
@@ -1940,7 +1904,7 @@ def validate_project_uuid(project_uuid, test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("test_registry", all_fixtures)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_permission_success(test_registry):
     permission = Permission(
         name="read_permission",
@@ -2077,7 +2041,7 @@ def test_apply_permission_success(test_registry):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("test_registry", all_fixtures)
+@pytest.mark.parametrize("test_registry", all_fixtures, indirect=True)
 def test_apply_project_success(test_registry):
     project = Project(
         name="project",
@@ -2204,20 +2168,20 @@ def mysql_registry_purge_feast_metadata(mysql_server):
 
 
 purge_feast_metadata_fixtures = [
-    lazy_fixture("local_registry_purge_feast_metadata"),
+    "local_registry_purge_feast_metadata",
     pytest.param(
-        lazy_fixture("pg_registry_purge_feast_metadata"),
+        "pg_registry_purge_feast_metadata",
         marks=pytest.mark.xdist_group(name="pg_registry"),
     ),
     pytest.param(
-        lazy_fixture("mysql_registry_purge_feast_metadata"),
+        "mysql_registry_purge_feast_metadata",
         marks=pytest.mark.xdist_group(name="mysql_registry"),
     ),
 ]
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("test_registry", purge_feast_metadata_fixtures)
+@pytest.mark.parametrize("test_registry", purge_feast_metadata_fixtures, indirect=True)
 def test_apply_entity_success_with_purge_feast_metadata(test_registry):
     entity = Entity(
         name="driver_car_id",
@@ -2282,8 +2246,7 @@ def test_apply_entity_success_with_purge_feast_metadata(test_registry):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "test_registry",
-    sql_fixtures + async_sql_fixtures,
+    "test_registry", sql_fixtures + async_sql_fixtures, indirect=True
 )
 def test_apply_entity_to_sql_registry_and_reinitialize_sql_registry(test_registry):
     entity = Entity(
@@ -2395,6 +2358,7 @@ def test_commit_for_read_only_user():
     # mock_remote_registry excluded: the mock gRPC channel does not propagate
     # server-side errors, so ConflictingFeatureViewNames is not raised client-side.
     [f for f in all_fixtures if "mock_remote" not in str(f)],
+    indirect=True,
 )
 def test_cross_type_feature_view_name_conflict(test_registry: BaseRegistry):
     """
@@ -2462,6 +2426,7 @@ def test_cross_type_feature_view_name_conflict(test_registry: BaseRegistry):
 @pytest.mark.parametrize(
     "test_registry",
     [f for f in all_fixtures if "mock_remote" not in str(f)],
+    indirect=True,
 )
 def test_cross_type_feature_view_odfv_conflict(test_registry: BaseRegistry):
     """

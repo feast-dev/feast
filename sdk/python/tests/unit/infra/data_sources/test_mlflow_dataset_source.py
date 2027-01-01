@@ -6,10 +6,20 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pyarrow as pa
 import pytest
 
-from feast import Entity, FeatureView, Field, FileSource
+from feast import (
+    Entity,
+    FeatureStore,
+    FeatureView,
+    Field,
+    FileSource,
+    LabelView,
+    RepoConfig,
+)
 from feast.infra.data_sources.mlflow import MlflowDatasetSource
+from feast.offline_server import OfflineServer
 from feast.types import String
 from feast.value_type import ValueType
 
@@ -719,3 +729,223 @@ class TestSyncFromMlflowDatasetSource:
 
         result = _get_mlflow_dataset_source(store, "test_fv")
         assert result is src
+
+
+# ---------------------------------------------------------------------------
+# Offline writes: the source is read-only, its batch_source takes the rows
+# ---------------------------------------------------------------------------
+
+
+class TestOfflineWrite:
+    EVENT_TIME = pd.Timestamp("2026-01-01", tz="UTC")
+
+    def _rows(self, answer):
+        return pd.DataFrame(
+            {
+                "record_id": ["r1"],
+                "answer": [answer],
+                "event_timestamp": [self.EVENT_TIME],
+            }
+        )
+
+    @pytest.fixture
+    def sink(self, tmp_path):
+        path = tmp_path / "sink.parquet"
+        self._rows("a1").to_parquet(path)
+        return path
+
+    def _store(self, tmp_path, offline_store, sink, view_type=FeatureView, **kwargs):
+        entity = Entity(
+            name="record_id", join_keys=["record_id"], value_type=ValueType.STRING
+        )
+        view = view_type(
+            name="eval_view",
+            entities=[entity],
+            schema=[
+                Field(name="record_id", dtype=String),
+                Field(name="answer", dtype=String),
+            ],
+            source=MlflowDatasetSource(
+                name="eval_src",
+                dataset_name="ds",
+                batch_source=_batch_source(str(sink)),
+            ),
+            **kwargs,
+        )
+        store = FeatureStore(
+            config=RepoConfig(
+                project="offline_write",
+                provider="local",
+                registry=str(tmp_path / "registry.db"),
+                offline_store={"type": offline_store},
+                online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+                entity_key_serialization_version=3,
+            )
+        )
+        store.apply([entity, view])
+        return store
+
+    @pytest.mark.parametrize("offline_store", ["dask", "duckdb"])
+    @pytest.mark.parametrize("view_type", [FeatureView, LabelView])
+    def test_write_to_offline_store(self, tmp_path, offline_store, sink, view_type):
+        store = self._store(tmp_path, offline_store, sink, view_type)
+
+        store.write_to_offline_store("eval_view", self._rows("a2"))
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
+
+    def test_materialize_offline_view(self, tmp_path, sink):
+        store = self._store(tmp_path, "duckdb", sink, offline=True)
+
+        with patch.object(
+            MlflowDatasetSource,
+            "to_arrow",
+            return_value=pa.Table.from_pandas(self._rows("a2")),
+        ):
+            day = pd.Timedelta(days=1)
+            store.materialize(self.EVENT_TIME - day, self.EVENT_TIME + day)
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
+
+    def test_write_through_offline_server(self, tmp_path, sink):
+        server = OfflineServer(
+            store=self._store(tmp_path, "duckdb", sink),
+            location="grpc://127.0.0.1:0",
+        )
+        server.flights["key"] = pa.Table.from_pandas(self._rows("a2"))
+
+        server.offline_write_batch(
+            {
+                "feature_view_names": ["eval_view"],
+                "name_aliases": [None],
+                "progress": None,
+            },
+            "key",
+        )
+
+        assert sorted(pd.read_parquet(sink)["answer"]) == ["a1", "a2"]
+
+
+# ---------------------------------------------------------------------------
+# Open source MLflow datasets, read from a local tracking store
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def tracking_uri(tmp_path_factory):
+    import mlflow
+
+    uri = f"sqlite:///{tmp_path_factory.mktemp('mlflow')}/mlflow.db"
+    mlflow.set_tracking_uri(uri)
+    yield uri
+    mlflow.set_tracking_uri("")
+
+
+def _records(**answers):
+    return [
+        {"inputs": {"question": question}, "expectations": {"answer": answer}}
+        for question, answer in answers.items()
+    ]
+
+
+class TestOpenSourceMlflowDataset:
+    @pytest.fixture
+    def dataset(self, tracking_uri, request):
+        import mlflow.genai.datasets
+
+        dataset = mlflow.genai.datasets.create_dataset(name=request.node.name)
+        return dataset.merge_records(_records(q1="a1", q2="a2", q3="a3"))
+
+    @pytest.fixture
+    def source(self, dataset, tracking_uri):
+        return MlflowDatasetSource(
+            name="eval_src",
+            dataset_name=dataset.name,
+            tracking_uri=tracking_uri,
+            batch_source=_batch_source(),
+        )
+
+    @pytest.fixture
+    def sync(self, source):
+        from feast.mlflow_integration.dataset_sync import sync_mlflow_dataset_to_feast
+
+        store = MagicMock(project="eval_project")
+        store.config.mlflow = None
+        store.get_feature_view.return_value = FeatureView(
+            name="eval_fv",
+            entities=[
+                Entity(
+                    name="dataset_record_id",
+                    join_keys=["dataset_record_id"],
+                    value_type=ValueType.STRING,
+                )
+            ],
+            schema=[Field(name="answer", dtype=String)],
+            source=source,
+        )
+
+        def _sync(view="eval_fv", during_write=None):
+            store.write_to_online_store.reset_mock()
+            store.write_to_online_store.side_effect = during_write
+            result = sync_mlflow_dataset_to_feast(store, view)
+            assert not result.errors
+            return [
+                answer
+                for call in store.write_to_online_store.call_args_list
+                for answer in call.args[1]["answer"]
+            ]
+
+        return _sync
+
+    def test_records_are_dated_by_their_update_time(self, dataset, source):
+        from mlflow import MlflowClient
+
+        dataset.merge_records(_records(q1="edited"))
+        table = source.to_arrow().to_pydict()
+
+        assert dict(zip(table["dataset_record_id"], table["event_timestamp"])) == {
+            record.dataset_record_id: pd.Timestamp(
+                record.last_update_time, unit="ms", tz="UTC"
+            )
+            for record in MlflowClient().get_dataset(dataset.dataset_id).records
+        }
+
+    def test_incremental_sync_only_writes_changed_records(self, dataset, sync):
+        assert sorted(sync()) == ["a1", "a2", "a3"]
+        assert sync() == []
+
+        dataset.merge_records(_records(q1="edited", q4="a4"))
+        assert sorted(sync()) == ["a4", "edited"]
+
+    def test_record_changed_during_sync_is_written_by_the_next_one(self, dataset, sync):
+        sync(during_write=lambda *_: dataset.merge_records(_records(q1="edited")))
+
+        assert sync() == ["edited"]
+
+    def test_record_changed_while_loading_is_written_by_the_next_sync(
+        self, dataset, sync, monkeypatch
+    ):
+        """Records are loaded in pages, so q1 can be read before an edit and q2
+        after a later one."""
+        from feast.mlflow_integration import dataset_sync
+
+        load = dataset_sync.load_mlflow_dataset_df
+
+        def load_in_pages(_):
+            before = load(dataset).set_index("dataset_record_id")
+            dataset.merge_records(_records(q1="edited"))
+            dataset.merge_records(_records(q2="edited too"))
+            after = load(dataset).set_index("dataset_record_id")
+            is_q1 = before["inputs"] == {"question": "q1"}
+            return pd.concat([before[is_q1], after[~is_q1]]).reset_index()
+
+        with monkeypatch.context() as patched:
+            patched.setattr(dataset_sync, "load_mlflow_dataset_df", load_in_pages)
+            assert sorted(sync()) == ["a1", "a3", "edited too"]
+
+        assert sorted(sync()) == ["edited", "edited too"]
+
+    def test_views_of_one_dataset_are_synced_independently(self, sync):
+        assert sorted(sync(view="first_fv")) == ["a1", "a2", "a3"]
+        assert sorted(sync(view="second_fv")) == ["a1", "a2", "a3"]
+        assert sync(view="first_fv") == sync(view="second_fv") == []

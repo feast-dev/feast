@@ -139,7 +139,7 @@ observability:
 Tools are namespaced by the sub-server that provides them, for example `features_get_online_features` and `registry_list_projects`.
 
 **Tools provided by the `features` sub-server:**
-* `get_online_features`: Retrieve online feature values for a set of entities
+* `get_online_features`: Retrieve online feature values for a set of entities. Pass `entities` with either a list of `features` or a `feature_service` name.
 * `search`: Vector similarity search against online document embeddings, with optional metadata `filters`
 * `list_vector_stores`, `get_vector_store`: List and inspect available vector stores
 * `vector_store_search`: OpenAI-compatible vector store search, with optional metadata `filters` and `features_to_retrieve`

@@ -176,6 +176,7 @@ def preview_dataset_cmd(ctx, source, limit, field_mapping):
     from feast.mlflow_integration.dataset_sync import (
         _fetch_dataset_with_retry,
         flatten_mlflow_dataset_df,
+        load_mlflow_dataset_df,
     )
     from feast.repo_operations import create_feature_store
 
@@ -195,7 +196,7 @@ def preview_dataset_cmd(ctx, source, limit, field_mapping):
         if dataset is None:
             raise click.ClickException(f"Failed to fetch MLflow dataset '{source}'.")
 
-        df = dataset.to_df()
+        df = load_mlflow_dataset_df(dataset)
 
     click.echo(f"  Total records: {len(df)}")
 

@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import gc
 import importlib
+import importlib.util
 import logging
 import multiprocessing
 import os
@@ -21,7 +23,7 @@ from datetime import timedelta
 from multiprocessing import Process
 from sys import platform
 from textwrap import dedent
-from typing import Any, Dict, List, Optional, Tuple, no_type_check
+from typing import Any, Dict, Generator, List, Optional, Tuple, no_type_check
 from unittest import mock
 
 import pandas as pd
@@ -38,6 +40,29 @@ from tests.data.data_creator import (
     create_image_dataset,
 )
 from tests.utils.http_server import check_port_open, free_port  # noqa: E402
+
+# torch, scikit-learn and faiss each bundle OpenMP, and macOS crashes if faiss
+# loads before the other two.
+if platform == "darwin":
+    for _module in ("torch", "sklearn"):
+        if importlib.util.find_spec(_module):
+            importlib.import_module(_module)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection() -> Generator[None, None, None]:
+    """Pause garbage collection while test modules load.
+
+    Almost everything they import lives until the process ends, so scanning it
+    repeatedly is wasted work. Freezing it keeps later collections fast too.
+    """
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        gc.enable()
+
 
 IntegrationTestRepoConfig: Any = None
 Environment = Any
@@ -182,6 +207,14 @@ def _start_shared_keycloak(config: pytest.Config) -> None:
     os.environ[SHARED_KEYCLOAK_URL_ENV] = _shared_keycloak_container.get_url()
 
 
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    from tests.universal.feature_repos.universal.online_store_creator import (
+        stop_shared_online_stores,
+    )
+
+    stop_shared_online_stores()
+
+
 def pytest_unconfigure(config: pytest.Config) -> None:
     global _shared_keycloak_container
     if _shared_keycloak_container is None:
@@ -218,7 +251,9 @@ def pytest_collection_modifyitems(config, items: List[Item]):
     should_run_integration = config.getoption("--integration") is True
     should_run_benchmark = config.getoption("--benchmark") is True
 
-    integration_tests = [t for t in items if "integration" in t.keywords]
+    # Check the marker itself: keywords also hold folder names since pytest 8, so
+    # everything under tests/integration would match.
+    integration_tests = [t for t in items if t.get_closest_marker("integration")]
     if not should_run_integration:
         for t in integration_tests:
             items.remove(t)
@@ -227,7 +262,7 @@ def pytest_collection_modifyitems(config, items: List[Item]):
         for t in integration_tests:
             items.append(t)
 
-    benchmark_tests = [t for t in items if "benchmark" in t.keywords]
+    benchmark_tests = [t for t in items if t.get_closest_marker("benchmark")]
     if not should_run_benchmark:
         for t in benchmark_tests:
             items.remove(t)
@@ -282,6 +317,25 @@ def start_test_local_server(repo_path: str, port: int):
     fs.serve(host="localhost", port=port)
 
 
+def _setup_or_stop_containers(e) -> None:
+    """Set up an environment; if that fails, stop whatever it already started.
+
+    pytest skips a fixture's teardown when its setup raises, which would leave the
+    store's container running for the rest of the session.
+    """
+    try:
+        e.setup()
+    except BaseException:
+        for creator in (e.online_store_creator, e.data_source_creator):
+            if creator is None:
+                continue
+            try:
+                creator.teardown()
+            except Exception:
+                logger.warning("Cleanup after failed setup also failed", exc_info=True)
+        raise
+
+
 @pytest.fixture
 def environment(request, worker_id):
     _skip_missing_universal_feature_repo_deps()
@@ -291,7 +345,7 @@ def environment(request, worker_id):
         fixture_request=request,
     )
 
-    e.setup()
+    _setup_or_stop_containers(e)
 
     if hasattr(e.data_source_creator, "mock_environ"):
         with mock.patch.dict(os.environ, e.data_source_creator.mock_environ):
@@ -312,7 +366,7 @@ def vectordb_environment(request, worker_id):
         entity_key_serialization_version=3,
     )
 
-    e.setup()
+    _setup_or_stop_containers(e)
 
     if hasattr(e.data_source_creator, "mock_environ"):
         with mock.patch.dict(os.environ, e.data_source_creator.mock_environ):

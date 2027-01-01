@@ -2,7 +2,6 @@ from typing import Any
 
 import click
 import yaml
-from bigtree import Node
 from colorama import Fore, Style
 
 from feast import (
@@ -14,7 +13,6 @@ from feast import (
     StreamFeatureView,
     utils,
 )
-from feast.cli import cli_utils
 from feast.cli.cli_options import tagsOption
 from feast.data_source import DataSource
 from feast.errors import FeastObjectNotFoundException
@@ -41,7 +39,11 @@ def feast_permissions_cmd():
 @tagsOption
 @click.pass_context
 def feast_permissions_list_command(ctx: click.Context, verbose: bool, tags: list[str]):
+    # bigtree also loads matplotlib, so only import it in the commands that use it.
+    from bigtree import Node
     from tabulate import tabulate
+
+    from feast.cli import cli_utils
 
     table: list[Any] = []
     tags_filter = utils.tags_list_to_dict(tags)
@@ -174,6 +176,8 @@ def feast_permissions_check_command(ctx: click.Context):
     """
     from tabulate import tabulate
 
+    from feast.cli import cli_utils
+
     all_unsecured_table: list[Any] = []
     store = create_feature_store(ctx)
     permissions = store.list_permissions()
@@ -233,6 +237,8 @@ def feast_permissions_list_roles_command(ctx: click.Context, verbose: bool):
     List all the configured roles
     """
     from tabulate import tabulate
+
+    from feast.cli import cli_utils
 
     table: list[Any] = []
     store = create_feature_store(ctx)

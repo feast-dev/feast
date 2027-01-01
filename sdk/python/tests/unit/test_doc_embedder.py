@@ -103,6 +103,52 @@ class TestTextChunker:
 
         assert len(chunks) == 1
 
+    def test_document_shorter_than_min_chunk_size_is_kept(self):
+        """min_chunk_size only drops trailing chunks, never a whole document."""
+        documents = pd.DataFrame(
+            {
+                "id": ["faq1", "faq2"],
+                "text": ["Refunds are accepted within 30 days.", "Closed on Sundays."],
+            }
+        )
+
+        result = TextChunker().chunk_dataframe(
+            documents, id_column="id", source_column="text"
+        )
+
+        assert result["chunk_id"].tolist() == ["faq1_0", "faq2_0"]
+        assert result["text"].tolist() == documents["text"].tolist()
+
+    @pytest.mark.parametrize("source", [None, float("nan"), pd.NA, pd.NaT, "", " \n"])
+    def test_missing_or_blank_text_gives_no_chunks(self, source):
+        """A missing value must not be stored as the text "None" or "nan"."""
+        chunks = TextChunker().load_parse_and_chunk(
+            source=source, source_id="doc1", source_column="text"
+        )
+
+        assert chunks == []
+
+    def test_min_chunk_size_greater_than_chunk_size_raises(self):
+        """No full chunk could reach min_chunk_size, so most text would be lost."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=20)
+        text = " ".join([f"w{i}" for i in range(100)])
+
+        with pytest.raises(ValueError, match="min_chunk_size"):
+            TextChunker(config=config).load_parse_and_chunk(
+                source=text, source_id="doc1", source_column="text"
+            )
+
+    def test_min_chunk_size_equal_to_chunk_size_is_allowed(self):
+        """Full chunks are kept when both sizes are the same."""
+        config = ChunkingConfig(chunk_size=10, chunk_overlap=0, min_chunk_size=10)
+        text = " ".join([f"w{i}" for i in range(25)])
+
+        chunks = TextChunker(config=config).load_parse_and_chunk(
+            source=text, source_id="doc1", source_column="text"
+        )
+
+        assert [len(c["text"].split()) for c in chunks] == [10, 10]
+
     def test_max_chunk_chars_keeps_all_words(self):
         """A chunk that reaches max_chunk_chars continues in the next chunk."""
         config = ChunkingConfig(
@@ -337,6 +383,52 @@ class TestMultiModalEmbedder:
         )
 
         assert embedder.get_embedding_dim("image") == 768
+
+    def test_image_embed_with_clip_model(self):
+        """Image embeddings are the normalized CLIP projections, one per image."""
+        torch = pytest.importorskip("torch")
+        transformers = pytest.importorskip("transformers")
+        tiny = {
+            "hidden_size": 8,
+            "intermediate_size": 8,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+        }
+        model = transformers.CLIPModel(
+            transformers.CLIPConfig(
+                text_config=tiny,
+                vision_config={**tiny, "image_size": 4, "patch_size": 2},
+                projection_dim=6,
+            )
+        ).eval()
+        images = torch.rand(3, 3, 4, 4)
+        embedder = MultiModalEmbedder(config=EmbeddingConfig(batch_size=2))
+        embedder._image_model = model
+        embedder._image_processor = lambda images, return_tensors: {
+            "pixel_values": torch.stack(images)
+        }
+
+        result = embedder.embed(list(images), "image")
+
+        projected = model.visual_projection(model.vision_model(images).pooler_output)
+        expected = torch.nn.functional.normalize(projected, dim=-1).detach().numpy()
+        assert result.shape == (3, 6)
+        np.testing.assert_allclose(result, expected, atol=1e-5)
+
+    def test_image_embed_with_tensor_features(self):
+        """Before transformers 5, get_image_features returns the tensor itself."""
+        torch = pytest.importorskip("torch")
+        embedder = MultiModalEmbedder()
+        embedder._image_model = SimpleNamespace(
+            get_image_features=lambda pixel_values: pixel_values
+        )
+        embedder._image_processor = lambda images, return_tensors: {
+            "pixel_values": torch.tensor(images)
+        }
+
+        result = embedder.embed([[3.0, 4.0]], "image")
+
+        np.testing.assert_allclose(result, [[0.6, 0.8]], atol=1e-6)
 
     def test_image_embed_empty_inputs_without_loaded_model(self):
         """Empty image input list returns an empty 2D float32 array without loading the CLIP model."""

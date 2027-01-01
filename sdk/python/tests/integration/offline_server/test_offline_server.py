@@ -364,7 +364,7 @@ def test_get_feature_view_by_name_propagates_transient_errors():
 
         with patch.object(
             server.store.registry,
-            "get_feature_view",
+            "get_any_feature_view",
             side_effect=transient_error,
         ):
             with pytest.raises(ConnectionError, match="registry temporarily"):
