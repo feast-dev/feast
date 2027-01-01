@@ -11,6 +11,7 @@ from couchbase.exceptions import (
     CollectionAlreadyExistsException,
     DocumentNotFoundException,
     ScopeAlreadyExistsException,
+    ScopeNotFoundException,
 )
 from couchbase.options import ClusterOptions
 from pydantic import StrictStr
@@ -263,6 +264,20 @@ class CouchbaseOnlineStore(OnlineStore):
                 )
             except Exception as e:
                 logger.error(f"Error creating collection {collection_name}: {e}")
+                raise
+
+        for table in tables_to_delete:
+            scope_name = f"{project}_{table.name}_scope"
+            collection_name = f"{project}_{table.name}_collection"
+            self._get_conn(config, scope_name, collection_name)
+            try:
+                # dropping the scope will also drop the nested collection(s)
+                self.bucket.collections().drop_scope(scope_name)
+                logger.info(f"Dropped scope: {scope_name}")
+            except ScopeNotFoundException:
+                logger.info(f"Scope {scope_name} does not exist")
+            except Exception as e:
+                logger.error(f"Error dropping scope {scope_name}: {e}")
                 raise
 
     def teardown(

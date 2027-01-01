@@ -9,6 +9,7 @@ from couchbase.exceptions import (  # noqa: E402
     AuthenticationException,
     CollectionAlreadyExistsException,
     ScopeAlreadyExistsException,
+    ScopeNotFoundException,
     TimeoutException,
 )
 
@@ -117,3 +118,37 @@ def test_update_accepts_scope_and_collection_that_already_exist(config, table):
 
     with conn:
         store.update(config, [], [table], [], [], partial=False)
+
+
+def test_update_drops_the_scope_of_deleted_views_only(config, table):
+    deleted = MagicMock()
+    deleted.name = "old_stats"
+    store, conn = _store_with(MagicMock())
+    manager = store.bucket.collections.return_value
+
+    with conn:
+        store.update(config, [deleted], [table], [], [], partial=False)
+
+    manager.drop_scope.assert_called_once_with("test_project_old_stats_scope")
+    manager.create_scope.assert_called_once_with("test_project_driver_stats_scope")
+
+
+def test_update_accepts_deleted_view_without_a_scope(config, table):
+    store, conn = _store_with(MagicMock())
+    manager = store.bucket.collections.return_value
+    manager.drop_scope.side_effect = ScopeNotFoundException("missing")
+
+    with conn:
+        store.update(config, [table], [], [], [], partial=False)
+
+    manager.drop_scope.assert_called_once_with("test_project_driver_stats_scope")
+
+
+def test_update_raises_when_scope_cannot_be_dropped(config, table):
+    store, conn = _store_with(MagicMock())
+    store.bucket.collections.return_value.drop_scope.side_effect = TimeoutException(
+        "drop timed out"
+    )
+
+    with conn, pytest.raises(TimeoutException):
+        store.update(config, [table], [], [], [], partial=False)
