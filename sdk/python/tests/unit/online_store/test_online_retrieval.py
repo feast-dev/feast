@@ -1,8 +1,6 @@
 import os
-import platform
 import random
 import sqlite3
-import sys
 import time
 from typing import Any
 
@@ -23,6 +21,11 @@ from feast.types import ValueType
 from feast.utils import _utc_now
 from tests.universal.feature_repos.universal.feature_views import TAGS
 from tests.utils.cli_repo_creator import CliRunner, get_example_repo
+
+needs_sqlite_extensions = pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason="This Python was built without support for SQLite extensions",
+)
 
 
 def test_get_online_features() -> None:
@@ -662,10 +665,7 @@ def test_online_to_df():
         assert_frame_equal(result_df[ordered_column], expected_df)
 
 
-@pytest.mark.skipif(
-    sys.version_info[0:2] != (3, 10) or platform.system() != "Darwin",
-    reason="Only works on Python 3.10 and MacOS",
-)
+@needs_sqlite_extensions
 def test_sqlite_get_online_documents() -> None:
     """
     Test retrieving documents from the online store in local mode.
@@ -771,10 +771,7 @@ def test_sqlite_get_online_documents() -> None:
         assert len(result["distance"]) == 3
 
 
-@pytest.mark.skipif(
-    sys.version_info[0:2] != (3, 10) or platform.system() != "Darwin",
-    reason="Only works on Python 3.10 and MacOS",
-)
+@needs_sqlite_extensions
 def test_sqlite_vec_import() -> None:
     db = sqlite3.connect(":memory:")
     db.enable_load_extension(True)
@@ -806,8 +803,8 @@ def test_sqlite_vec_import() -> None:
             distance
         from vec_examples
         where sample_embedding match '[0.890, 0.544, 0.825, 0.961, 0.358, 0.0196, 0.521, 0.175]'
-        order by distance
-        limit 2;
+            and k = 2
+        order by distance;
     """).fetchall()
     result = [(rowid, round(distance, 2)) for rowid, distance in result]
     assert result == [(2, 2.39), (1, 2.39)]
@@ -900,10 +897,7 @@ def test_sqlite_hybrid_search() -> None:
     res_df["title"].tolist() == ["Guardians of the Galaxy", "Sing", "Suicide Squad"]
 
 
-@pytest.mark.skipif(
-    sys.version_info[0:2] != (3, 10),
-    reason="Only works on Python 3.10",
-)
+@needs_sqlite_extensions
 def test_sqlite_get_online_documents_v2() -> None:
     """Test retrieving documents using v2 method with vector similarity search."""
     n = 10

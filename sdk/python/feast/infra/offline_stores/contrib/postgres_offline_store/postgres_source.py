@@ -17,7 +17,6 @@ from feast.type_map import pg_type_code_to_pg_type, pg_type_to_feast_value_type
 from feast.value_type import ValueType
 
 
-@typechecked
 class PostgreSQLSource(DataSource):
     """A PostgreSQLSource object defines a data source that a PostgreSQLOfflineStore class can use."""
 
@@ -25,6 +24,7 @@ class PostgreSQLSource(DataSource):
         # TODO: Add Postgres to DataSourceProto.SourceType
         return DataSourceProto.CUSTOM_SOURCE
 
+    @typechecked
     def __init__(
         self,
         name: Optional[str] = None,

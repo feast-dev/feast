@@ -43,11 +43,10 @@ if TYPE_CHECKING:
 import pandas as pd
 import pyarrow as pa
 from colorama import Fore, Style
-from fastapi.concurrency import run_in_threadpool
 from google.protobuf.timestamp_pb2 import Timestamp
 from tqdm import tqdm
 
-from feast import feature_server, flags_helper, ui_server, utils
+from feast import flags_helper, utils
 from feast.base_feature_view import BaseFeatureView
 from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import (
@@ -89,6 +88,7 @@ from feast.inference import (
 from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
+    resolve_offline_write_view,
 )
 from feast.infra.provider import (
     Provider,
@@ -98,7 +98,6 @@ from feast.infra.provider import (
 )
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
-from feast.infra.registry.sql import SqlRegistry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
@@ -119,6 +118,7 @@ from feast.ssl_ca_trust_store_setup import configure_ca_trust_store_env_variable
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.pandas_transformation import PandasTransformation
 from feast.transformation.python_transformation import PythonTransformation
+from feast.types import FeastType, Int32, Int64
 from feast.utils import (
     _distance_to_score,
     _get_feature_view_vector_field_metadata,
@@ -468,6 +468,8 @@ class FeatureStore:
         """Create and initialize the registry."""
         registry_config = self.config.registry
         if registry_config.registry_type == "sql":
+            from feast.infra.registry.sql import SqlRegistry
+
             return SqlRegistry(registry_config, self.config.project, None)
         elif registry_config.registry_type == "snowflake.registry":
             from feast.infra.registry.snowflake import SnowflakeRegistry
@@ -1494,9 +1496,10 @@ class FeatureStore:
             desired_repo_contents.data_sources,
             all_feature_views=all_fvs_for_validation,
         )
+        # As in apply(), entityless feature views use DUMMY_ENTITY as a placeholder.
         self._make_inferences(
             desired_repo_contents.data_sources,
-            desired_repo_contents.entities,
+            [*desired_repo_contents.entities, DUMMY_ENTITY],
             desired_repo_contents.feature_views,
             desired_repo_contents.on_demand_feature_views,
             desired_repo_contents.stream_feature_views,
@@ -2569,19 +2572,36 @@ class FeatureStore:
             if not source_fv.batch_source:
                 continue
 
+            # The offline store reads the columns by their names in the source, so
+            # undo the field mapping for the query and apply it to the result.
+            (
+                join_key_columns,
+                feature_name_columns,
+                timestamp_field,
+                created_timestamp_column,
+            ) = utils._get_column_names(
+                source_fv,
+                [
+                    self.registry.get_entity(entity_name, self.project)
+                    for entity_name in source_fv.entities
+                ],
+            )
             job = provider.offline_store.pull_latest_from_table_or_query(
                 config=self.config,
                 data_source=source_fv.batch_source,
-                join_key_columns=source_fv.join_keys,
-                feature_name_columns=[f.name for f in source_fv.features],
-                timestamp_field=source_fv.batch_source.timestamp_field,
-                created_timestamp_column=getattr(
-                    source_fv.batch_source, "created_timestamp_column", None
-                ),
+                join_key_columns=join_key_columns,
+                feature_name_columns=feature_name_columns,
+                timestamp_field=timestamp_field,
+                created_timestamp_column=created_timestamp_column,
                 start_date=start_date,
                 end_date=end_date,
             )
-            df = job.to_df()
+            df = job.to_df().rename(
+                columns={
+                    **(source_fv.batch_source.field_mapping or {}),
+                    timestamp_field: event_timestamp_col,
+                }
+            )
             if not df.empty:
                 all_source_dfs.append(df)
 
@@ -3603,6 +3623,8 @@ class FeatureStore:
                         fv.name, df, allow_registry_cache=allow_registry_cache
                     )
 
+            from fastapi.concurrency import run_in_threadpool
+
             await run_in_threadpool(_offline_write)
 
     def _validate_and_convert_input_data(
@@ -3682,31 +3704,11 @@ class FeatureStore:
             if feature_view.mode == "python" and isinstance(
                 feature_view.feature_transformation, PythonTransformation
             ):
-                input_dict = (
-                    df.to_dict(orient="records")[0]
-                    if feature_view.singleton
-                    else df.to_dict(orient="list")
-                )
-
                 if feature_view.singleton:
-                    transformed_rows = []
+                    return self._transform_singleton_feature_view_df(feature_view, df)
 
-                    for i, row in df.iterrows():
-                        output = feature_view.feature_transformation.udf(row.to_dict())
-                        if i == 0:
-                            transformed_rows = output
-                        else:
-                            for k in output:
-                                if isinstance(output[k], list):
-                                    transformed_rows[k].extend(output[k])
-                                else:
-                                    transformed_rows[k].append(output[k])
-
-                    transformed_data = pd.DataFrame(transformed_rows)
-                else:
-                    transformed_data = feature_view.feature_transformation.udf(
-                        input_dict
-                    )
+                input_dict = df.to_dict(orient="list")
+                transformed_data = feature_view.feature_transformation.udf(input_dict)
 
                 if feature_view.write_to_online_store:
                     entities = [
@@ -3720,9 +3722,7 @@ class FeatureStore:
                         if not isinstance(transformed_data, pd.DataFrame)
                         else transformed_data
                     )
-                    input_df = pd.DataFrame(
-                        [input_dict] if feature_view.singleton else input_dict
-                    )
+                    input_df = pd.DataFrame(input_dict)
                     if input_df.shape[0] == transformed_df.shape[0]:
                         for k in input_dict:
                             if k not in transformed_data:
@@ -3761,6 +3761,53 @@ class FeatureStore:
                     feature_view.mode,
                     _time.monotonic() - _t0,
                 )
+
+    def _transform_singleton_feature_view_df(
+        self, feature_view: OnDemandFeatureView, df: pd.DataFrame
+    ) -> pd.DataFrame:
+        """
+        Apply a singleton Python transformation to every row of the input dataframe.
+
+        The UDF is called once per row and returns either scalars (one output row) or
+        lists (one output row per list entry). When an output stays a single row, every
+        input column the UDF did not return is carried over, as in the non-singleton
+        path. When an output fans out into several rows, only the join keys and schema
+        fields are carried over, so raw inputs such as document bytes are not copied
+        into every output row. Integer features are built with a nullable integer
+        dtype, so a null in the batch does not turn them into lossy floats.
+        """
+        entities = [self.get_entity(entity) for entity in (feature_view.entities or [])]
+        needed_columns = {entity.join_key for entity in entities if entity} | {
+            field.name for field in feature_view.schema
+        }
+        carried_columns = [column for column in df.columns if column in needed_columns]
+        udf = cast(PythonTransformation, feature_view.feature_transformation).udf
+
+        output_rows: List[Dict[str, Any]] = []
+        for row in df.to_dict(orient="records"):
+            # Pass a copy so a UDF that pops or edits inputs cannot change the
+            # values carried over from the original row.
+            expanded_rows = _expand_singleton_output(udf(row.copy()))
+            fans_out = len(expanded_rows) > 1
+            kept_columns = carried_columns if fans_out else row.keys()
+            carried = (
+                {k: row[k] for k in kept_columns if k not in expanded_rows[0]}
+                if expanded_rows
+                else {}
+            )
+            output_rows.extend(
+                {**output_row, **carried} for output_row in expanded_rows
+            )
+
+        transformed_df = pd.DataFrame(output_rows)
+        for schema_field in feature_view.schema:
+            pandas_dtype = _NULLABLE_INTEGER_DTYPES.get(schema_field.dtype)
+            if pandas_dtype and schema_field.name in transformed_df.columns:
+                transformed_df[schema_field.name] = pd.array(
+                    [output_row.get(schema_field.name) for output_row in output_rows],
+                    dtype=pandas_dtype,
+                )
+        return transformed_df
 
     def _validate_vector_features(self, feature_view, df: pd.DataFrame) -> None:
         """
@@ -3960,6 +4007,27 @@ class FeatureStore:
             allow_registry_cache=allow_registry_cache,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Raw events, tiled as in write_to_online_store. The tiles are merged into
+            # the stored ones under a lock, so run that in a thread rather than block
+            # the event loop.
+            from fastapi.concurrency import run_in_threadpool
+
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            await run_in_threadpool(
+                produce_tiles_for_feature_view,
+                self._get_provider().online_store,
+                self.config,
+                feature_view,
+                df,
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
@@ -4084,11 +4152,13 @@ class FeatureStore:
         # RemoteRegistry each miss is a wasted gRPC round-trip on this per-batch
         # write path (see #6671).
         # TODO: validate that the resolved feature view type supports offline writes.
-        feature_view = cast(
-            FeatureView,
-            self.registry.get_any_feature_view(
-                feature_view_name, self.project, allow_cache=allow_registry_cache
-            ),
+        feature_view = resolve_offline_write_view(
+            cast(
+                FeatureView,
+                self.registry.get_any_feature_view(
+                    feature_view_name, self.project, allow_cache=allow_registry_cache
+                ),
+            )
         )
 
         provider = self._get_provider()
@@ -4716,6 +4786,8 @@ class FeatureStore:
             else:
                 typed_filters = filters
 
+        from fastapi.concurrency import run_in_threadpool
+
         response = await run_in_threadpool(
             lambda: self.retrieve_online_documents_v2(
                 features=features,
@@ -4954,6 +5026,8 @@ class FeatureStore:
                 f"Python server only supports 'http'. Got '{type_}' instead."
             )
         # Start the python server
+        from feast import feature_server
+
         feature_server.start_server(
             self,
             host=host,
@@ -4991,6 +5065,8 @@ class FeatureStore:
                 "We do not guarantee that future changes will maintain backward compatibility.",
                 RuntimeWarning,
             )
+        from feast import ui_server
+
         ui_server.start_server(
             self,
             host=host,
@@ -5385,6 +5461,28 @@ def _validate_data_sources(
                             UserWarning,
                             stacklevel=2,
                         )
+
+
+# Pandas nullable dtypes for integer features, so that a null in a batch does not
+# make pandas infer float64 and round large values.
+_NULLABLE_INTEGER_DTYPES: Dict[FeastType, str] = {Int32: "Int32", Int64: "Int64"}
+
+
+def _expand_singleton_output(output: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Turn one singleton UDF output into rows: lists fan out, scalars repeat."""
+    list_lengths = {len(v) for v in output.values() if isinstance(v, list)}
+    if not list_lengths:
+        return [output]
+    if len(list_lengths) > 1:
+        raise ValueError(
+            "A singleton on demand feature view returned lists of different "
+            f"lengths: {sorted(list_lengths)}"
+        )
+    num_rows = list_lengths.pop()
+    return [
+        {k: v[i] if isinstance(v, list) else v for k, v in output.items()}
+        for i in range(num_rows)
+    ]
 
 
 def _feature_columns_in_df(feature_view: Any, df: pd.DataFrame) -> List[str]:

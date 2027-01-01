@@ -18,6 +18,7 @@ limitations under the License.
 """
 import builtins
 import collections.abc
+import feast.core.Aggregation_pb2
 import feast.core.DataSource_pb2
 import feast.core.Feature_pb2
 import feast.core.Transformation_pb2
@@ -206,6 +207,9 @@ class FeatureViewSpec(google.protobuf.message.Message):
     ORG_FIELD_NUMBER: builtins.int
     DISABLED_FIELD_NUMBER: builtins.int
     ONLINE_CONFIG_FIELD_NUMBER: builtins.int
+    AGGREGATIONS_FIELD_NUMBER: builtins.int
+    ENABLE_TILING_FIELD_NUMBER: builtins.int
+    TILING_HOP_SIZE_FIELD_NUMBER: builtins.int
     name: builtins.str
     """Name of the feature view. Must be unique. Not updated."""
     project: builtins.str
@@ -270,6 +274,16 @@ class FeatureViewSpec(google.protobuf.message.Message):
     @property
     def online_config(self) -> global___OnlineConfig:
         """Online retention and write semantics for this feature view."""
+    @property
+    def aggregations(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[feast.core.Aggregation_pb2.Aggregation]:
+        """Aggregations applied to the features (e.g. for batch feature views)."""
+    enable_tiling: builtins.bool
+    """Enable tiling optimization for efficient windowed aggregations."""
+    @property
+    def tiling_hop_size(self) -> google.protobuf.duration_pb2.Duration:
+        """Time interval between tiles when tiling is enabled (e.g. 5 minutes).
+        If not specified, defaults to 5 minutes. Only used when enable_tiling is true.
+        """
     def __init__(
         self,
         *,
@@ -294,9 +308,12 @@ class FeatureViewSpec(google.protobuf.message.Message):
         org: builtins.str = ...,
         disabled: builtins.bool = ...,
         online_config: global___OnlineConfig | None = ...,
+        aggregations: collections.abc.Iterable[feast.core.Aggregation_pb2.Aggregation] | None = ...,
+        enable_tiling: builtins.bool = ...,
+        tiling_hop_size: google.protobuf.duration_pb2.Duration | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing_extensions.Literal["batch_source", b"batch_source", "feature_transformation", b"feature_transformation", "online_config", b"online_config", "stream_source", b"stream_source", "ttl", b"ttl"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing_extensions.Literal["batch_source", b"batch_source", "description", b"description", "disabled", b"disabled", "enable_validation", b"enable_validation", "entities", b"entities", "entity_columns", b"entity_columns", "feature_transformation", b"feature_transformation", "features", b"features", "mode", b"mode", "name", b"name", "offline", b"offline", "online", b"online", "online_config", b"online_config", "org", b"org", "owner", b"owner", "project", b"project", "source_views", b"source_views", "stream_source", b"stream_source", "tags", b"tags", "ttl", b"ttl", "version", b"version"]) -> None: ...
+    def HasField(self, field_name: typing_extensions.Literal["batch_source", b"batch_source", "feature_transformation", b"feature_transformation", "online_config", b"online_config", "stream_source", b"stream_source", "tiling_hop_size", b"tiling_hop_size", "ttl", b"ttl"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing_extensions.Literal["aggregations", b"aggregations", "batch_source", b"batch_source", "description", b"description", "disabled", b"disabled", "enable_tiling", b"enable_tiling", "enable_validation", b"enable_validation", "entities", b"entities", "entity_columns", b"entity_columns", "feature_transformation", b"feature_transformation", "features", b"features", "mode", b"mode", "name", b"name", "offline", b"offline", "online", b"online", "online_config", b"online_config", "org", b"org", "owner", b"owner", "project", b"project", "source_views", b"source_views", "stream_source", b"stream_source", "tags", b"tags", "tiling_hop_size", b"tiling_hop_size", "ttl", b"ttl", "version", b"version"]) -> None: ...
 
 global___FeatureViewSpec = FeatureViewSpec
 

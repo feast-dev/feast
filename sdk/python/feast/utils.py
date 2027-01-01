@@ -21,6 +21,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
 import pandas as pd
@@ -1464,7 +1465,7 @@ def _get_feature_views_to_use(
         # Parse version-qualified refs: 'fv@v2:feat' -> ('fv', 2, None)
         parsed = []
         seen = set()
-        for feature in features:
+        for feature in cast(List[str], features):
             fv_name, version_num, _ = _parse_feature_ref(feature)
             key = (fv_name, version_num)
             if key not in seen:
@@ -1685,7 +1686,7 @@ def _get_cached_request_context(
     if isinstance(features, _FS):
         features_key: tuple = ("__fs__", features.name)
     else:
-        features_key = tuple(features)
+        features_key = tuple(cast(List[str], features))
 
     cache_key = (features_key, project, full_feature_names)
 
