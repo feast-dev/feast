@@ -43,7 +43,6 @@ if TYPE_CHECKING:
 MAX_MODEL_VERSIONS = 10
 
 
-@typechecked
 class FeatureService:
     """
     A feature service defines a logical group of features from one or more feature views.
@@ -88,6 +87,7 @@ class FeatureService:
     _detached: bool = False
     _selected_model_version: Optional[str] = None
 
+    @typechecked
     def __init__(
         self,
         *,

@@ -43,11 +43,10 @@ if TYPE_CHECKING:
 import pandas as pd
 import pyarrow as pa
 from colorama import Fore, Style
-from fastapi.concurrency import run_in_threadpool
 from google.protobuf.timestamp_pb2 import Timestamp
 from tqdm import tqdm
 
-from feast import feature_server, flags_helper, ui_server, utils
+from feast import flags_helper, utils
 from feast.base_feature_view import BaseFeatureView
 from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import (
@@ -90,6 +89,7 @@ from feast.inference import (
 from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
+    resolve_offline_write_view,
 )
 from feast.infra.provider import (
     Provider,
@@ -99,7 +99,6 @@ from feast.infra.provider import (
 )
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
-from feast.infra.registry.sql import SqlRegistry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
@@ -470,6 +469,8 @@ class FeatureStore:
         """Create and initialize the registry."""
         registry_config = self.config.registry
         if registry_config.registry_type == "sql":
+            from feast.infra.registry.sql import SqlRegistry
+
             return SqlRegistry(registry_config, self.config.project, None)
         elif registry_config.registry_type == "snowflake.registry":
             from feast.infra.registry.snowflake import SnowflakeRegistry
@@ -3787,6 +3788,8 @@ class FeatureStore:
                         fv.name, df, allow_registry_cache=allow_registry_cache
                     )
 
+            from fastapi.concurrency import run_in_threadpool
+
             await run_in_threadpool(_offline_write)
 
     def _validate_and_convert_input_data(
@@ -4169,6 +4172,27 @@ class FeatureStore:
             allow_registry_cache=allow_registry_cache,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Raw events, tiled as in write_to_online_store. The tiles are merged into
+            # the stored ones under a lock, so run that in a thread rather than block
+            # the event loop.
+            from fastapi.concurrency import run_in_threadpool
+
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            await run_in_threadpool(
+                produce_tiles_for_feature_view,
+                self._get_provider().online_store,
+                self.config,
+                feature_view,
+                df,
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
@@ -4293,11 +4317,13 @@ class FeatureStore:
         # RemoteRegistry each miss is a wasted gRPC round-trip on this per-batch
         # write path (see #6671).
         # TODO: validate that the resolved feature view type supports offline writes.
-        feature_view = cast(
-            FeatureView,
-            self.registry.get_any_feature_view(
-                feature_view_name, self.project, allow_cache=allow_registry_cache
-            ),
+        feature_view = resolve_offline_write_view(
+            cast(
+                FeatureView,
+                self.registry.get_any_feature_view(
+                    feature_view_name, self.project, allow_cache=allow_registry_cache
+                ),
+            )
         )
 
         provider = self._get_provider()
@@ -4925,6 +4951,8 @@ class FeatureStore:
             else:
                 typed_filters = filters
 
+        from fastapi.concurrency import run_in_threadpool
+
         response = await run_in_threadpool(
             lambda: self.retrieve_online_documents_v2(
                 features=features,
@@ -5163,6 +5191,8 @@ class FeatureStore:
                 f"Python server only supports 'http'. Got '{type_}' instead."
             )
         # Start the python server
+        from feast import feature_server
+
         feature_server.start_server(
             self,
             host=host,
@@ -5200,6 +5230,8 @@ class FeatureStore:
                 "We do not guarantee that future changes will maintain backward compatibility.",
                 RuntimeWarning,
             )
+        from feast import ui_server
+
         ui_server.start_server(
             self,
             host=host,

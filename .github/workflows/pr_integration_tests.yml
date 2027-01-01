@@ -1,9 +1,12 @@
 name: pr-integration-tests
+# Service and shared tests on file + SQLite. Needs no cloud credentials.
+# Tests for one backend run in pr_component_integration_tests.yml.
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
+      - synchronize
       - labeled
 
 concurrency:
@@ -11,16 +14,16 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  actions: write
-  pull-requests: read
+  contents: read
 
 jobs:
   integration-test-python:
-    # when using pull_request_target, all jobs MUST have this if check for 'ok-to-test' or 'approved' for security purposes.
+    # Any label event runs this, not just a test label: a skipped check counts as passed.
     if:
-      ((github.event.action == 'labeled' && (github.event.label.name == 'approved' || github.event.label.name == 'lgtm' || github.event.label.name == 'ok-to-test')) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ok-to-test') || contains(github.event.pull_request.labels.*.name, 'approved') || contains(github.event.pull_request.labels.*.name, 'lgtm')))) &&
-      github.repository == 'feast-dev/feast'
+      (contains(github.event.pull_request.labels.*.name, 'ok-to-test') ||
+      contains(github.event.pull_request.labels.*.name, 'approved') ||
+      contains(github.event.pull_request.labels.*.name, 'lgtm')) &&
+      github.event.pull_request.base.repo.full_name == 'feast-dev/feast'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,86 +33,57 @@ jobs:
     env:
       OS: ${{ matrix.os }}
       PYTHON: ${{ matrix.python-version }}
-    services:
-      redis:
-        image: redis
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v4
         with:
-          # pull_request_target runs the workflow in the context of the base repo
-          # as such actions/checkout needs to be explicit configured to retrieve
-          # code from the PR.
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          repository: ${{ github.event.repository.full_name }}  # Uses the full repository name
+          ref: ${{ github.ref }}                                  # Uses the ref from the event
+          token: ${{ secrets.GITHUB_TOKEN }}                     # Automatically provided token
           submodules: recursive
-          persist-credentials: false
-          allow-unsafe-pr-checkout: true  # Security: gated by label check above
       - name: Setup Python
         uses: actions/setup-python@v5
         id: setup-python
         with:
           python-version: ${{ matrix.python-version }}
           architecture: x64
-      - name: Authenticate to Google Cloud
-        uses: 'google-github-actions/auth@v2'
-        with:
-          credentials_json: '${{ secrets.GCP_SA_KEY }}'
-      - name: Set up gcloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-        with:
-          project_id: ${{ secrets.GCP_PROJECT_ID }}
-      - name: Use gcloud CLI
-        run: gcloud info
-      - name: Set up AWS SDK
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-west-2
-      - name: Use AWS CLI
-        run: aws sts get-caller-identity
       - name: Install the latest version of uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - name: Install dependencies
         run: make install-python-dependencies-ci
-      - name: Setup Redis Cluster
-        run: |
-          docker pull vishnunair/docker-redis-cluster:latest
-          docker run -d -p 6001:6379 -p 6002:6380 -p 6003:6381 -p 6004:6382 -p 6005:6383 -p 6006:6384 --name redis-cluster vishnunair/docker-redis-cluster
+      - name: Cache Hadoop tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/hadoop-3.4.2.tar.gz
+          key: hadoop-3.4.2
+      - name: Install Hadoop dependencies
+        run: make install-hadoop-dependencies-ci
       - name: Test python
         if: ${{ always() }}  # this will guarantee that step won't be canceled and resources won't leak
-        env:
-          FEAST_SERVER_DOCKER_IMAGE_TAG: ${{ needs.build-docker-image.outputs.DOCKER_IMAGE_TAG }}
-          SNOWFLAKE_CI_DEPLOYMENT: ${{ secrets.SNOWFLAKE_CI_DEPLOYMENT }}
-          SNOWFLAKE_CI_USER: ${{ secrets.SNOWFLAKE_CI_USER }}
-          SNOWFLAKE_CI_PASSWORD: ${{ secrets.SNOWFLAKE_CI_PASSWORD }}
-          SNOWFLAKE_CI_ROLE: ${{ secrets.SNOWFLAKE_CI_ROLE }}
-          SNOWFLAKE_CI_WAREHOUSE: ${{ secrets.SNOWFLAKE_CI_WAREHOUSE }}
         run: make test-python-integration
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.0
+      - name: Operator Data Source types test
+        run: make -C infra/feast-operator test-datasources
       - name: Minimize uv cache
         run: uv cache prune --ci
 
   mcp-feature-server-runtime:
+    # Any label event runs this, not just a test label: a skipped check counts as passed.
     if:
-      ((github.event.action == 'labeled' && (github.event.label.name == 'approved' || github.event.label.name == 'lgtm' || github.event.label.name == 'ok-to-test')) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ok-to-test') || contains(github.event.pull_request.labels.*.name, 'approved') || contains(github.event.pull_request.labels.*.name, 'lgtm')))) &&
-      github.repository == 'feast-dev/feast'
+      (contains(github.event.pull_request.labels.*.name, 'ok-to-test') ||
+      contains(github.event.pull_request.labels.*.name, 'approved') ||
+      contains(github.event.pull_request.labels.*.name, 'lgtm')) &&
+      github.event.pull_request.base.repo.full_name == 'feast-dev/feast'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
           submodules: recursive
           persist-credentials: false
-          allow-unsafe-pr-checkout: true  # Security: gated by label check above
       - name: Setup Python
         uses: actions/setup-python@v5
         with:

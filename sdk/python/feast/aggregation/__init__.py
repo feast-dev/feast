@@ -11,7 +11,6 @@ from typeguard import typechecked
 from feast.protos.feast.core.Aggregation_pb2 import Aggregation as AggregationProto
 
 
-@typechecked
 class Aggregation:
     """
     NOTE: Feast-handled aggregations are not yet supported. This class provides a way to register user-defined aggregations.
@@ -30,6 +29,7 @@ class Aggregation:
     slide_interval: Optional[timedelta]
     name: str
 
+    @typechecked
     def __init__(
         self,
         column: Optional[str] = "",

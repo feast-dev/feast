@@ -3,8 +3,8 @@ Produce online tiles from raw events on the write path.
 
 When events are written to a tiling-enabled stream feature view (via ``push``
 or ``write_to_online_store``), the incoming rows are raw events, not windowed
-features. :func:`produce_tiles_for_feature_view` tiles them per aggregation
-window and upserts the tiles to the online store, so the serving hook
+features. :func:`produce_tiles_for_feature_view` tiles them per hop and upserts
+the tiles to the online store, so the serving hook
 (:mod:`feast.aggregation.tiling.serving`) can merge them back into
 window-consistent values at request time.
 
@@ -17,11 +17,10 @@ de-duplication (or an event key), which is out of scope here.
 """
 
 from datetime import timedelta
-from typing import TYPE_CHECKING, Dict, List
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from feast.aggregation import Aggregation
 from feast.aggregation.tiling.tile_store import (
     FeastOnlineTileStore,
     write_online_tiles,
@@ -44,8 +43,8 @@ def produce_tiles_for_feature_view(
     """Build per-hop tiles from ``events`` and upsert them to the online store.
 
     ``events`` must carry the aggregation source columns, the feature view's
-    join keys, and its timestamp field. Aggregations are tiled one window at a
-    time (tiles are named per window), all sharing the feature view's hop size.
+    join keys, and its timestamp field. The aggregations of every window share the
+    feature view's hop size, so each hop is written as one tile that holds them all.
     """
     if events is None or events.empty:
         return
@@ -54,21 +53,21 @@ def produce_tiles_for_feature_view(
     group_by_keys = list(feature_view.join_keys)
     timestamp_col = feature_view.timestamp_field
 
-    aggregations_by_window: Dict[timedelta, List[Aggregation]] = {}
-    for aggregation in feature_view.aggregations:
-        window = aggregation.time_window
-        if window is not None:
-            aggregations_by_window.setdefault(window, []).append(aggregation)
+    aggregations = [
+        aggregation
+        for aggregation in feature_view.aggregations
+        if aggregation.time_window is not None
+    ]
+    if not aggregations:
+        return
 
-    store = FeastOnlineTileStore(online_store, config, feature_view, hop_size)
-    for window, aggregations in aggregations_by_window.items():
-        write_online_tiles(
-            store,
-            "",  # identity comes from the bound feature view
-            events,
-            aggregations,
-            group_by_keys,
-            timestamp_col,
-            window,
-            hop_size,
-        )
+    write_online_tiles(
+        FeastOnlineTileStore(online_store, config, feature_view, hop_size),
+        "",  # identity comes from the bound feature view
+        events,
+        aggregations,
+        group_by_keys,
+        timestamp_col,
+        None,  # each aggregation keeps its own window
+        hop_size,
+    )

@@ -61,6 +61,7 @@ from feast.feature_logging import FeatureServiceLoggingSource  # noqa: E402
 from feast.feature_view import DUMMY_ENTITY_NAME  # noqa: E402
 from feast.infra.offline_stores.offline_utils import (  # noqa: E402
     get_offline_store_from_config,
+    resolve_offline_write_view,
 )
 from feast.permissions.action import AuthzedAction  # noqa: E402
 from feast.permissions.security_manager import assert_permissions  # noqa: E402
@@ -524,11 +525,13 @@ class OfflineServer(fl.FlightServerBase):
         table = self.flights[key]
         self.offline_store.offline_write_batch(
             self.store.config,
-            cast(
-                FeatureView,
-                assert_permissions(
-                    feature_views[0], actions=[AuthzedAction.WRITE_OFFLINE]
-                ),
+            resolve_offline_write_view(
+                cast(
+                    FeatureView,
+                    assert_permissions(
+                        feature_views[0], actions=[AuthzedAction.WRITE_OFFLINE]
+                    ),
+                )
             ),
             table,
             command["progress"],

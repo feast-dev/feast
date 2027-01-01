@@ -4,6 +4,7 @@ Feast Registry REST API Tests
 This module contains comprehensive tests for the Feast Registry REST API by deploying projects credit_scoring_local and driver_ranking.
 """
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Dict, List
@@ -78,14 +79,17 @@ class APITestHelpers:
         assert pagination.get("totalPages") == expected_pages
 
     @staticmethod
-    def validate_pagination_all_endpoint(data: Dict[str, Any], items_key: str) -> None:
-        """Validate pagination for 'all' endpoints."""
+    def validate_pagination_all_endpoint(
+        data: Dict[str, Any], items_key: str, limit: int = 50
+    ) -> None:
+        """Validate the first page of an 'all' endpoint."""
         pagination = data.get("pagination")
         assert pagination is not None
         assert pagination.get("page") == 1
-        assert pagination.get("limit") == 50
-        assert pagination.get("totalCount") == len(data[items_key])
-        assert pagination.get("totalPages") == 1
+        assert pagination.get("limit") == limit
+        total = pagination.get("totalCount")
+        assert len(data[items_key]) == min(total, limit)
+        assert pagination.get("totalPages") == math.ceil(total / limit)
 
     @staticmethod
     def validate_entity_structure(entity: Dict[str, Any]) -> None:
@@ -386,7 +390,7 @@ class TestRegistryServerRest:
 
     def test_features_all(self, feast_rest_client):
         """Test listing all features across projects."""
-        response = feast_rest_client.get("/features/all")
+        response = feast_rest_client.get("/features/all?limit=100")
         data = APITestHelpers.validate_response_success(response)
 
         features = data["features"]
@@ -403,7 +407,7 @@ class TestRegistryServerRest:
         actual_projects = set(f["project"] for f in features)
         assert RegistryTestConfig.PROJECT_NAMES.issubset(actual_projects)
 
-        APITestHelpers.validate_pagination_all_endpoint(data, "features")
+        APITestHelpers.validate_pagination_all_endpoint(data, "features", limit=100)
 
     # Project Tests
     @pytest.mark.parametrize(

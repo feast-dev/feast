@@ -17,17 +17,25 @@ import io
 import pytest
 from PIL import Image
 
-import feast.image_utils as image_utils
-from feast.image_utils import (
-    ImageFeatureExtractor,
-    combine_embeddings,
-    get_image_metadata,
-    validate_image_format,
-)
 
-torch = pytest.importorskip("torch")
-pytest.importorskip("timm")
-pytest.importorskip("sklearn")
+@pytest.fixture(scope="module", autouse=True)
+def load_image_libraries() -> None:
+    """Import torch and timm only where these tests run; they take seconds to load."""
+    global torch, image_utils
+    global ImageFeatureExtractor, combine_embeddings
+    global get_image_metadata, validate_image_format
+
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("timm")
+    pytest.importorskip("sklearn")
+
+    import feast.image_utils as image_utils
+    from feast.image_utils import (
+        ImageFeatureExtractor,
+        combine_embeddings,
+        get_image_metadata,
+        validate_image_format,
+    )
 
 
 @pytest.fixture(autouse=True)

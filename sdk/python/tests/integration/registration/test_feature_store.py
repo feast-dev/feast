@@ -16,7 +16,6 @@ from tempfile import mkstemp
 
 import pandas as pd
 import pytest
-from pytest_lazyfixture import lazy_fixture
 
 from feast import FileSource
 from feast.data_format import AvroFormat
@@ -35,13 +34,10 @@ from tests.utils.data_source_test_creator import prep_file_source
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
-def test_feature_view_inference_success(test_feature_store, dataframe_source):
-    with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
+def test_feature_view_inference_success(
+    feature_store_with_local_registry, simple_dataset_1
+):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         entity = Entity(name="id", join_keys=["id_join_key"])
 
         fv1 = FeatureView(
@@ -53,8 +49,8 @@ def test_feature_view_inference_success(test_feature_store, dataframe_source):
             tags={},
         )
 
-        test_feature_store.apply([entity, fv1])  # Register Feature Views
-        feature_view_1 = test_feature_store.list_feature_views()[0]
+        feature_store_with_local_registry.apply([entity, fv1])  # Register Feature Views
+        feature_view_1 = feature_store_with_local_registry.list_feature_views()[0]
 
         actual_file_source = {
             (feature.name, feature.dtype) for feature in feature_view_1.features
@@ -67,7 +63,7 @@ def test_feature_view_inference_success(test_feature_store, dataframe_source):
 
         assert expected == actual_file_source
 
-        test_feature_store.teardown()
+        feature_store_with_local_registry.teardown()
 
 
 @pytest.fixture
