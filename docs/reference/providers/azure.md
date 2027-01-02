@@ -2,12 +2,13 @@
 
 ## Description
 
-* Offline Store: Uses the **MsSql** offline store by default. Also supports File as the offline store.
-* Online Store: Uses the **Redis** online store by default. Also supports Sqlite as an online store.
+A typical Azure setup uses the **MsSql** offline store and the **Redis** online store.
+
+`provider: azure` doesn't select these stores. Configure them explicitly, otherwise Feast uses the file offline store and the SQLite online store.
 
 ## Disclaimer
 
-The Azure provider does not achieve full test coverage.
+The MsSql offline store does not achieve full test coverage.
 Please do not assume complete stability.
 
 ## Getting started

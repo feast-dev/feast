@@ -25,6 +25,7 @@ from feast.feature_service import FeatureService
 from feast.feature_store import FeatureStore
 from feast.feature_view import DUMMY_ENTITY, FeatureView
 from feast.file_utils import replace_str_in_file
+from feast.infra.provider import supports_plan
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import FEAST_OBJECT_TYPES, FeastObjectType
 from feast.labeling.label_view import LabelView
@@ -573,12 +574,7 @@ def apply_total(
 def _check_structured_operation(config: RepoConfig) -> None:
     """Fail before importing repository code or mutating infrastructure."""
     dqm = config.data_quality_monitoring_config
-    if (
-        config.provider != "local"
-        or config.online_store is None
-        or config.online_store.type != "sqlite"
-        or (dqm is not None and dqm.auto_baseline)
-    ):
+    if not supports_plan(config) or (dqm is not None and dqm.auto_baseline):
         raise StructuredOperationUnsupported()
 
 

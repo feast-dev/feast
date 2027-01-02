@@ -529,7 +529,8 @@ class RepoConfig(FeastBaseModel):
     """
 
     provider: StrictStr = "local"
-    """ str: local or gcp or aws """
+    """ str: Optional. The built-in names all select the same provider and do not
+        choose the stores. A class path selects a custom provider. """
 
     registry_config: Any = Field(alias="registry", default="data/registry.db")
     """ Configures the registry.

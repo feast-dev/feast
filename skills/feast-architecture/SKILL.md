@@ -106,10 +106,8 @@ Also dispatches `online_write_batch` and `get_historical_features`.
 
 **File**: `sdk/python/feast/infra/provider.py`
 
-Built-in providers (set via `provider:` in `feature_store.yaml`):
-- `local` — SQLite online store, file offline (dev default)
-- `gcp` — Datastore/Bigtable online, BigQuery offline
-- `aws` — DynamoDB online, Redshift offline
+The built-in names for `provider:` in `feature_store.yaml` (`local`, `gcp`, `aws`, ...) are all aliases of
+`PassthroughProvider`. They don't choose the stores.
 
 Custom providers extend `Provider` and override `update_infra` / `teardown_infra`.
 

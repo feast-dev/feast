@@ -439,7 +439,6 @@ def test_remote_client_arguments(
     expected_kwargs: Dict[str, Any],
 ) -> None:
     config = _mock_config(**online_store)
-    config.provider = "gcp"
 
     MilvusOnlineStore()._connect(config)
 
@@ -455,9 +454,11 @@ def test_uri_takes_precedence_over_lite_path(mock_client_cls: MagicMock) -> None
     mock_client_cls.assert_called_once_with(uri="http://milvus:19530", token="k")
 
 
+@pytest.mark.parametrize("provider", ["local", "aws"])
 @patch(f"{MILVUS_MODULE}.MilvusClient")
-def test_lite_path_used_without_uri(mock_client_cls: MagicMock) -> None:
+def test_lite_path_used_without_uri(mock_client_cls: MagicMock, provider: str) -> None:
     config = _mock_config(path="/tmp/online_store.db", token="ignored")
+    config.provider = provider
 
     MilvusOnlineStore()._connect(config)
 

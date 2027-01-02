@@ -14,7 +14,6 @@ Chronon-backed feature repos use the Chronon offline store with Chronon sources:
 ```yaml
 project: my_project
 registry: data/registry.db
-provider: chronon
 offline_store:
   type: chronon
 online_store:
@@ -60,7 +59,7 @@ This is intended for training and validation workflows that want Feast's registr
 
 ## Save retrieval results
 
-Use `provider: chronon` and `SavedDatasetFileStorage` to persist a retrieval result as Parquet and load it again through Feast:
+Use `SavedDatasetFileStorage` to persist a retrieval result as Parquet and load it again through Feast:
 
 ```python
 from feast.infra.offline_stores.file_source import SavedDatasetFileStorage

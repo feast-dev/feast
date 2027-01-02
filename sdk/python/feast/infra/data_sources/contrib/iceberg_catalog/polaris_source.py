@@ -15,7 +15,8 @@
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from feast.credentials import ConnectionRef
 from feast.infra.data_sources.contrib.iceberg_catalog.iceberg_source import (
@@ -26,6 +27,10 @@ from feast.infra.data_sources.contrib.iceberg_catalog.polaris_client import (
     PolarisClient,
 )
 from feast.protos.feast.core.DataSource_pb2 import DataSource as DataSourceProto
+from feast.repo_config import RepoConfig
+
+if TYPE_CHECKING:
+    from feast.feature_view import FeatureView
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +50,10 @@ class PolarisSource(IcebergSource):
       registry, never secrets.
     - Credential vending (``X-Iceberg-Access-Delegation``) is requested for
       reads and writes done through PyIceberg when ``credential_vending`` is set.
-    - With ``sync_metadata`` set, ``PolarisProvider`` records Feast metadata
-      (project, feature view, owner, tags) as Polaris table properties on
-      ``feast apply``.
+    - With ``sync_metadata`` set to True, ``feast apply`` records Feast metadata
+      (project, feature view, owner, tags) as Polaris table properties. When it
+      is not set, this happens only in feature stores that use the ``polaris``
+      provider.
 
     ``warehouse`` is the Polaris catalog name.
     """
@@ -73,7 +79,7 @@ class PolarisSource(IcebergSource):
         oauth_server_uri: Optional[str] = None,
         credential_vending: bool = True,
         catalog_name: str = "feast_polaris",
-        sync_metadata: bool = True,
+        sync_metadata: Optional[bool] = None,
         connection_ref: Optional[ConnectionRef] = None,
     ):
         if endpoint is None:
@@ -135,6 +141,59 @@ class PolarisSource(IcebergSource):
             scope=self.oauth_scope,
             oauth_server_uri=self.oauth_server_uri,
             credential_vending=self.credential_vending,
+        )
+
+    def _syncs_metadata(self, config: RepoConfig) -> bool:
+        if self.sync_metadata is not None:
+            return self.sync_metadata
+        return config.provider == "polaris" or config.provider.endswith(
+            ".PolarisProvider"
+        )
+
+    @staticmethod
+    def _build_properties(project: str, view: "FeatureView") -> Dict[str, str]:
+        properties: Dict[str, str] = {
+            "feast.is_feature_table": "true",
+            "feast.project": project,
+            "feast.feature_view": view.name,
+        }
+        if view.owner:
+            properties["feast.owner"] = view.owner
+        if view.description:
+            properties["feast.description"] = view.description
+        for key, value in (view.tags or {}).items():
+            properties[f"feast.tag.{key}"] = value
+        return properties
+
+    def on_feature_view_applied(
+        self, config: RepoConfig, project: str, feature_view: "FeatureView"
+    ) -> None:
+        if not self._syncs_metadata(config):
+            return
+        logger.info("Syncing Feast metadata for %s to %s", feature_view.name, self.fqn)
+        self.get_catalog_client().set_table_properties(
+            self.namespace,
+            self.iceberg_table,
+            self._build_properties(project, feature_view),
+        )
+
+    def on_feature_view_deleted(
+        self, config: RepoConfig, project: str, feature_view: "FeatureView"
+    ) -> None:
+        if not self._syncs_metadata(config):
+            return
+        logger.info(
+            "Feature view %s deleted; keeping Polaris table %s and marking it",
+            feature_view.name,
+            self.fqn,
+        )
+        self.get_catalog_client().set_table_properties(
+            self.namespace,
+            self.iceberg_table,
+            {
+                "feast.is_feature_table": "false",
+                "feast.deleted_at": datetime.now(timezone.utc).isoformat(),
+            },
         )
 
     def get_pyiceberg_catalog_config(self) -> Dict[str, str]:
@@ -228,7 +287,7 @@ class PolarisSource(IcebergSource):
             oauth_server_uri=options.get("oauth_server_uri"),
             credential_vending=options.get("credential_vending", True),
             catalog_name=options.get("catalog_name", "feast_polaris"),
-            sync_metadata=options.get("sync_metadata", True),
+            sync_metadata=options.get("sync_metadata"),
             timestamp_field=data_source.timestamp_field,
             created_timestamp_column=data_source.created_timestamp_column,
             field_mapping=dict(data_source.field_mapping),

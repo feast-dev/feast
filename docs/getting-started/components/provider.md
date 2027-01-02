@@ -1,9 +1,21 @@
 # Provider
 
-A provider is an implementation of a feature store using specific feature store components (e.g. offline store, online store) targeting a specific environment (e.g. GCP stack).
+A provider runs Feast operations by calling the components configured in `feature_store.yaml`: the offline store, the online store and the compute engine. You don't need to choose one. Configure the components directly and leave `provider` out:
 
-Providers orchestrate various components (offline store, online store, infrastructure, compute) inside an environment. For example, the `gcp` provider supports [BigQuery](https://cloud.google.com/bigquery) as an offline store and [Datastore](https://cloud.google.com/datastore) as an online store, ensuring that these components can work together seamlessly. Feast has three built-in providers (`local`, `gcp`, and `aws`) with default configurations that make it easy for users to start a feature store in a specific environment. These default configurations can be overridden easily. For instance, you can use the `gcp` provider but use Redis as the online store instead of Datastore.
+{% code title="feature_store.yaml" %}
+```yaml
+project: my_feature_repo
+registry: s3://my-bucket/registry.db
+online_store:
+  type: dynamodb
+  region: us-west-2
+offline_store:
+  type: redshift
+  region: us-west-2
+  # ...
+```
+{% endcode %}
 
-If the built-in providers are not sufficient, you can create your own custom provider. Please see [this guide](../../how-to-guides/customizing-feast/creating-a-custom-provider.md) for more details.
+The built-in provider names, such as `local`, `gcp`, `aws` and `azure`, all select the same provider. They don't choose or restrict the stores. If you leave out a store, Feast uses the file (Dask) offline store and the SQLite online store with every provider name.
 
-Please see [feature\_store.yaml](../../reference/feature-repository/feature-store-yaml.md#overview) for configuring providers.
+You can also write a [custom provider](../../how-to-guides/customizing-feast/creating-a-custom-provider.md), but a custom [offline store](../../how-to-guides/customizing-feast/adding-a-new-offline-store.md), [online store](../../how-to-guides/customizing-feast/adding-support-for-a-new-online-store.md), compute engine or data source is usually a better fit.

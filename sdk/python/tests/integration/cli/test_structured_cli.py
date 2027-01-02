@@ -179,11 +179,11 @@ def test_project_mismatch_returns_safe_configuration_error(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("command", ["plan", "apply"])
-def test_unsupported_provider_does_not_import_repository(
+def test_custom_provider_does_not_import_repository(
     tmp_path: Path, command: str
 ) -> None:
     (tmp_path / "feature_store.yaml").write_text(
-        "project: agent_test\nprovider: gcp\nregistry: data/registry.db\n"
+        "project: agent_test\nprovider: my_module.MyProvider\nregistry: data/registry.db\n"
         "online_store:\n  type: sqlite\n  path: data/online.db\n"
         "offline_store:\n  type: file\nentity_key_serialization_version: 3\n"
     )

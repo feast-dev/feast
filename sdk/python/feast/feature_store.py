@@ -85,6 +85,7 @@ from feast.inference import (
     update_data_sources_with_inferred_event_timestamp_col,
     update_feature_views_with_inferred_features_and_entities,
 )
+from feast.infra.apply_hooks import run_data_source_hooks
 from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
@@ -94,6 +95,7 @@ from feast.infra.provider import (
     RetrievalJob,
     _sequence_read_kwargs,
     get_provider,
+    supports_plan,
 )
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
@@ -1158,10 +1160,7 @@ class FeatureStore:
 
     def _should_use_plan(self):
         """Returns True if plan and _apply_diffs should be used, False otherwise."""
-        # Currently only the local provider with sqlite online store supports plan and _apply_diffs.
-        return self.config.provider == "local" and (
-            self.config.online_store and self.config.online_store.type == "sqlite"
-        )
+        return supports_plan(self.config)
 
     def _validate_all_feature_views(
         self,
@@ -1549,6 +1548,28 @@ class FeatureStore:
                 progress_ctx.start_phase("Updating infrastructure", infra_ops_count)
 
             infra_diff.update(progress_ctx=progress_ctx)
+
+            view_diffs = [
+                diff
+                for diff in registry_diff.feast_object_diffs
+                if isinstance(
+                    diff.new_feast_object or diff.current_feast_object, FeatureView
+                )
+            ]
+            run_data_source_hooks(
+                self.config,
+                self.project,
+                views_to_delete=[
+                    cast(FeatureView, diff.current_feast_object)
+                    for diff in view_diffs
+                    if diff.new_feast_object is None
+                ],
+                views_to_keep=[
+                    cast(FeatureView, diff.new_feast_object)
+                    for diff in view_diffs
+                    if diff.new_feast_object is not None
+                ],
+            )
 
             if progress_ctx:
                 progress_ctx.complete_phase()

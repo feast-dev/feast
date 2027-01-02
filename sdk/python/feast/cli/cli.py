@@ -379,7 +379,7 @@ def _structured_operation(
         raise StructuredError(
             "UNSUPPORTED_CAPABILITY",
             "Structured planning/apply is not supported by this configuration.",
-            "Use the local provider with SQLite and disable automatic baselines, or omit --output.",
+            "Use the SQLite online store with a built-in provider and disable automatic baselines, or omit --output.",
         ) from e
     finally:
         state.operation_started = report.mutation_started

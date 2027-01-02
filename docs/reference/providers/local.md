@@ -2,8 +2,7 @@
 
 ## Description
 
-* Offline Store: Uses the File offline store by default. Also supports BigQuery as the offline store.
-* Online Store: Uses the Sqlite online store by default. Also supports Redis and Datastore as online stores.
+This is the default. Without further configuration, Feast uses the file offline store and the SQLite online store. Any other store can be configured with it.
 
 ## Example
 

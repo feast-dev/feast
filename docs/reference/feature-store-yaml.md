@@ -17,7 +17,7 @@ online_store:
 
 ## Fields in feature\_store.yaml
 
-* **provider** \("local" or "gcp"\)  — Defines the environment in which Feast will execute data flows.
+* **provider** — Optional. The built-in names all behave the same and don't choose the stores. See [Provider](../getting-started/components/provider.md).
 * **registry** \(a local or GCS filepath\) — Defines the location of the feature registry.
 * **online\_store** — Configures the online store. This field will have various subfields depending on the type of online store. Each store's page under [Online stores](online-stores/README.md) lists its options, for example the Bigtable read settings that only the Go feature server uses ([Bigtable](online-stores/bigtable.md#go-feature-server)). The sqlite and datastore options are:
   * **type** \("sqlite" or "datastore"\) — Defines the type of online store.
@@ -135,23 +135,11 @@ this field.
 
 ## Providers
 
-The `provider` field defines the environment in which Feast will execute data flows. As a result, it also determines the default values for other fields.
-
-### Local
-
-When using the local provider:
-
-* Feast can read from **local Parquet data sources.**
-* Feast performs historical feature retrieval \(point-in-time joins\) using **pandas.**
-* Feast performs online feature serving from a **SQLite database.**
+The `provider` field is optional and doesn't set defaults for other fields. Configure the offline and online stores explicitly; without them, Feast uses the file offline store and the SQLite online store.
 
 ### **GCP**
 
-When using the GCP provider:
-
-* Feast can read data from **BigQuery data sources.**
-* Feast performs historical feature retrieval \(point-in-time joins\) in **BigQuery.**
-* Feast performs online feature serving from **Google Cloud Datastore.**
+With the BigQuery offline store and the Datastore online store, Feast needs the following permissions.
 
 **Permissions**
 

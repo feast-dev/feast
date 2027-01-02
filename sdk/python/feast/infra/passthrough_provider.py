@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import (
     Any,
     Callable,
@@ -27,6 +27,7 @@ from feast.feature_logging import FeatureServiceLoggingSource
 from feast.feature_service import FeatureService
 from feast.feature_view import FeatureView
 from feast.filter_models import ComparisonFilter, CompoundFilter
+from feast.infra.apply_hooks import run_data_source_hooks
 from feast.infra.common.materialization_job import (
     MaterializationJobStatus,
     MaterializationTask,
@@ -285,6 +286,9 @@ class PassthroughProvider(Provider):
                 entities_to_delete,
                 entities_to_keep,
             )
+        run_data_source_hooks(
+            self.repo_config, project, tables_to_delete, tables_to_keep
+        )
 
     def teardown_infra(
         self,
@@ -669,36 +673,7 @@ class PassthroughProvider(Provider):
     def retrieve_saved_dataset(
         self, config: RepoConfig, dataset: SavedDataset
     ) -> RetrievalJob:
-        from feast.utils import _strip_version_from_ref
-
-        feature_name_columns = [
-            _strip_version_from_ref(ref).replace(":", "__")
-            if dataset.full_feature_names
-            else ref.split(":")[1]
-            for ref in dataset.features
-        ]
-
-        # ToDo: replace hardcoded value
-        event_ts_column = "event_timestamp"
-
-        # A dataset registered from existing storage has no event range, so
-        # leave a missing bound open instead of filtering on it.
-        start_date = None
-        if dataset.min_event_timestamp is not None:
-            start_date = make_tzaware(dataset.min_event_timestamp)
-        end_date = None
-        if dataset.max_event_timestamp is not None:
-            end_date = make_tzaware(dataset.max_event_timestamp + timedelta(seconds=1))
-
-        return self.offline_store.pull_all_from_table_or_query(
-            config=config,
-            data_source=dataset.storage.to_data_source(),
-            join_key_columns=dataset.join_keys,
-            feature_name_columns=feature_name_columns,
-            timestamp_field=event_ts_column,
-            start_date=start_date,
-            end_date=end_date,
-        )
+        return self.offline_store.retrieve_saved_dataset(config=config, dataset=dataset)
 
     def write_feature_service_logs(
         self,

@@ -81,7 +81,7 @@ online_store:
 
 | Option | Default | Description |
 |:-------|:--------|:------------|
-| `path` | `""` | Path to a Milvus Lite database file. Used when `provider: local` and `path` is set. |
+| `path` | `""` | Path to a Milvus Lite database file. When it is set, `host` and `port` are ignored. |
 | `host` | `http://localhost` | Milvus server host, including the scheme. |
 | `port` | `19530` | Milvus server port. |
 | `uri` | unset | Full endpoint, e.g. `https://<cluster>.zillizcloud.com:19530`. Takes precedence over `host`/`port`, and over `path`. |

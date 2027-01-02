@@ -109,7 +109,7 @@ def capabilities(path: str) -> dict[str, Any]:
         "retry_semantics": "read-only" if effect == "read" else "inspect-before-retry",
         "executes_repository_python": path in {"plan", "apply"},
         "structured_constraints": (
-            {"provider": "local", "online_store": "sqlite", "auto_baseline": False}
+            {"provider": "built-in", "online_store": "sqlite", "auto_baseline": False}
             if path in {"plan", "apply"}
             else None
         ),

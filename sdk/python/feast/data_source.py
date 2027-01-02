@@ -15,7 +15,18 @@ import enum
 import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from google.protobuf.duration_pb2 import Duration
 from google.protobuf.json_format import MessageToJson
@@ -30,6 +41,9 @@ from feast.repo_config import RepoConfig, get_data_source_class_from_type
 from feast.types import from_value_type
 from feast.utils import _utc_now
 from feast.value_type import ValueType
+
+if TYPE_CHECKING:
+    from feast.feature_view import FeatureView
 
 
 class KafkaOptions:
@@ -392,6 +406,36 @@ class DataSource(ABC):
             config: Configuration object used to configure a feature store.
         """
         raise NotImplementedError
+
+    def on_feature_view_applied(
+        self, config: RepoConfig, project: str, feature_view: "FeatureView"
+    ) -> None:
+        """
+        Called by ``feast apply`` for every applied feature view that has this data
+        source as its batch source, including unchanged ones. Runs after the online
+        store is updated and before the registry is committed. Does nothing by default.
+
+        Override it to keep an external system, such as a data catalog, in sync with
+        Feast. An exception raised here aborts the apply.
+
+        Args:
+            config: Configuration object used to configure a feature store.
+            project: The Feast project the feature view belongs to.
+            feature_view: The feature view that was applied.
+        """
+
+    def on_feature_view_deleted(
+        self, config: RepoConfig, project: str, feature_view: "FeatureView"
+    ) -> None:
+        """
+        Called by ``feast apply`` for every deleted feature view that had this data
+        source as its batch source. Does nothing by default.
+
+        Args:
+            config: Configuration object used to configure a feature store.
+            project: The Feast project the feature view belonged to.
+            feature_view: The feature view that was deleted.
+        """
 
     @staticmethod
     @abstractmethod

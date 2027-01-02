@@ -19,7 +19,7 @@ online_store:
 
 The following top-level configuration options exist in the `feature_store.yaml` file.
 
-* **provider**  — Configures the environment in which Feast will deploy and operate.
+* **provider** — Optional. The built-in names all behave the same and don't choose the stores. See [Provider](../../getting-started/components/provider.md).
 * **registry** — Configures the location of the feature registry.
 * **online_store** — Configures the online store.
 * **offline_store** — Configures the offline store.

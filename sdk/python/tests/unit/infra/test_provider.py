@@ -15,7 +15,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,7 @@ from feast.entity import Entity
 from feast.feature_view import FeatureView
 from feast.field import Field
 from feast.infra.offline_stores.file_source import SavedDatasetFileStorage
+from feast.infra.offline_stores.offline_store import OfflineStore
 from feast.infra.passthrough_provider import PassthroughProvider
 from feast.saved_dataset import SavedDataset
 from feast.type_map import feast_value_type_to_python_type
@@ -107,11 +108,12 @@ def test_retrieve_saved_dataset_leaves_missing_event_bounds_open(
     dataset.min_event_timestamp = min_event_timestamp
     dataset.max_event_timestamp = max_event_timestamp
     provider = PassthroughProvider(Mock())
-    provider._offline_store = Mock()
+    provider._offline_store = OfflineStore()
 
-    provider.retrieve_saved_dataset(config=Mock(), dataset=dataset)
+    with patch.object(OfflineStore, "pull_all_from_table_or_query") as pull_all:
+        provider.retrieve_saved_dataset(config=Mock(), dataset=dataset)
 
-    pull_kwargs = provider._offline_store.pull_all_from_table_or_query.call_args.kwargs
+    pull_kwargs = pull_all.call_args.kwargs
     assert pull_kwargs["start_date"] == expected_start
     assert pull_kwargs["end_date"] == expected_end
 

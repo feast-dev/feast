@@ -2,8 +2,9 @@
 
 ## Description
 
-* Offline Store: Uses the **BigQuery** offline store by default. Also supports File as the offline store.
-* Online Store: Uses the **Datastore** online store by default. Also supports Sqlite as an online store.
+A typical GCP setup uses the **BigQuery** offline store and the **Datastore** online store.
+
+`provider: gcp` doesn't select these stores. Configure them explicitly, otherwise Feast uses the file offline store and the SQLite online store.
 
 ## Getting started
 In order to use this offline store, you'll need to run `pip install 'feast[gcp]'`. You can get started by then running `feast init -t gcp`.
@@ -15,6 +16,10 @@ In order to use this offline store, you'll need to run `pip install 'feast[gcp]'
 project: my_feature_repo
 registry: gs://my-bucket/data/registry.db
 provider: gcp
+offline_store:
+  type: bigquery
+online_store:
+  type: datastore
 ```
 {% endcode %}
 
