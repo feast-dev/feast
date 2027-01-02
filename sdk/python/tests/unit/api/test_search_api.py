@@ -893,6 +893,14 @@ class TestSearchAPI:
                 next_name = results[i + 1].get("name", "")
                 assert current_name <= next_name, "Results not sorted ascending by name"
 
+    def test_search_puts_best_matches_first(self, search_test_app):
+        """Name matches (100) come before description (80) and tag (60) matches"""
+        results = search_test_app.get("/search?query=data").json()["results"]
+        scores = [result["match_score"] for result in results]
+
+        assert {100, 80, 60} <= set(scores)
+        assert scores == sorted(scores, reverse=True)
+
     def test_search_query_functionality(self, shared_search_responses):
         """Test basic search functionality with different query types using shared responses"""
         # Test empty query returns all resources
