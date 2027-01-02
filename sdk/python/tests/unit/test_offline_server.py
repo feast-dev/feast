@@ -39,6 +39,7 @@ from feast.offline_server import (
     _is_fips_enabled,
     _resolve_authorized_data_source,
 )
+from feast.on_demand_feature_view import on_demand_feature_view
 from feast.permissions.action import AuthzedAction
 from feast.repo_config import RepoConfig
 from feast.types import Float64, Int64, String
@@ -883,6 +884,15 @@ def stores_with_every_view_type(tmp_path):
         ],
         source=push_source("labels", reward=["good", "bad"], labeler=["a", "a"]),
     )
+
+    @on_demand_feature_view(
+        sources=[clicks],
+        schema=[Field(name="double_clicks", dtype=Int64)],
+        mode="pandas",
+    )
+    def click_stats(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"double_clicks": inputs["clicks"] * 2})
+
     services = [
         FeatureService(name="aliased_stream_view", features=[clicks.with_name("web")]),
         FeatureService(name="label_view", features=[labels]),
@@ -900,7 +910,7 @@ def stores_with_every_view_type(tmp_path):
         )
 
     store = FeatureStore(config=repo_config({"type": "file"}))
-    store.apply([driver, clicks, labels, *services])
+    store.apply([driver, clicks, labels, click_stats, *services])
     _init_auth_manager(store=store)
     server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
     remote_store = FeatureStore(
@@ -936,6 +946,36 @@ def test_remote_historical_features_find_every_view_type(
             full_feature_names=True,
         ).to_df()
         assert sorted(zip(df["driver_id"], df[column])) == expected
+
+
+@pytest.mark.parametrize(
+    "features, full_feature_names, expected",
+    [
+        (["click_stats:double_clicks"], False, {"double_clicks": [10, 12]}),
+        (["click_stats:double_clicks"], True, {"click_stats__double_clicks": [10, 12]}),
+        (
+            ["click_stats:double_clicks", "driver_clicks:clicks"],
+            False,
+            {"clicks": [5, 6], "double_clicks": [10, 12]},
+        ),
+    ],
+)
+def test_remote_historical_features_drop_unrequested_odfv_inputs(
+    stores_with_every_view_type, features, full_feature_names, expected
+) -> None:
+    store, remote_store, event_timestamp = stores_with_every_view_type
+    entity_df = pd.DataFrame(
+        {"driver_id": [1, 2], "event_timestamp": [event_timestamp] * 2}
+    )
+
+    for fs in (store, remote_store):
+        df = fs.get_historical_features(
+            entity_df=entity_df,
+            features=features,
+            full_feature_names=full_feature_names,
+        ).to_df()
+        result = df.sort_values("driver_id").drop(columns=[*entity_df.columns])
+        assert result.to_dict("list") == expected
 
 
 def test_remote_write_to_a_label_view(stores_with_every_view_type) -> None:
