@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
 import numpy as np
+import pandas as pd
 
 from feast.aggregation import Aggregation
 
@@ -97,6 +98,20 @@ def get_ir_metadata_for_aggregation(
     else:
         # Unknown aggregation: treat as algebraic
         return ([], IRMetadata(type="algebraic"))
+
+
+def float64_input_column(df: pd.DataFrame, column: str) -> str:
+    """Name of the column to square for std and var.
+
+    For an integer ``column`` this adds a float64 copy to ``df`` and returns the
+    copy's name. Any other column is returned unchanged.
+    """
+    if not pd.api.types.is_integer_dtype(df[column]):
+        return column
+    # Cast before the groupby, which casts results back to nullable integer dtypes.
+    name = f"_float64_{column}"
+    df[name] = df[column].astype("float64")
+    return name
 
 
 def compute_holistic_value_from_irs(

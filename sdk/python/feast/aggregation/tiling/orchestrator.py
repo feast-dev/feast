@@ -13,6 +13,7 @@ import pandas as pd
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling.base import (
     compute_holistic_value_from_irs,
+    float64_input_column,
     get_ir_metadata_for_aggregation,
 )
 from feast.aggregation.tiling.tile_subtraction import (
@@ -127,7 +128,7 @@ def apply_sawtooth_window_tiling(
                     # For std/var: also compute sum of squares
                     if len(ir_column_names) >= 3:
                         agg_dict[ir_column_names[2]] = (
-                            agg.column,
+                            float64_input_column(df, agg.column),
                             lambda x: (x**2).sum(),
                         )  # sum_sq
 

@@ -121,6 +121,63 @@ def test_online_merge_full_window_equals_direct_aggregation(function, reduce) ->
         assert _equal(float(row[feature]), float(expected[row["driver_id"]]))
 
 
+@pytest.mark.parametrize(
+    "dtype, values, std, var",
+    [
+        ("int32", [100000, 110000, 120000], 10000.0, 1e8),
+        ("Int32", [100000, None, 120000], 14142.1356, 2e8),
+        ("int8", [100, 110, 120], 10.0, 100.0),
+        ("int64", [3_100_000_000, 4_100_000_000, 5_100_000_000], 1e9, 1e18),
+        # Casting only the squares of float32 values would make this non-zero.
+        ("float32", [1234.56] * 500, 0.0, 0.0),
+    ],
+)
+def test_online_std_and_var_do_not_overflow(dtype, values, std, var) -> None:
+    df = pd.DataFrame(
+        {"driver_id": 1, "amount": pd.Series(values, dtype=dtype), TS: pd.Timestamp(0)}
+    )
+    aggs = [
+        Aggregation(column="amount", function="std", time_window=WINDOW),
+        Aggregation(column="amount", function="var", time_window=WINDOW),
+    ]
+
+    tiles = build_online_tiles(df, aggs, KEYS, TS, WINDOW, HOP)
+    as_of_ms = int(tiles["_tile_end"].max())
+    result = merge_tiles_for_window(tiles, aggs, KEYS, TS, WINDOW, as_of_ms)
+
+    assert len(result) == 1
+    assert result[aggs[0].resolved_name(WINDOW)].iloc[0] == pytest.approx(std)
+    assert result[aggs[1].resolved_name(WINDOW)].iloc[0] == pytest.approx(var)
+
+
+def test_online_nullable_int64_std_and_var_across_hops() -> None:
+    # Each hop's sum of squares fits in int64, but their total does not.
+    base = pd.Timestamp(0)
+    df = pd.DataFrame(
+        {
+            "driver_id": 1,
+            "amount": pd.Series(
+                [2_000_000_000, 2_100_000_000, 1_900_000_000, 2_000_000_000],
+                dtype="Int64",
+            ),
+            TS: [base, base, base + HOP, base + HOP],
+        }
+    )
+    aggs = [
+        Aggregation(column="amount", function="std", time_window=WINDOW),
+        Aggregation(column="amount", function="var", time_window=WINDOW),
+    ]
+
+    tiles = build_online_tiles(df, aggs, KEYS, TS, WINDOW, HOP)
+    as_of_ms = int(tiles["_tile_end"].max())
+    result = merge_tiles_for_window(tiles, aggs, KEYS, TS, WINDOW, as_of_ms)
+
+    assert len(result) == 1
+    std = result[aggs[0].resolved_name(WINDOW)].iloc[0]
+    var = result[aggs[1].resolved_name(WINDOW)].iloc[0]
+    assert (std, var) == pytest.approx((81649658.0928, 20000000000000000 / 3))
+
+
 def test_empty_input_returns_empty() -> None:
     aggs = [Aggregation(column="amount", function="sum", time_window=WINDOW)]
     empty = pd.DataFrame({"driver_id": [], "amount": [], TS: []})

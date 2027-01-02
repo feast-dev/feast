@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 
 import pandas as pd
+import pytest
 
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling.orchestrator import (
@@ -216,3 +217,67 @@ def test_hop_range_decays_inactive_entity() -> None:
     # Entity 2 has decayed out of its window -> 0; entity 1 keeps its live value.
     assert by_entity[2] == 0.0
     assert by_entity[1] == 5.0
+
+
+@pytest.mark.parametrize(
+    "dtype, values, std, var",
+    [
+        ("int32", [100000, 110000, 120000], 10000.0, 1e8),
+        ("Int32", [100000, None, 120000], 14142.1356, 2e8),
+        ("int8", [100, 110, 120], 10.0, 100.0),
+        ("int64", [3_100_000_000, 4_100_000_000, 5_100_000_000], 1e9, 1e18),
+        # Casting only the squares of float32 values would make this non-zero.
+        ("float32", [1234.56] * 500, 0.0, 0.0),
+    ],
+)
+def test_std_and_var_do_not_overflow(dtype, values, std, var) -> None:
+    df = pd.DataFrame(
+        {"driver_id": 1, "amount": pd.Series(values, dtype=dtype), TS: BASE}
+    )
+    aggs = [
+        Aggregation(column="amount", function="std", time_window=WINDOW),
+        Aggregation(column="amount", function="var", time_window=WINDOW),
+    ]
+
+    result = tile_and_window(
+        df,
+        aggregations=aggs,
+        group_by_keys=KEYS,
+        timestamp_col=TS,
+        hop_size=HOP,
+    )
+
+    assert len(result) == 1
+    assert result[aggs[0].resolved_name(WINDOW)].iloc[0] == pytest.approx(std)
+    assert result[aggs[1].resolved_name(WINDOW)].iloc[0] == pytest.approx(var)
+
+
+def test_nullable_int64_std_and_var_across_hops() -> None:
+    # Each hop's sum of squares fits in int64, but their total does not.
+    df = pd.DataFrame(
+        {
+            "driver_id": 1,
+            "amount": pd.Series(
+                [2_000_000_000, 2_100_000_000, 1_900_000_000, 2_000_000_000],
+                dtype="Int64",
+            ),
+            TS: [BASE, BASE, BASE + HOP, BASE + HOP],
+        }
+    )
+    aggs = [
+        Aggregation(column="amount", function="std", time_window=WINDOW),
+        Aggregation(column="amount", function="var", time_window=WINDOW),
+    ]
+
+    result = tile_and_window(
+        df,
+        aggregations=aggs,
+        group_by_keys=KEYS,
+        timestamp_col=TS,
+        hop_size=HOP,
+    )
+
+    assert len(result) == 1
+    std = result[aggs[0].resolved_name(WINDOW)].iloc[0]
+    var = result[aggs[1].resolved_name(WINDOW)].iloc[0]
+    assert (std, var) == pytest.approx((81649658.0928, 20000000000000000 / 3))
