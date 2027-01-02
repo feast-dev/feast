@@ -522,6 +522,7 @@ class FeatureView(BaseFeatureView):
             or self.online != other.online
             or self.online_config != other.online_config
             or self.offline != other.offline
+            or self.enabled != other.enabled
             or self.batch_source != other.batch_source
             or self.stream_source != other.stream_source
             or sorted(self.entity_columns) != sorted(other.entity_columns)

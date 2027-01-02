@@ -478,6 +478,7 @@ class OnDemandFeatureView(BaseFeatureView):
             or self.write_to_online_store != other.write_to_online_store
             or sorted(self.entity_columns) != sorted(other.entity_columns)
             or self.singleton != other.singleton
+            or self.enabled != other.enabled
             or self.track_metrics != other.track_metrics
             or self.aggregations != other.aggregations
             or normalize_version_string(self.version)
