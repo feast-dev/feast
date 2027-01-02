@@ -25,6 +25,23 @@ online_store:
   * **project\_id**  — Optional parameter for the datastore online store. Sets the GCP project id used by Feast, if not set Feast will use the default GCP project id in the local environment.
 * **project** — Defines a namespace for the entire feature store. Can be used to isolate multiple deployments in a single installation of Feast.
 
+### dbt
+
+The optional `dbt` block sets defaults for `feast dbt import`:
+
+```yaml
+dbt:
+  default_ttl_days: 30
+```
+
+* **default_ttl_days** — Non-negative integer TTL in days for imported feature
+  views. Defaults to **7**. An explicit `--ttl-days` takes precedence, including
+  zero. The CLI warns for values outside 1–365 days.
+
+The setting applies to direct imports and generated Python definitions. See
+[dbt integration](../how-to-guides/dbt-integration.md#configuring-the-default-ttl)
+for precedence and migration from the previous one-day default.
+
 ### feature_server
 
 The `feature_server` block configures the Python Feature Server when it is used

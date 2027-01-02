@@ -175,7 +175,7 @@ driver_features_source = BigQuerySource(
 driver_features_fv = FeatureView(
     name="driver_features",
     entities=[driver_id],
-    ttl=timedelta(days=1),
+    ttl=timedelta(days=7),
     schema=[
         Field(name="avg_rating", dtype=Float64, description="Average driver rating"),
         Field(name="total_trips", dtype=Int64, description="Total completed trips"),
@@ -272,10 +272,45 @@ feast dbt import -m <manifest_path> -e <entity_column> [OPTIONS]
 | `--tag` | Filter models by dbt tag | None |
 | `--model` | Import a specific model (can be specified multiple times) | None |
 | `--timestamp-field`, `-t` | Timestamp column name | `event_timestamp` |
-| `--ttl-days` | Feature TTL in days | `1` |
+| `--ttl-days` | Feature TTL in days; overrides the repository default | `dbt.default_ttl_days`, or `7` |
 | `--exclude-columns` | Comma-separated list of columns to exclude from features | None |
 | `--output`, `-o` | Write Python definitions to a file instead of applying them to the registry | None |
 | `--dry-run` | Preview changes without applying them. If `--output` is set, Feast still writes the file. | `False` |
+
+### Configuring the default TTL
+
+Set a default for dbt imports in `feature_store.yaml`:
+
+```yaml
+dbt:
+  default_ttl_days: 30
+```
+
+`feast dbt import` chooses the TTL in this order:
+
+1. An explicit `--ttl-days` value.
+2. `dbt.default_ttl_days` in the selected `feature_store.yaml`.
+3. The built-in default of **7 days**.
+
+This applies to direct imports, `--output` code generation, and `--dry-run`.
+The CLI respects `--chdir`, `--feature-store-yaml`, and
+`FEAST_FS_YAML_FILE_PATH` when selecting the configuration. Code generation and
+dry runs still work without a configuration file, using the built-in default.
+
+TTL values must be non-negative integers. The CLI warns for values below 1 or
+above 365 days, but allows them. An explicit `--ttl-days 0` overrides the
+configured default rather than falling back to it.
+
+### Migrating from the one-day default
+
+The default for dbt imports has increased from **1 day to 7 days**. To preserve
+the previous behavior, pass `--ttl-days 1` or set `dbt.default_ttl_days: 1` in
+your configuration. Existing registered feature views and previously generated
+Python files are unchanged until you import or regenerate and apply them again.
+
+The Python APIs `DbtToFeastMapper`, `DbtCodeGenerator`, and `generate_feast_code`
+also default to 7 days. They do not load repository configuration; pass
+`ttl_days=1` explicitly to retain their previous behavior.
 
 ## Type Mapping
 

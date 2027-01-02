@@ -5,12 +5,41 @@ This module provides the `feast dbt` command group for integrating
 dbt models with Feast feature stores.
 """
 
+import os
 from typing import Any, Dict, List, Optional
 
 import click
+import yaml
 from colorama import Fore, Style
 
+from feast.constants import DEFAULT_DBT_TTL_DAYS, FEAST_FS_YAML_FILE_PATH_ENV_NAME
+from feast.repo_config import FeastConfigError, load_repo_config
 from feast.repo_operations import cli_check_repo, create_feature_store
+
+
+def _resolve_ttl_days(ctx: click.Context, ttl_days: Optional[int]) -> int:
+    """Resolve CLI, repository, and built-in TTL defaults without opening a store."""
+    default_ttl_days = DEFAULT_DBT_TTL_DAYS
+    fs_yaml_file = ctx.obj["FS_YAML_FILE"]
+    explicit_config = ctx.find_root().params.get("feature_store_yaml") or os.getenv(
+        FEAST_FS_YAML_FILE_PATH_ENV_NAME
+    )
+    if fs_yaml_file.exists() or explicit_config:
+        try:
+            config = load_repo_config(ctx.obj["CHDIR"], fs_yaml_file)
+        except (FeastConfigError, OSError, yaml.YAMLError) as e:
+            raise click.ClickException(str(e)) from e
+        default_ttl_days = config.dbt.default_ttl_days
+
+    resolved = default_ttl_days if ttl_days is None else ttl_days
+    if resolved < 1 or resolved > 365:
+        click.secho(
+            f"Warning: Feature TTL is {resolved} days, outside the usual range "
+            "of 1 to 365 days. Confirm this is intentional.",
+            fg="yellow",
+            err=True,
+        )
+    return resolved
 
 
 @click.group(name="dbt")
@@ -70,10 +99,10 @@ def dbt_cmd():
 )
 @click.option(
     "--ttl-days",
-    type=int,
-    default=1,
-    show_default=True,
-    help="TTL (time-to-live) in days for feature views",
+    type=click.IntRange(min=0),
+    default=None,
+    help="Feature TTL in days. Overrides dbt.default_ttl_days in feature_store.yaml "
+    f"(default: {DEFAULT_DBT_TTL_DAYS} days).",
 )
 @click.option(
     "--dry-run",
@@ -102,7 +131,7 @@ def import_command(
     timestamp_field: str,
     tag_filter: Optional[str],
     model_names: tuple,
-    ttl_days: int,
+    ttl_days: Optional[int],
     dry_run: bool,
     exclude_columns: Optional[str],
     output: Optional[str],
@@ -147,6 +176,9 @@ def import_command(
         _validate_file_path_template(file_path_template, data_source_type)
     except ValueError as e:
         raise click.BadParameter(str(e), param_hint="--file-path-template") from e
+
+    ttl_days = _resolve_ttl_days(ctx, ttl_days)
+    click.echo(f"Feature TTL: {ttl_days} days")
 
     # Parse manifest
     click.echo(f"{Fore.CYAN}Parsing dbt manifest: {manifest_path}{Style.RESET_ALL}")
