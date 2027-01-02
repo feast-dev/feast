@@ -1,6 +1,7 @@
 from typing import List, Optional
 
 from happybase import ConnectionPool
+from happybase.batch import Mutation
 
 
 class HbaseConstants:
@@ -9,8 +10,10 @@ class HbaseConstants:
     DEFAULT_COLUMN_FAMILY = "default"
     EVENT_TS = "event_ts"
     CREATED_TS = "created_ts"
+    ROW_DATA = "_feast_row"
     DEFAULT_EVENT_TS = DEFAULT_COLUMN_FAMILY + ":" + EVENT_TS
     DEFAULT_CREATED_TS = DEFAULT_COLUMN_FAMILY + ":" + CREATED_TS
+    DEFAULT_ROW_DATA = DEFAULT_COLUMN_FAMILY + ":" + ROW_DATA
 
     @staticmethod
     def get_feature_from_col(col):
@@ -98,6 +101,32 @@ class HBaseConnector:
         """
         with self.pool.connection() as conn:
             return conn.table(table_name).batch()
+
+    def check_and_put(
+        self,
+        table_name: str,
+        row_key: bytes,
+        column: bytes,
+        expected_value: Optional[bytes],
+        value: bytes,
+    ) -> bool:
+        """
+        Atomically check that ``column`` equals ``expected_value`` (or does not
+        exist when ``expected_value`` is ``None``) and put ``value`` into that
+        column if the check passes.
+        """
+        with self.pool.connection() as conn:
+            table = conn.table(table_name)
+            return bool(
+                conn.client.checkAndPut(
+                    table.name,
+                    row_key,
+                    column,
+                    expected_value,
+                    Mutation(isDelete=False, column=column, value=value),
+                    {},
+                )
+            )
 
     def put(self, table_name: str, row_key: str, data: dict):
         """
