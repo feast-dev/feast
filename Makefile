@@ -164,22 +164,24 @@ lock-python-dependencies-all: ## Recompile and lock all Python dependency sets f
 compile-protos-python: ## Compile Python protobuf files
 	python infra/scripts/generate_protos.py
 
-benchmark-python: ## Run integration + benchmark tests for Python
-	IS_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+benchmark-python: ## Benchmark online stores (needs Redis on port 6379, and AWS and GCP credentials)
+	IS_TEST=True FULL_REPO_CONFIGS_MODULE=tests.universal.feature_repos.benchmark_repo_configuration \
+	python -m pytest --integration --benchmark --benchmark-autosave --benchmark-save-data sdk/python/tests/benchmarks
 
-benchmark-python-local: ## Run integration + benchmark tests for Python (local dev mode)
-	IS_TEST=True FEAST_IS_LOCAL_TEST=True python -m pytest --integration --benchmark  --benchmark-autosave --benchmark-save-data sdk/python/tests
+benchmark-python-local: ## Benchmark online stores using containers and emulators
+	IS_TEST=True FEAST_LOCAL_ONLINE_CONTAINER=True FULL_REPO_CONFIGS_MODULE=tests.universal.feature_repos.benchmark_repo_configuration \
+	python -m pytest --integration --benchmark --benchmark-autosave --benchmark-save-data sdk/python/tests/benchmarks
 
 ##@ Tests
 
 PYTEST_UNIT_WORKERS ?= 8
+# Set to false to skip measuring coverage, which slows the tests down.
+PYTEST_UNIT_COVERAGE ?= true
 
 test-python-unit: ## Run Python unit tests (use pattern=<pattern> to filter tests, e.g., pattern=milvus, pattern=test_online_retrieval.py, pattern=test_online_retrieval.py::test_get_online_features_milvus)
 	# --no-sync: CI installs via hashed uv pip sync first; re-sync can downgrade protobuf.
 	uv run --no-sync python -m pytest -n $(PYTEST_UNIT_WORKERS) --color=yes $(if $(pattern),-k "$(pattern)") \
-		--cov=feast \
-		--cov-report=xml \
-		--cov-report=term-missing \
+		$(if $(filter true,$(PYTEST_UNIT_COVERAGE)),--cov=feast --cov-report=xml --cov-report=term-missing) \
 		sdk/python/tests/unit
 
 # Standalone `feast mcp` server (feast[mcp-server] extra). Already covered by
@@ -194,10 +196,6 @@ test-python-unit-mcp: ## Run unit tests for the standalone `feast mcp` server
 test-python-unit-fast: ## Run fast unit tests only (no external dependencies)
 	uv run python -m pytest sdk/python/tests/unit -n auto -x --tb=short
 
-# Changed files only (requires pytest-testmon)
-test-python-changed: ## Run tests for changed files only
-	uv run python -m pytest --testmon -n 8 --tb=short sdk/python/tests
-
 # Quick smoke test for PRs
 test-python-smoke: ## Quick smoke test for development
 	uv run python -m pytest \
@@ -205,14 +203,18 @@ test-python-smoke: ## Quick smoke test for development
 		sdk/python/tests/unit/test_repo_operations_validate_feast_project_name.py \
 		-n 4 --tb=short
 
-test-python-integration: ## Run Python integration tests (CI)
-	uv run --no-sync python -m pytest --tb=short -v -n 8 --integration --color=yes --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "not snowflake" \
-		-m "not rbac_remote_integration_test and not ray_offline_stores_only" \
+test-python-integration: ## Run Python integration tests (no cloud credentials needed)
+	FEAST_LOCAL_ONLINE_CONTAINER=True \
+	FEAST_SHARED_KEYCLOAK=1 \
+	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
+		-m "not ray_offline_stores_only" \
+		--ignore=sdk/python/tests/component \
 		--ignore=sdk/python/tests/integration/registration \
-		--ignore=sdk/python/tests/component/ray \
+		--ignore=sdk/python/tests/integration/rest_api \
 		--log-cli-level=INFO -s \
 		sdk/python/tests
+
+test-python-integration-local: test-python-integration ## Alias for test-python-integration
 
 # Integration tests with better parallelization
 test-python-integration-parallel: ## Run integration tests with enhanced parallelization
@@ -221,32 +223,11 @@ test-python-integration-parallel: ## Run integration tests with enhanced paralle
 		--timeout=300 --tb=short -v \
 		--integration --color=yes --durations=20
 
-test-python-integration-local: ## Run Python integration tests (local dev mode)
-	FEAST_IS_LOCAL_TEST=True \
-	FEAST_LOCAL_ONLINE_CONTAINER=True \
-	uv run --no-sync python -m pytest --tb=short -v -n logical --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "not test_lambda_materialization and not test_snowflake_materialization" \
-		-m "not rbac_remote_integration_test and not ray_offline_stores_only" \
-		--ignore=sdk/python/tests/component/ray \
-		--ignore=sdk/python/tests/integration/registration \
-		--log-cli-level=INFO -s \
-		sdk/python/tests
+test-python-remote-integration: ## Run all Python remote offline/online store integration tests
+	pixi run -e remote-tests test
 
-test-python-integration-rbac-remote: ## Run Python remote RBAC integration tests
-	FEAST_IS_LOCAL_TEST=True \
-	FEAST_LOCAL_ONLINE_CONTAINER=True \
-	FEAST_SHARED_KEYCLOAK=1 \
-	uv run --no-sync python -m pytest --tb=short -v -n 8 --color=yes --integration --durations=10 --timeout=1200 --timeout_method=thread --dist loadgroup \
-		-k "not test_lambda_materialization and not test_snowflake_materialization" \
-		-m "rbac_remote_integration_test and not ray_offline_stores_only" \
-		--log-cli-level=INFO -s \
-		sdk/python/tests
-
-test-python-integration-container: ## Run Python integration tests using Docker
-	@(docker info > /dev/null 2>&1 && \
-		FEAST_LOCAL_ONLINE_CONTAINER=True \
-		uv run python -m pytest -n 8 --integration sdk/python/tests \
-	) || echo "This script uses Docker, and it isn't running - please start the Docker Daemon and try again!";
+# Kept as an alias; the RBAC tests are part of the remote run.
+test-python-integration-rbac-remote: test-python-remote-integration ## Alias for test-python-remote-integration
 
 test-python-integration-dbt: ## Run dbt integration tests
 	@echo "Running dbt integration tests..."
@@ -436,6 +417,54 @@ test-python-universal-postgres-offline: ## Run Python Postgres integration tests
 
 test-python-ray-integration: ## Run all Python Ray integration tests (offline store + compute engine)
 	pixi run -e ray-tests test
+
+test-python-aws-integration: ## Run all Python AWS integration tests (DynamoDB, Redshift, Lambda)
+	pixi run -e aws-tests test
+
+test-python-gcp-integration: ## Run all Python GCP integration tests (BigQuery, Datastore, Bigtable)
+	pixi run -e gcp-tests test
+
+test-python-snowflake-integration: ## Run all Python Snowflake integration tests
+	pixi run -e snowflake-tests test
+
+test-python-redis-integration: ## Run all Python Redis integration tests
+	pixi run -e redis-tests test
+
+test-python-milvus-integration: ## Run all Python Milvus integration tests
+	pixi run -e milvus-tests test
+
+test-python-cassandra-integration: ## Run all Python Cassandra integration tests
+	pixi run -e cassandra-tests test
+
+test-python-clickhouse-integration: ## Run all Python ClickHouse integration tests
+	pixi run -e clickhouse-tests test
+
+test-python-elasticsearch-integration: ## Run all Python Elasticsearch integration tests
+	pixi run -e elasticsearch-tests test
+
+test-python-mongodb-integration: ## Run all Python MongoDB integration tests
+	pixi run -e mongodb-tests test
+
+test-python-mysql-integration: ## Run all Python MySQL integration tests
+	pixi run -e mysql-tests test
+
+test-python-postgres-integration: ## Run all Python Postgres integration tests
+	pixi run -e postgres-tests test
+
+test-python-qdrant-integration: ## Run all Python Qdrant integration tests
+	pixi run -e qdrant-tests test
+
+test-python-scylladb-integration: ## Run all Python ScyllaDB integration tests
+	pixi run -e scylladb-tests test
+
+test-python-singlestore-integration: ## Run all Python SingleStore integration tests
+	pixi run -e singlestore-tests test
+
+test-python-spark-integration: ## Run all Python Spark integration tests
+	pixi run -e spark-tests test
+
+test-python-trino-integration: ## Run all Python Trino integration tests
+	pixi run -e trino-tests test
 
 test-python-universal-postgres-online: ## Run Python Postgres integration tests
 	PYTHONPATH='.' \

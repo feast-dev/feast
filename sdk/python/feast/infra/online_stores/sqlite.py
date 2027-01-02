@@ -767,10 +767,16 @@ class SqliteOnlineStore(OnlineStore):
 
         if online_store.vector_enabled:
             query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
+            # vec0 ranks by L2 unless the column says otherwise
+            metric_option = (
+                " distance_metric=cosine"
+                if (distance_metric or "").lower() == "cosine"
+                else ""
+            )
             cur.execute(
                 f"""
                 CREATE VIRTUAL TABLE IF NOT EXISTS vec_table using vec0(
-                    vector_value float[{vector_field_length}]
+                    vector_value float[{vector_field_length}]{metric_option}
                 );
                 """
             )

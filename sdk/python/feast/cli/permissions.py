@@ -2,25 +2,35 @@ from typing import Any
 
 import click
 import yaml
-from bigtree import Node
 from colorama import Fore, Style
 
 from feast import (
     BatchFeatureView,
     Entity,
     FeatureService,
+    FeatureStore,
     FeatureView,
     OnDemandFeatureView,
     StreamFeatureView,
     utils,
 )
-from feast.cli import cli_utils
 from feast.cli.cli_options import tagsOption
 from feast.data_source import DataSource
 from feast.errors import FeastObjectNotFoundException
 from feast.permissions.policy import RoleBasedPolicy
 from feast.repo_operations import create_feature_store
 from feast.saved_dataset import SavedDataset, ValidationReference
+
+
+def _warn_if_unused(store: FeatureStore) -> None:
+    """Point out that an external engine decides, so what follows has no effect."""
+    authorization = store.config.auth_config.authorization
+    if authorization.type != "feast":
+        click.echo(
+            f"Warning: this feature store authorizes requests with "
+            f"'{authorization.type}'. The permissions below are not used by its servers.",
+            err=True,
+        )
 
 
 @click.group(name="permissions")
@@ -41,12 +51,17 @@ def feast_permissions_cmd():
 @tagsOption
 @click.pass_context
 def feast_permissions_list_command(ctx: click.Context, verbose: bool, tags: list[str]):
+    # bigtree also loads matplotlib, so only import it in the commands that use it.
+    from bigtree import Node
     from tabulate import tabulate
+
+    from feast.cli import cli_utils
 
     table: list[Any] = []
     tags_filter = utils.tags_list_to_dict(tags)
 
     store = create_feature_store(ctx)
+    _warn_if_unused(store)
 
     permissions = store.list_permissions(tags=tags_filter)
 
@@ -152,6 +167,7 @@ def permission_describe(ctx: click.Context, name: str):
     Describe a permission
     """
     store = create_feature_store(ctx)
+    _warn_if_unused(store)
 
     try:
         permission = store.get_permission(name)
@@ -174,8 +190,11 @@ def feast_permissions_check_command(ctx: click.Context):
     """
     from tabulate import tabulate
 
+    from feast.cli import cli_utils
+
     all_unsecured_table: list[Any] = []
     store = create_feature_store(ctx)
+    _warn_if_unused(store)
     permissions = store.list_permissions()
     objects = cli_utils.fetch_all_feast_objects(
         store=store,
@@ -234,8 +253,11 @@ def feast_permissions_list_roles_command(ctx: click.Context, verbose: bool):
     """
     from tabulate import tabulate
 
+    from feast.cli import cli_utils
+
     table: list[Any] = []
     store = create_feature_store(ctx)
+    _warn_if_unused(store)
     permissions = store.list_permissions()
     if not verbose:
         cli_utils.handler_list_all_permissions_roles(

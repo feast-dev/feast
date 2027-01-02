@@ -1,4 +1,5 @@
 import ast
+import copy
 import json
 import logging
 import os
@@ -60,6 +61,7 @@ from feast.feature_logging import FeatureServiceLoggingSource  # noqa: E402
 from feast.feature_view import DUMMY_ENTITY_NAME  # noqa: E402
 from feast.infra.offline_stores.offline_utils import (  # noqa: E402
     get_offline_store_from_config,
+    resolve_offline_write_view,
 )
 from feast.permissions.action import AuthzedAction  # noqa: E402
 from feast.permissions.security_manager import assert_permissions  # noqa: E402
@@ -306,13 +308,22 @@ class OfflineServer(fl.FlightServerBase):
             )
             raise
         if name_alias is not None:
+            projection = None
             for fs in self.store.registry.list_feature_services(project=project):
                 for p in fs.feature_view_projections:
                     if p.name == fv_name and p.name_alias == name_alias:
                         logger.debug(
                             f"Found matching FeatureService {fs.name} with projection {p}"
                         )
-                        fv = fv.with_projection(p)
+                        projection = copy.copy(p)
+            # Services that were not applied and older model versions are not in that
+            # list, and can use the same alias for other features.
+            if projection is None:
+                projection = copy.copy(fv.projection)
+                projection.name_alias = name_alias
+            else:
+                utils._merge_projection_features(projection, fv.projection)
+            fv = fv.with_projection(projection)
         # The alias alone does not say which join key map the client used: a
         # projection can remap join keys without an alias, and several feature
         # services can reuse one alias with different maps. Label views do not
@@ -514,11 +525,13 @@ class OfflineServer(fl.FlightServerBase):
         table = self.flights[key]
         self.offline_store.offline_write_batch(
             self.store.config,
-            cast(
-                FeatureView,
-                assert_permissions(
-                    feature_views[0], actions=[AuthzedAction.WRITE_OFFLINE]
-                ),
+            resolve_offline_write_view(
+                cast(
+                    FeatureView,
+                    assert_permissions(
+                        feature_views[0], actions=[AuthzedAction.WRITE_OFFLINE]
+                    ),
+                )
             ),
             table,
             command["progress"],

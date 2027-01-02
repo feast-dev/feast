@@ -32,7 +32,6 @@ from tests.component.ray.ray_shared_utils import (
 )
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_ray_compute_engine_get_historical_features(
     ray_environment, feature_dataset, entity_df
@@ -96,7 +95,6 @@ def test_ray_compute_engine_get_historical_features(
     assert abs(df_out["avg_acc_rate"].to_list()[1] - 1.0) < 1e-6
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_ray_compute_engine_materialize(ray_environment, feature_dataset):
     """Test Ray compute engine materialization."""
@@ -158,7 +156,6 @@ def test_ray_compute_engine_materialize(ray_environment, feature_dataset):
     assert online["avg_acc_rate"][0] == pytest.approx(0.5)
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_ray_compute_engine_config():
     """Test Ray compute engine configuration."""
@@ -180,7 +177,6 @@ def test_ray_compute_engine_config():
     assert config.window_size_timedelta == timedelta(hours=2)
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_ray_transformation_compute_engine(ray_environment, feature_dataset, entity_df):
     """Test Ray compute engine with Ray transformation mode."""
@@ -268,7 +264,6 @@ def test_ray_transformation_compute_engine(ray_environment, feature_dataset, ent
         assert abs(row["processed_acc_rate"] - row["acc_rate"] * 1.5) < 1e-6
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_ray_transformation_materialization(ray_environment, feature_dataset):
     """Test Ray transformation during materialization."""
@@ -394,7 +389,6 @@ def _write_ray_source_parquet(tmp_dir: str) -> str:
     return path
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_pull_latest_from_ray_source_filters_and_deduplicates(ray_environment):
     """pull_latest_from_table_or_query with RaySource must:
@@ -443,7 +437,6 @@ def test_pull_latest_from_ray_source_filters_and_deduplicates(ray_environment):
         assert abs(df.loc[df["driver_id"] == 1002, "conv_rate"].iloc[0] - 0.7) < 1e-5
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_pull_all_from_ray_source_filters_by_time_range(ray_environment):
     """pull_all_from_table_or_query with RaySource must return all rows within
@@ -492,7 +485,6 @@ def test_pull_all_from_ray_source_filters_by_time_range(ray_environment):
         assert sorted(df["driver_id"].to_list()) == [1001, 1001, 1002]
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_get_historical_features_with_ray_source(ray_environment):
     """engine.get_historical_features() with a BatchFeatureView backed by RaySource.
@@ -581,7 +573,6 @@ def test_get_historical_features_with_ray_source(ray_environment):
         )
 
 
-@pytest.mark.integration
 @pytest.mark.xdist_group(name="ray")
 def test_pull_latest_from_ray_sql_source_filters_and_deduplicates(ray_environment):
     """pull_latest_from_table_or_query with RaySource(reader_type="sql") using

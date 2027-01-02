@@ -3,10 +3,11 @@ import os
 from contextvars import ContextVar
 from typing import Callable, List, Optional, Union
 
-from feast.errors import FeastObjectNotFoundException
+from feast.errors import FeastObjectNotFoundException, FeastPermissionError
 from feast.feast_object import FeastObject
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.permissions.action import AuthzedAction
+from feast.permissions.authorizer import Authorizer
 from feast.permissions.enforcer import enforce_policy
 from feast.permissions.permission import Permission
 from feast.permissions.user import User
@@ -25,9 +26,17 @@ class SecurityManager:
         self,
         project: str,
         registry: BaseRegistry,
+        authorizer: Optional[Authorizer] = None,
     ):
+        """
+        Args:
+            project: The project of the server.
+            registry: The registry holding the permissions.
+            authorizer: An external engine that decides instead of the permissions in the registry.
+        """
         self._project = project
         self._registry = registry
+        self._authorizer = authorizer
         self._current_user: ContextVar[Optional[User]] = ContextVar(
             "current_user", default=None
         )
@@ -71,6 +80,11 @@ class SecurityManager:
             individual user.
         """
         return self._current_user.get()
+
+    @property
+    def authorizer(self) -> Optional[Authorizer]:
+        """The external authorization engine, or `None` if the registry's permissions decide."""
+        return self._authorizer
 
     @property
     def permissions(self) -> list[Permission]:
@@ -133,8 +147,14 @@ class SecurityManager:
         Raises:
             FeastPermissionError: If the current user is not authorized to execute all the requested actions on the given resources.
         """
-        permissions = self.permissions
         user = self.current_user if self.current_user is not None else User("", [])
+        actions = actions if isinstance(actions, list) else [actions]
+        if self._authorizer is not None:
+            return self._ask_authorizer(
+                self._authorizer, user, resources, actions, filter_only
+            )
+
+        permissions = self.permissions
         # Only probe registry-wide permission state for an authenticated user:
         # an unauthenticated request is denied regardless, so it must not reach
         # the uncached registry reads behind this check.
@@ -147,10 +167,38 @@ class SecurityManager:
             permissions=permissions,
             user=user,
             resources=resources,
-            actions=actions if isinstance(actions, list) else [actions],
+            actions=actions,
             filter_only=filter_only,
             deny_if_empty=deny_if_empty,
         )
+
+    def _ask_authorizer(
+        self,
+        authorizer: Authorizer,
+        user: User,
+        resources: list[FeastObject],
+        actions: list[AuthzedAction],
+        filter_only: bool,
+    ) -> list[FeastObject]:
+        if not user.username:
+            raise FeastPermissionError("No authenticated user context. Access denied.")
+
+        project = self._current_project.get() or self._project
+        decisions = authorizer.permitted(user, project, resources, actions)
+        if not filter_only:
+            for resource, allowed in zip(resources, decisions, strict=True):
+                if not allowed:
+                    message = (
+                        f"{user.username} may not execute {[a.value.upper() for a in actions]} "
+                        f"on {type(resource).__name__}:{resource.name}"
+                    )
+                    logger.error(f"Permission denied: {message}")
+                    raise FeastPermissionError(message)
+        return [
+            resource
+            for resource, allowed in zip(resources, decisions, strict=True)
+            if allowed
+        ]
 
 
 def assert_permissions_to_update(
@@ -231,6 +279,22 @@ def assert_permissions(
     )[0]
 
 
+def assert_all_permissions(
+    resources: list[FeastObject],
+    actions: Union[AuthzedAction, List[AuthzedAction]],
+) -> None:
+    """
+    Like `assert_permissions`, for several resources that are all needed. An external authorization engine
+    is asked only once.
+
+    Raises:
+        FeastPermissionError: If the current user is not authorized to execute the requested actions on any of the resources.
+    """
+    sm = get_security_manager()
+    if resources and is_auth_necessary(sm):
+        sm.assert_permissions(resources=resources, actions=actions)  # type: ignore[union-attr]
+
+
 def permitted_resources(
     resources: list[FeastObject],
     actions: Union[AuthzedAction, List[AuthzedAction]],
@@ -299,6 +363,13 @@ def no_security_manager():
 
     global _sm
     _sm = None
+
+
+def authorization_blocks() -> bool:
+    """
+    Whether checking permissions waits for an external engine, and so must not run on an event loop.
+    """
+    return _sm is not None and _sm.authorizer is not None
 
 
 def is_auth_necessary(sm: Optional[SecurityManager]) -> bool:

@@ -260,7 +260,8 @@ class S3FileDataSourceCreator(DataSourceCreator):
     secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     minio_image = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
 
-    def __init__(self, _: str):
+    def __init__(self, project_name: str, *args, **kwargs):
+        super().__init__(project_name)
         self._setup_minio()
 
     def _setup_minio(self):

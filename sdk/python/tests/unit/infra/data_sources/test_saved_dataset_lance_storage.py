@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from feast.data_source import DataSource
+from feast.infra.offline_stores.file_source import FileSource
 from feast.saved_dataset import (
     _DATA_SOURCE_TO_SAVED_DATASET_STORAGE,
     SavedDatasetStorage,
@@ -122,11 +122,10 @@ def test_from_data_source_refuses_an_unpinned_source():
 
 
 def test_from_data_source_refuses_a_non_lance_source():
-    class NotLance(DataSource):
-        pass
+    source = FileSource(path="data.parquet", timestamp_field="event_timestamp")
 
     with pytest.raises(ValueError) as error:
-        SavedDatasetLanceStorage.from_data_source(NotLance.__new__(NotLance))
+        SavedDatasetLanceStorage.from_data_source(source)
 
     assert "requires a LanceSource" in str(error.value)
 

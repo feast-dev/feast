@@ -22,5 +22,7 @@ from tests.universal.feature_repos.universal.online_store.cassandra import (
 )
 
 FULL_REPO_CONFIGS = [
-    IntegrationTestRepoConfig(online_store_creator=CassandraOnlineStoreCreator),
+    IntegrationTestRepoConfig(
+        online_store="cassandra", online_store_creator=CassandraOnlineStoreCreator
+    ),
 ]

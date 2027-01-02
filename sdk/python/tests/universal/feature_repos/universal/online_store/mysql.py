@@ -8,15 +8,19 @@ from tests.universal.feature_repos.universal.online_store_creator import (
 
 
 class MySQLOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
-        self.container = (
-            MySqlContainer("mysql:latest", platform="linux/amd64", dialect="pymysql")
-            .with_exposed_ports(3306)
-            .with_env("MYSQL_USER", "root")
-            .with_env("MYSQL_PASSWORD", "test")
-            .with_env("MYSQL_DATABASE", "test")
-        )
+        self.container = MySqlContainer(
+            "mysql:latest",
+            platform="linux/amd64",
+            dialect="pymysql",
+            username="root",
+            root_password="test",
+            password="test",
+            dbname="test",
+        ).with_exposed_ports(3306)
 
     def create_online_store(self) -> Dict[str, str]:
         self.container.start()
@@ -34,15 +38,19 @@ class MySQLOnlineStoreCreator(OnlineStoreCreator):
 
 
 class BatchWriteMySQLOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
-        self.container = (
-            MySqlContainer("mysql:latest", platform="linux/amd64", dialect="pymysql")
-            .with_exposed_ports(3306)
-            .with_env("MYSQL_USER", "root")
-            .with_env("MYSQL_PASSWORD", "test")
-            .with_env("MYSQL_DATABASE", "test")
-        )
+        self.container = MySqlContainer(
+            "mysql:latest",
+            platform="linux/amd64",
+            dialect="pymysql",
+            username="root",
+            root_password="test",
+            password="test",
+            dbname="test",
+        ).with_exposed_ports(3306)
 
     def create_online_store(self) -> Dict[str, str]:
         self.container.start()
@@ -54,7 +62,7 @@ class BatchWriteMySQLOnlineStoreCreator(OnlineStoreCreator):
             "database": "test",
             "port": exposed_port,
             "batch_write": "True",
-            "bacth_size": "1000",
+            "batch_size": "1000",
         }
 
     def teardown(self):

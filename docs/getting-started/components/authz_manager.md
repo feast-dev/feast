@@ -151,7 +151,8 @@ A Microsoft Entra ID (Azure AD) client-credentials (app-only) token has no user 
 
 #### Server-Side Configuration
 
-The server requires `auth_discovery_url` and `client_id` to validate incoming JWT tokens via JWKS:
+The server requires `auth_discovery_url` to validate incoming JWT tokens via JWKS. It reads `jwks_uri` from the discovery document. Set `client_id` if you want Feast to read client-specific roles from `resource_access.<client_id>.roles`. The Feast SDK uses `token_endpoint` when configured to obtain a token from the provider.
+
 ```yaml
 project: my-project
 auth:
@@ -273,3 +274,80 @@ environment variable on the client side. The value must refer to the token of a 
 and linked to the desired RBAC roles/groups/namespaces.
 
 More details can be found in [Setting up kubernetes doc](../../reference/auth/kubernetes_auth_setup.md)
+
+## Deciding with Open Policy Agent
+
+By default, the [permissions](../concepts/permission.md) in the feature repo decide what an authenticated user may do. The
+Feast servers can ask an [Open Policy Agent](https://www.openpolicyagent.org/) (OPA) server instead. `auth.type` still
+defines how users are identified, so it must be `oidc` or `kubernetes`:
+
+```yaml
+project: my-project
+auth:
+  type: oidc
+  auth_discovery_url: _OIDC_SERVER_URL_/realms/master/.well-known/openid-configuration
+  authorization:
+    type: opa   # default: feast
+    url: http://localhost:8181/v1/data/feast/allowed
+```
+
+{% hint style="warning" %}
+With `type: opa`, **the permissions defined in Feast are not used at all**. Load a policy that covers them before you switch.
+Only the servers read `authorization`, so set it on every Feast server you run.
+{% endhint %}
+
+| Option | Default | Description |
+|---|---|---|
+| `url` | required | [Data API](https://www.openpolicyagent.org/docs/rest-api#data-api) address of the rule to query. |
+| `token` | none | Bearer token for OPA itself, if it requires one. |
+| `timeout_seconds` | `2` | How long to wait for OPA to connect, and then to answer. A failed query is repeated once, so a request can wait longer. |
+| `cache_ttl_seconds` | `0` | How long to reuse a decision. Policy changes and revoked access can take this long to apply. |
+| `forward_claims` | `[]` | Verified OIDC token claims to pass to the policy. They may hold personal data and appear in OPA's decision logs. |
+| `verify_ssl`, `ca_cert_path` | `true`, none | TLS verification for an `https` address. |
+
+### The policy
+
+Feast sends one query for all the resources that it checks together:
+
+```json
+{
+  "input": {
+    "user": {
+      "name": "dana",
+      "roles": ["data-scientist"],
+      "groups": [],
+      "namespaces": [],
+      "claims": {"region": "eu"}
+    },
+    "project": "my_project",
+    "actions": ["read_online"],
+    "resources": [
+      {"type": "FeatureView", "name": "cards", "tags": {"pii": "false"}, "owner": ""},
+      {"type": "FeatureView", "name": "people", "tags": {"pii": "true"}, "owner": ""}
+    ]
+  }
+}
+```
+
+The rule must return the indexes of the resources on which the user may execute **all** the `actions`, for example
+`{"result": [0]}`. The [example policy](../../../examples/opa-authorization/) has a small adapter that does this, so that your
+own rules only see one resource and one action:
+
+```rego
+allow if {
+	input.action == "read_online"
+	input.resource.type == "FeatureService"
+	input.user.name == sprintf("%s-app", [input.resource.name])
+}
+```
+
+`type` is one of the types that Feast permissions can name, such as `FeatureView`, `OnDemandFeatureView`, `FeatureService`,
+`Entity`, `DataSource` or `Project`. When an object is updated, Feast checks both the stored and the new definition, so changing
+an object's tags does not get around a rule.
+
+### When OPA gives no answer
+
+Access is denied if OPA cannot be reached, returns an error, or does not know the rule. Feature server and registry REST requests
+then get status 503 instead of 403, and the server log has the reason. Run OPA next to each Feast server, for example
+as a sidecar, to keep it fast and available. Requests between Feast servers that use the
+intra-communication token are not checked, as with Feast permissions.

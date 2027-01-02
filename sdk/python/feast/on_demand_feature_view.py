@@ -112,7 +112,6 @@ class ODFVErrorMessages:
         return f"Unsupported mode '{mode}' for user_defined_function"
 
 
-@typechecked
 class OnDemandFeatureView(BaseFeatureView):
     """
     [Experimental] An OnDemandFeatureView defines a logical group of features that are
@@ -159,6 +158,7 @@ class OnDemandFeatureView(BaseFeatureView):
     state: FeatureViewState
     _raw_feature_transformation_proto: Optional[Any] = None
 
+    @typechecked
     def __init__(  # noqa: C901
         self,
         *,

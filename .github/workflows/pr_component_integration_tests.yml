@@ -1,0 +1,78 @@
+name: pr-component-integration-tests
+# Per-backend runs that need no cloud credentials: every service is a local container or emulator.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - labeled
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  component-test:
+    name: component-test (${{ matrix.backend }})
+    # Any label event runs this, not just a test label: a skipped check counts as passed.
+    if:
+      (contains(github.event.pull_request.labels.*.name, 'ok-to-test') ||
+      contains(github.event.pull_request.labels.*.name, 'approved') ||
+      contains(github.event.pull_request.labels.*.name, 'lgtm')) &&
+      github.event.pull_request.base.repo.full_name == 'feast-dev/feast'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { backend: cassandra, task: test }
+          - { backend: clickhouse, task: test }
+          - { backend: duckdb, task: test }
+          - { backend: elasticsearch, task: test }
+          - { backend: milvus, task: test }
+          - { backend: mongodb, task: test }
+          - { backend: mysql, task: test }
+          - { backend: postgres, task: test }
+          - { backend: qdrant, task: test }
+          - { backend: ray, task: test }
+          - { backend: redis, task: test }
+          - { backend: remote, task: test }
+          - { backend: scylladb, task: test }
+          - { backend: singlestore, task: test }
+          - { backend: spark, task: test }
+          - { backend: trino, task: test }
+          - { backend: registration, task: test }
+          # Emulators and mocks only. Tests on real cloud services run in nightly-ci.yml.
+          - { backend: aws, task: test-local }
+          - { backend: gcp, task: test-local }
+          - { backend: snowflake, task: test-component }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Setup pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          pixi-version: v0.87.0
+          environments: ${{ matrix.backend }}-tests
+          cache: true
+      - name: Run ${{ matrix.backend }} tests
+        run: pixi run -e ${{ matrix.backend }}-tests ${{ matrix.task }}
+
+  # One stable check for branch protection, so backends can change without touching repo settings.
+  # Like the matrix, it is skipped until the PR has a test label.
+  component-tests-passed:
+    needs: component-test
+    if: always() && needs.component-test.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that every backend passed
+        env:
+          RESULT: ${{ needs.component-test.result }}
+        run: test "$RESULT" = "success"

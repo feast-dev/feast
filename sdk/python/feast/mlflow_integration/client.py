@@ -3,16 +3,24 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import tempfile
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+import requests
+
+from feast.mlflow_integration.model_resolver import _parse_model_uri
 
 if TYPE_CHECKING:
     import pandas as pd
 
     from feast import FeatureStore
+    from feast.feature_service import FeatureService
+    from feast.feature_view_projection import FeatureViewProjection
 
 _logger = logging.getLogger(__name__)
+
+# How long to wait for a server that may be down before reading from it.
+_CONNECTION_CHECK_TIMEOUT_SECONDS = 5
 
 _FLAVOR_MAP = {
     "sklearn": "sklearn",
@@ -117,13 +125,131 @@ class FeastMlflowClient:
         model: Any,
         artifact_path: str,
         flavor: str = "sklearn",
+        features: Optional["FeatureService"] = None,
         **kwargs: Any,
     ):
-        """Log a model and auto-attach ``feast_features.json``."""
+        """Log a model together with the features it needs.
+
+        Without ``features``, the ones that the active run retrieved are saved to
+        the run as ``feast_features.json`` instead.
+
+        Args:
+            model: The model object.
+            artifact_path: Path of the model within the run.
+            flavor: MLflow flavor to log the model with.
+            features: The features the model takes as input. They are stored inside
+                the model, so :meth:`load_features` and model-backed feature
+                services can read them back. The service does not have to be applied.
+            kwargs: Passed on to the flavor's ``log_model``.
+        """
+        if features is not None:
+            kwargs["metadata"] = {
+                **(kwargs.get("metadata") or {}),
+                **self.features_metadata(features),
+            }
+        from feast.mlflow_integration.model_features import MODEL_METADATA_KEY
+
         flavor_name = _FLAVOR_MAP.get(flavor, "pyfunc")
         flavor_mod = getattr(self._mlflow, flavor_name, self._mlflow.pyfunc)
         flavor_mod.log_model(model, artifact_path, **kwargs)
-        self._log_required_features()
+        if MODEL_METADATA_KEY not in (kwargs.get("metadata") or {}):
+            self._log_required_features()
+
+    def features_metadata(self, features: "FeatureService") -> Dict[str, Any]:
+        """Model metadata for *features*, to pass to MLflow's own ``log_model``."""
+        from feast.mlflow_integration.model_features import (
+            ModelFeaturesError,
+            to_model_metadata,
+        )
+
+        if features.model:
+            raise ModelFeaturesError(
+                f"FeatureService '{features.name}' only points to '{features.model}', "
+                f"whose features can change. Pass the features this model was trained "
+                f"on, e.g. store.mlflow.load_features('{features.model}')."
+            )
+        return to_model_metadata(
+            features.detach(self._store.registry, self._store.project)
+        )
+
+    def check_connection(self) -> None:
+        """Fail fast when the tracking server is down.
+
+        MLflow itself retries for minutes, and its limits can only be changed for the
+        whole process.
+
+        Raises:
+            ConnectionError: If the server cannot be reached or is unavailable.
+        """
+        uri = self._client.tracking_uri
+        if not uri.startswith(("http://", "https://")):
+            return
+        try:
+            response = requests.head(uri, timeout=_CONNECTION_CHECK_TIMEOUT_SECONDS)
+        except requests.exceptions.SSLError:
+            return  # It is up. MLflow has its own TLS settings.
+        except requests.exceptions.RequestException as e:
+            raise ConnectionError(f"Cannot reach MLflow at '{uri}': {e}") from e
+        if response.status_code in (502, 503, 504):
+            raise ConnectionError(
+                f"MLflow at '{uri}' is unavailable: status {response.status_code}"
+            )
+
+    def load_features(
+        self, model_uri: str, name: Optional[str] = None
+    ) -> "FeatureService":
+        """Load the features a registered model was logged with.
+
+        Args:
+            model_uri: ``models:/<name>/<version>`` or ``models:/<name>@<alias>``.
+            name: Name of the returned service. Defaults to the model's name.
+        """
+        from feast.feature_service import FeatureService
+
+        _, projections = self.load_model_projections(model_uri)
+        parsed = _parse_model_uri(model_uri)
+        assert parsed is not None
+        service = FeatureService(name=name or parsed[0], features=[])
+        return service._detached_copy(projections)
+
+    def load_model_projections(
+        self,
+        model_uri: str,
+        feature_views: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, List["FeatureViewProjection"]]:
+        """Return the version *model_uri* points to and that version's projections."""
+        from feast.mlflow_integration.model_features import (
+            ModelFeaturesError,
+            projections_from_model_metadata,
+        )
+
+        parsed = _parse_model_uri(model_uri)
+        if parsed is None:
+            raise ModelFeaturesError(
+                f"Invalid model URI '{model_uri}'. Expected "
+                f"'models:/<name>/<version>' or 'models:/<name>@<alias>'."
+            )
+        model_name, version_or_alias = parsed
+        if version_or_alias.isdigit():
+            version = version_or_alias
+        else:
+            # Resolve the alias once, so the version and its features always match.
+            version = str(
+                self._client.get_model_version_by_alias(
+                    model_name, version_or_alias
+                ).version
+            )
+
+        if self._tracking_uri:
+            self._mlflow.set_tracking_uri(self._tracking_uri)
+        info = self._mlflow.models.get_model_info(f"models:/{model_name}/{version}")
+        return version, projections_from_model_metadata(
+            info.metadata,
+            f"models:/{model_name}/{version}",
+            self._store.registry,
+            self._store.project,
+            feature_views,
+        )
 
     def _log_required_features(self) -> None:
         try:
@@ -302,12 +428,3 @@ class FeastMlflowClient:
             timestamp_column=timestamp_column,
             max_rows=max_rows,
         )
-
-
-def _parse_model_uri(model_uri: str) -> Optional[tuple]:
-    """Parse ``models:/<name>/<version_or_alias>`` into a tuple."""
-    pattern = r"^models:/([^/]+)/(.+)$"
-    match = re.match(pattern, model_uri)
-    if match:
-        return match.group(1), match.group(2)
-    return None

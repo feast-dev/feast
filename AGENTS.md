@@ -48,8 +48,7 @@ uv run bash -c "cd sdk/python && mypy feast/path/to/file.py" # type-check
 ### Testing
 ```bash
 make test-python-unit                  # unit tests
-make test-python-integration-local    # integration tests (local)
-make test-python-integration          # integration tests (CI)
+make test-python-integration           # integration tests (file + SQLite, no credentials)
 make test-python-universal            # all Python tests
 ```
 
@@ -113,3 +112,9 @@ Architecture & design intent: `docs/getting-started/architecture/` (overview, wr
 2. Set up your development environment
 3. Run relevant tests before submitting PRs
 4. Ensure code passes linting and type checking
+
+### Author understanding before opening a pull request
+
+AI assistance is welcome. Every PR author must understand the changes they submit and be able to explain how they work and why they are needed.
+
+Before opening any PR, summarize the changes and ask the author to confirm that they understand them. If anything is unclear, explain it and ask again. Do not open the PR until the author confirms.

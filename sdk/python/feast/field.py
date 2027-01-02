@@ -26,7 +26,6 @@ STRUCT_SCHEMA_TAG = "feast:struct_schema"
 NESTED_COLLECTION_INNER_TYPE_TAG = "feast:nested_inner_type"
 
 
-@typechecked
 class Field:
     """
     A Field represents a set of values with the same structure.
@@ -49,6 +48,7 @@ class Field:
     vector_length: int
     vector_search_metric: Optional[str]
 
+    @typechecked
     def __init__(
         self,
         *,

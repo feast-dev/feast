@@ -23,13 +23,13 @@ from feast.saved_dataset import SavedDatasetStorage
 from feast.value_type import ValueType
 
 
-@typechecked
 class RedshiftSource(DataSource):
     """A RedshiftSource object defines a data source that a RedshiftOfflineStore class can use."""
 
     def source_type(self) -> DataSourceProto.SourceType.ValueType:
         return DataSourceProto.BATCH_REDSHIFT
 
+    @typechecked
     def __init__(
         self,
         *,

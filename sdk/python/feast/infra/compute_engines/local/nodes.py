@@ -25,6 +25,7 @@ from feast.infra.compute_engines.utils import (
     infer_entity_timestamp_column,
     write_rows_to_online_store,
 )
+from feast.infra.offline_stores.offline_utils import resolve_offline_write_view
 from feast.utils import _convert_arrow_to_proto
 
 logger = logging.getLogger(__name__)
@@ -476,7 +477,7 @@ class LocalOutputNode(LocalNode):
             offline_store = context.offline_store
             offline_store.offline_write_batch(
                 config=context.repo_config,
-                feature_view=self.feature_view,
+                feature_view=resolve_offline_write_view(self.feature_view),
                 table=input_table,
                 progress=lambda x: None,
             )
