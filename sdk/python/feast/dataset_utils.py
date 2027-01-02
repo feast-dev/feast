@@ -6,7 +6,21 @@ entity DataFrames from inline input and to resolve storage backend classes.
 """
 
 import importlib
-from typing import List, Optional, Union
+from typing import (
+    TYPE_CHECKING,
+    Collection,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Union,
+)
+
+from feast.types import String
+
+if TYPE_CHECKING:
+    from feast.feature_view import FeatureView
+    from feast.on_demand_feature_view import OnDemandFeatureView
 
 
 def coerce_value(val: str) -> Union[int, float, str]:
@@ -20,6 +34,23 @@ def coerce_value(val: str) -> Union[int, float, str]:
     except ValueError:
         pass
     return val
+
+
+def get_string_columns(
+    feature_views: Iterable["FeatureView"],
+    on_demand_feature_views: Iterable["OnDemandFeatureView"],
+) -> Set[str]:
+    """Names of the string join keys and request fields these views read."""
+    names = {
+        view.projection.join_key_map.get(column.name, column.name)
+        for view in feature_views
+        for column in view.entity_columns
+        if column.dtype == String
+    }
+    for view in on_demand_feature_views:
+        for source in view.source_request_sources.values():
+            names.update(f.name for f in source.schema if f.dtype == String)
+    return names
 
 
 def build_saved_dataset_storage(
@@ -122,6 +153,7 @@ def build_entity_df_from_inline(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     extra_columns: Optional[str] = None,
+    string_columns: Collection[str] = (),
 ):
     """Build a pandas DataFrame from inline entity key values and optional time range.
 
@@ -132,6 +164,8 @@ def build_entity_df_from_inline(
         end_date: Optional ISO end date for event_timestamp range.
         extra_columns: Optional newline-separated "col=value" pairs to add as
             constant columns (used for ODFV request-data inputs).
+        string_columns: Columns whose values stay strings even when they look
+            like numbers, so that a string key such as "00123" is not read as 123.
 
     Returns:
         pandas DataFrame with entity columns and event_timestamp.
@@ -141,6 +175,9 @@ def build_entity_df_from_inline(
     """
     import pandas as pd
 
+    def parse(column: str, val: str) -> Union[int, float, str]:
+        return val if column in string_columns else coerce_value(val)
+
     values_str = entity_values.strip()
     rows: list = []
 
@@ -149,14 +186,14 @@ def build_entity_df_from_inline(
             v.strip() for v in values_str.replace("\n", ",").split(",") if v.strip()
         ]
         for val in raw_vals:
-            rows.append({entity_keys[0]: coerce_value(val)})
+            rows.append({entity_keys[0]: parse(entity_keys[0], val)})
     else:
         lines = [line.strip() for line in values_str.split("\n") if line.strip()]
         for line in lines:
             parts = [v.strip() for v in line.split(",")]
             row = {}
             for i, key in enumerate(entity_keys):
-                row[key] = coerce_value(parts[i]) if i < len(parts) else None
+                row[key] = parse(key, parts[i]) if i < len(parts) else None
             rows.append(row)
 
     if not rows:
@@ -186,6 +223,6 @@ def build_entity_df_from_inline(
                 col_name = col_name.strip()
                 col_value = col_value.strip()
                 if col_name:
-                    entity_df[col_name] = coerce_value(col_value)
+                    entity_df[col_name] = parse(col_name, col_value)
 
     return entity_df
