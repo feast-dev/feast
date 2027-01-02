@@ -14,6 +14,7 @@
 
 import math
 
+import pandas as pd
 import pyarrow as pa
 import pytest
 
@@ -40,6 +41,54 @@ def _response(feature_name, values, feature_types=None):
     for v in values:
         vector.values.append(v)
     return OnlineResponse(resp, feature_types=feature_types)
+
+
+@pytest.mark.parametrize("number", [2**53 + 1, -(2**53 + 1), 2**63 - 1])
+@pytest.mark.parametrize("missing_first", [False, True])
+def test_to_df_preserves_large_integers_with_missing_rows(
+    number: int, missing_first: bool
+) -> None:
+    values = [Value(int64_val=number), Value()]
+    if missing_first:
+        values.reverse()
+    response = _response("ref", values, {"ref": ValueType.INT64})
+
+    column = response.to_df()["ref"]
+
+    assert int(column.dropna().iloc[0]) == number
+    assert column.isna().tolist() == [missing_first, not missing_first]
+
+
+def test_to_df_preserves_large_integers_without_type_metadata() -> None:
+    response = _response("ref", [Value(), Value(int64_val=2**53 + 1)])
+    for seconds in (0, 123):
+        response.proto.results[0].event_timestamps.add(seconds=seconds)
+
+    frame = response.to_df(include_event_timestamps=True)
+
+    assert int(frame["ref"].iloc[1]) == 2**53 + 1
+    assert frame["ref__ts"].tolist() == [0, 123]
+
+
+def test_to_df_keeps_inferred_types_for_other_columns() -> None:
+    proto = GetOnlineFeaturesResponse()
+    proto.metadata.feature_names.val.extend(["id", "count", "score", "flag"])
+    proto.results.add().values.extend([Value(int64_val=2**53 + 1), Value(int64_val=2)])
+    proto.results.add().values.extend([Value(int64_val=1), Value()])
+    proto.results.add().values.extend([Value(double_val=0.5), Value()])
+    proto.results.add().values.extend([Value(bool_val=True), Value()])
+    response = OnlineResponse(proto)
+    pd.testing.assert_frame_equal(response.to_df(), pd.DataFrame(response.to_dict()))
+
+
+@pytest.mark.parametrize("other", ["true", "0.5", str(2**63)])
+def test_to_df_leaves_mixed_or_out_of_range_json_to_pandas(other: str) -> None:
+    response = _response(
+        "data",
+        [Value(json_val=str(2**53 + 1)), Value(json_val=other), Value()],
+    )
+
+    pd.testing.assert_frame_equal(response.to_df(), pd.DataFrame(response.to_dict()))
 
 
 def _export_columns(
