@@ -1,54 +1,64 @@
-from typing import List
-
+import pandas as pd
 import pytest
 
-from feast.feature_store import FeastObject
-from tests.universal.feature_repos.repo_configuration import (
+from tests.universal.feature_repos.integration_test_repo_config import (
     IntegrationTestRepoConfig,
+)
+from tests.universal.feature_repos.repo_configuration import (
     construct_test_environment,
     construct_universal_feature_views,
+    construct_universal_test_data,
 )
-from tests.universal.feature_repos.universal.entities import customer, driver
-
-# TODO: Allow integration tests to run using different credentials.
-
-
-@pytest.mark.skip(
-    reason="No way to run this test today. Credentials conflict with real AWS credentials in CI"
+from tests.universal.feature_repos.universal.data_sources.file import (
+    S3FileDataSourceCreator,
 )
-def test_registration_and_retrieval_from_custom_s3_endpoint(
-    universal_data_sources,
-):
-    config = IntegrationTestRepoConfig(
-        offline_store_creator="tests.universal.feature_repos.universal.data_sources.file.S3FileDataSourceCreator"
+from tests.universal.feature_repos.universal.entities import (
+    customer,
+    driver,
+    location,
+)
+
+
+@pytest.fixture
+def s3_environment(monkeypatch, worker_id):
+    # Use the MinIO credentials for this test only. The nightly run has real AWS
+    # credentials in the environment, which MinIO would reject.
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", S3FileDataSourceCreator.access_key)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", S3FileDataSourceCreator.secret)
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+    monkeypatch.delenv("AWS_SECURITY_TOKEN", raising=False)  # older name, still read
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+    environment = construct_test_environment(
+        IntegrationTestRepoConfig(offline_store_creator=S3FileDataSourceCreator),
+        fixture_request=None,
+        worker_id=worker_id,
     )
-    import os
+    try:
+        environment.setup()
+        yield environment
+    finally:
+        environment.teardown()
 
-    if "AWS_ACCESS_KEY_ID" in os.environ:
-        raise Exception(
-            "AWS_ACCESS_KEY_ID has already been set in the environment. Setting it again may cause a conflict. "
-            "It may be better to deduplicate AWS configuration or use sub-processes for isolation"
-        )
 
-    os.environ["AWS_ACCESS_KEY_ID"] = "AKIAIOSFODNN7EXAMPLE"
-    os.environ["AWS_SECRET_ACCESS_KEY"] = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+def test_registration_and_retrieval_from_custom_s3_endpoint(s3_environment):
+    fs = s3_environment.feature_store
+    _, _, data_sources = construct_universal_test_data(s3_environment)
+    feature_views = construct_universal_feature_views(data_sources)
 
-    with construct_test_environment(config) as environment:
-        fs = environment.feature_store
+    fs.apply([driver(), customer(), location(), *feature_views.values()])
+    fs.materialize(s3_environment.start_date, s3_environment.end_date)
 
-        entities, datasets, data_sources = universal_data_sources
-        feature_views = construct_universal_feature_views(data_sources)
+    features = ["driver_stats:conv_rate"]
+    online = fs.get_online_features(
+        features=features, entity_rows=[{"driver_id": 5001}]
+    ).to_dict()
+    historical = fs.get_historical_features(
+        entity_df=pd.DataFrame(
+            {"driver_id": [5001], "event_timestamp": [s3_environment.end_date]}
+        ),
+        features=features,
+    ).to_df()
 
-        feast_objects: List[FeastObject] = []
-        feast_objects.extend(feature_views.values())
-        feast_objects.extend([driver(), customer()])
-        fs.apply(feast_objects)
-        fs.materialize(environment.start_date, environment.end_date)
-
-        out = fs.get_online_features(
-            features=["driver_stats:conv_rate"], entity_rows=[{"driver_id": 5001}]
-        ).to_dict()
-        assert out["conv_rate"][0] is not None
-
-    del os.environ["AWS_ACCESS_KEY_ID"]
-    del os.environ["AWS_SECRET_ACCESS_KEY"]
+    assert online["conv_rate"][0] is not None
+    assert online["conv_rate"][0] == pytest.approx(historical["conv_rate"][0])
