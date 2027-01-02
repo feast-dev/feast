@@ -373,6 +373,15 @@ class TestLanceFormat:
         assert lance_format.is_pinned is True
         assert lance_format.properties["lance.tag"] == "candidate"
 
+    def test_lance_pins_do_not_leak_between_formats(self):
+        defaults = {"storage.block_size": "8192"}
+        versioned = LanceFormat(version=3, properties=defaults)
+        tagged = LanceFormat(tag="candidate", properties=defaults)
+
+        assert defaults == {"storage.block_size": "8192"}
+        assert versioned.properties == {**defaults, "lance.version": "3"}
+        assert tagged.properties == {**defaults, "lance.tag": "candidate"}
+
     def test_lance_rejects_version_below_one(self):
         """Lance versions start at 1, and the proto treats 0 as unset."""
         with pytest.raises(ValueError, match="version must be >= 1"):

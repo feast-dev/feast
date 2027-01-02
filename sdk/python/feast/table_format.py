@@ -63,7 +63,7 @@ class TableFormat(ABC):
         self, format_type: TableFormatType, properties: Optional[Dict[str, str]] = None
     ):
         self.format_type = format_type
-        self.properties = properties or {}
+        self.properties = dict(properties) if properties is not None else {}
 
     @abstractmethod
     def to_dict(self) -> Dict:
