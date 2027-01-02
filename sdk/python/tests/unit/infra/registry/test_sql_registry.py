@@ -23,6 +23,7 @@ import dill
 import pytest
 
 from feast import Field
+from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import PushSource
 from feast.entity import Entity
 from feast.errors import (
@@ -865,3 +866,54 @@ def test_apply_feature_view_keeps_state_when_applied_without_one(sqlite_registry
 
     assert stored().enabled is True
     assert stored().state == FeatureViewState.GENERATED
+
+
+def test_reapply_batch_feature_view_keeps_materialization_intervals(
+    sqlite_registry: SqlRegistry,
+) -> None:
+    entity = Entity(name="driver", join_keys=["driver_id"])
+    file_source = FileSource(
+        name="source", path="data.parquet", timestamp_field="event_timestamp"
+    )
+
+    def apply(udf_string: str) -> None:
+        view = BatchFeatureView(
+            name="batch_view",
+            entities=[entity],
+            ttl=timedelta(days=1),
+            schema=[Field(name="conv_rate", dtype=Float32)],
+            source=file_source,
+            mode="pandas",
+            udf=lambda df: df,
+            udf_string=udf_string,
+        )
+        sqlite_registry.apply_feature_view(view, "test_project")
+
+    def stored() -> BatchFeatureView:
+        view = sqlite_registry.get_feature_view(
+            "batch_view", "test_project", allow_cache=False
+        )
+        assert isinstance(view, BatchFeatureView)
+        return view
+
+    def stored_udf_string() -> str:
+        transformation = stored().feature_transformation
+        assert transformation is not None
+        return transformation.udf_string
+
+    apply("first")
+    apply("second")
+    assert stored_udf_string() == "second"
+
+    created_timestamp = stored().created_timestamp
+    interval = (
+        datetime(2026, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 1, 2, tzinfo=timezone.utc),
+    )
+    sqlite_registry.apply_materialization(stored(), "test_project", *interval)
+
+    for udf_string in ("second", "third"):
+        apply(udf_string)
+        assert stored().materialization_intervals == [interval]
+        assert stored().created_timestamp == created_timestamp
+        assert stored_udf_string() == udf_string

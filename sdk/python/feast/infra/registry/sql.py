@@ -48,6 +48,7 @@ from sqlalchemy.exc import IntegrityError
 
 from feast import utils
 from feast.base_feature_view import BaseFeatureView
+from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import DataSource
 from feast.entity import Entity
 from feast.errors import (
@@ -2459,10 +2460,14 @@ class SqlRegistry(CachingRegistry):
                     if deserialized_proto is not None:
                         # Check if the object has actually changed (same as feature views)
                         existing_obj = type(obj).from_proto(deserialized_proto)
-                        # __eq__ ignores `enabled`, so compare it separately
-                        unchanged = existing_obj == obj and getattr(
-                            existing_obj, "enabled", None
-                        ) == getattr(obj, "enabled", None)
+                        # __eq__ ignores `enabled`, so compare it separately. It also
+                        # ignores the UDF of a batch feature view, so always store those
+                        unchanged = (
+                            existing_obj == obj
+                            and getattr(existing_obj, "enabled", None)
+                            == getattr(obj, "enabled", None)
+                            and not isinstance(obj, BatchFeatureView)
+                        )
                         if unchanged:
                             # Proto unchanged — still heal denormalized SQL columns.
                             if not extra_values or all(

@@ -22,6 +22,7 @@ from google.protobuf.json_format import MessageToJson
 from google.protobuf.message import Message
 
 from feast.base_feature_view import BaseFeatureView
+from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import DataSource
 from feast.entity import Entity
 from feast.errors import (
@@ -1326,7 +1327,7 @@ class BaseRegistry(ABC):
             return EntityProto.FromString(serialized_proto)
         if feast_obj_type == SavedDataset:
             return SavedDatasetProto.FromString(serialized_proto)
-        if feast_obj_type == FeatureView:
+        if feast_obj_type in (FeatureView, BatchFeatureView):
             return FeatureViewProto.FromString(serialized_proto)
         if feast_obj_type == StreamFeatureView:
             return StreamFeatureViewProto.FromString(serialized_proto)
