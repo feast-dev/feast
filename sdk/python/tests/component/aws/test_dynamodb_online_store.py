@@ -1,9 +1,9 @@
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import boto3
 import pytest
@@ -527,6 +527,242 @@ def test_online_write_batch_keeps_latest_row_per_entity(
     assert features["trips"].int64_val == 20
     assert event_ts == newer
     assert sum(progress_calls) == len(data)
+
+
+def _write_row(entity_key, event_ts, trips):
+    return (
+        entity_key,
+        {"trips": ValueProto(int64_val=trips)},
+        event_ts,
+        None,
+    )
+
+
+@mock_dynamodb
+def test_online_write_batch_does_not_overwrite_newer_value(
+    repo_config, dynamodb_online_store
+):
+    db_table_name = f"{TABLE_NAME}_stale_write_guard"
+    create_test_table(PROJECT, db_table_name, REGION)
+    table = MockFeatureView(name=db_table_name)
+    entity_key = _create_entity_key("1")
+    newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, newer, 10)], None
+    )
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, older, 5)], None
+    )
+
+    [(event_ts, features)] = dynamodb_online_store.online_read(
+        repo_config, table, [entity_key]
+    )
+    assert features["trips"].int64_val == 10
+    assert event_ts == newer
+
+
+@mock_dynamodb
+def test_online_write_batch_overwrites_with_equal_or_newer_timestamp(
+    repo_config, dynamodb_online_store
+):
+    db_table_name = f"{TABLE_NAME}_newer_write_overwrites"
+    create_test_table(PROJECT, db_table_name, REGION)
+    table = MockFeatureView(name=db_table_name)
+    entity_key = _create_entity_key("1")
+    older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, older, 1)], None
+    )
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, newer, 10)], None
+    )
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, newer, 11)], None
+    )
+
+    [(event_ts, features)] = dynamodb_online_store.online_read(
+        repo_config, table, [entity_key]
+    )
+    assert features["trips"].int64_val == 11
+    assert event_ts == newer
+
+
+@mock_dynamodb
+def test_online_write_batch_compares_instants_across_timezones(
+    repo_config, dynamodb_online_store
+):
+    db_table_name = f"{TABLE_NAME}_timezone_offsets"
+    create_test_table(PROJECT, db_table_name, REGION)
+    table = MockFeatureView(name=db_table_name)
+    entity_key = _create_entity_key("1")
+    noon_utc = datetime(2024, 1, 1, 12, tzinfo=timezone.utc)
+    # 12:00 UTC is also 07:00 at UTC-5.
+    same_instant_elsewhere = datetime(
+        2024, 1, 1, 7, tzinfo=timezone(timedelta(hours=-5))
+    )
+    # 06:00 at UTC-5 is 11:00 UTC.
+    older_elsewhere = datetime(2024, 1, 1, 6, tzinfo=timezone(timedelta(hours=-5)))
+
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, noon_utc, 10)], None
+    )
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, same_instant_elsewhere, 20)], None
+    )
+    dynamodb_online_store.online_write_batch(
+        repo_config, table, [_write_row(entity_key, older_elsewhere, 1)], None
+    )
+
+    [(event_ts, features)] = dynamodb_online_store.online_read(
+        repo_config, table, [entity_key]
+    )
+    assert features["trips"].int64_val == 20
+    assert event_ts == same_instant_elsewhere
+
+
+class _AsyncDynamoClient:
+    """Delegates async client calls to a sync boto3 client under moto."""
+
+    def __init__(self, client):
+        self._client = client
+
+    async def get_item(self, **kwargs):
+        return self._client.get_item(**kwargs)
+
+    async def put_item(self, **kwargs):
+        return self._client.put_item(**kwargs)
+
+    async def update_item(self, **kwargs):
+        return self._client.update_item(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_online_write_batch_async_does_not_overwrite_newer_value(
+    repo_config, dynamodb_online_store
+):
+    with mock_dynamodb():
+        db_table_name = f"{TABLE_NAME}_async_stale_write_guard"
+        create_test_table(PROJECT, db_table_name, REGION)
+        table = MockFeatureView(name=db_table_name)
+        entity_key = _create_entity_key("1")
+        newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        store = DynamoDBOnlineStore()
+        async_client = _AsyncDynamoClient(boto3.client("dynamodb", region_name=REGION))
+        store._get_aiodynamodb_client = AsyncMock(return_value=async_client)
+
+        await store.online_write_batch_async(
+            repo_config, table, [_write_row(entity_key, newer, 10)], None
+        )
+        await store.online_write_batch_async(
+            repo_config, table, [_write_row(entity_key, older, 5)], None
+        )
+
+        [(event_ts, features)] = dynamodb_online_store.online_read(
+            repo_config, table, [entity_key]
+        )
+        assert features["trips"].int64_val == 10
+        assert event_ts == newer
+
+
+@mock_dynamodb
+def test_update_online_store_does_not_apply_older_event(
+    repo_config, dynamodb_online_store
+):
+    db_table_name = f"{TABLE_NAME}_stale_update_guard"
+    create_test_table(PROJECT, db_table_name, REGION)
+    table = MockFeatureView(name=db_table_name)
+    entity_key = _create_entity_key("1")
+    newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    dynamodb_online_store.online_write_batch(
+        repo_config,
+        table,
+        [
+            (
+                entity_key,
+                {"transactions": _create_string_list_value(["tx1"])},
+                newer,
+                None,
+            )
+        ],
+        None,
+    )
+    dynamodb_online_store.update_online_store(
+        repo_config,
+        table,
+        [
+            (
+                entity_key,
+                {"transactions": _create_string_list_value(["tx2"])},
+                older,
+                None,
+            )
+        ],
+        {"transactions": "list_append(transactions, :new_val)"},
+        None,
+    )
+
+    [(event_ts, features)] = dynamodb_online_store.online_read(
+        repo_config, table, [entity_key]
+    )
+    assert _extract_string_list(features["transactions"]) == ["tx1"]
+    assert event_ts == newer
+
+
+@pytest.mark.asyncio
+async def test_update_online_store_async_does_not_apply_older_event(
+    repo_config, dynamodb_online_store
+):
+    with mock_dynamodb():
+        db_table_name = f"{TABLE_NAME}_async_stale_update_guard"
+        create_test_table(PROJECT, db_table_name, REGION)
+        table = MockFeatureView(name=db_table_name)
+        entity_key = _create_entity_key("1")
+        newer = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        older = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        store = DynamoDBOnlineStore()
+        async_client = _AsyncDynamoClient(boto3.client("dynamodb", region_name=REGION))
+        store._get_aiodynamodb_client = AsyncMock(return_value=async_client)
+
+        dynamodb_online_store.online_write_batch(
+            repo_config,
+            table,
+            [
+                (
+                    entity_key,
+                    {"transactions": _create_string_list_value(["tx1"])},
+                    newer,
+                    None,
+                )
+            ],
+            None,
+        )
+        await store.update_online_store_async(
+            repo_config,
+            table,
+            [
+                (
+                    entity_key,
+                    {"transactions": _create_string_list_value(["tx2"])},
+                    older,
+                    None,
+                )
+            ],
+            {"transactions": "list_append(transactions, :new_val)"},
+            None,
+        )
+
+        [(event_ts, features)] = dynamodb_online_store.online_read(
+            repo_config, table, [entity_key]
+        )
+        assert _extract_string_list(features["transactions"]) == ["tx1"]
+        assert event_ts == newer
 
 
 @mock_dynamodb
