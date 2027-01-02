@@ -767,8 +767,10 @@ class OfflineServer(fl.FlightServerBase):
         data_source = _resolve_authorized_data_source(self.store, command)
         logger.debug(f"Fetching table columns metadata from {data_source.name}")
 
-        column_names_and_types = data_source.get_table_column_names_and_types(
-            self.store.config
+        column_names_and_types = (
+            self.offline_store.get_table_column_names_and_types_from_data_source(
+                self.store.config, data_source
+            )
         )
 
         column_names, types = zip(*column_names_and_types)

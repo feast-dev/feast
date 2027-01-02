@@ -94,6 +94,21 @@ class HybridOfflineStore(OfflineStore):
             raise ValueError(f"Unsupported DataSource type: {source_type}")
         return self.offline_stores[store_key]
 
+    def _get_config_for_source(
+        self, data_source: Optional[DataSource], config: RepoConfig
+    ) -> RepoConfig:
+        """Return a copy of the config with the settings of the store for the source."""
+        assert data_source is not None
+        store_key = self.get_source_key_from_type(data_source.source_type())
+        source_config = config.model_copy()
+        for store_cfg in config.offline_store.offline_stores:
+            if get_offline_store_type(store_cfg.type) == store_key:
+                config_cls = get_offline_config_from_type(store_cfg.type)
+                source_config.offline_config = config_cls(**store_cfg.conf)
+                # Read again from offline_config on the next access.
+                source_config._offline_store = None
+        return source_config
+
     @staticmethod
     def get_historical_features(
         config: RepoConfig,
@@ -127,7 +142,7 @@ class HybridOfflineStore(OfflineStore):
         if kwargs.get("filter_by_created_timestamp"):
             store.ensure_filter_by_created_timestamp_supported()
         return store.get_historical_features(
-            config,
+            HybridOfflineStore()._get_config_for_source(data_source, config),
             feature_views,
             feature_refs,
             entity_df,
@@ -150,7 +165,7 @@ class HybridOfflineStore(OfflineStore):
     ) -> RetrievalJob:
         store = HybridOfflineStore()._get_offline_store_for_source(data_source, config)
         return store.pull_latest_from_table_or_query(
-            config,
+            HybridOfflineStore()._get_config_for_source(data_source, config),
             data_source,
             join_key_columns,
             feature_name_columns,
@@ -173,7 +188,7 @@ class HybridOfflineStore(OfflineStore):
     ) -> RetrievalJob:
         store = HybridOfflineStore()._get_offline_store_for_source(data_source, config)
         return store.pull_all_from_table_or_query(
-            config,
+            HybridOfflineStore()._get_config_for_source(data_source, config),
             data_source,
             join_key_columns,
             feature_name_columns,
@@ -206,7 +221,14 @@ class HybridOfflineStore(OfflineStore):
         store = HybridOfflineStore()._get_offline_store_for_feature_view(
             feature_view, config
         )
-        return store.offline_write_batch(config, feature_view, table, progress)
+        return store.offline_write_batch(
+            HybridOfflineStore()._get_config_for_source(
+                feature_view.batch_source, config
+            ),
+            feature_view,
+            table,
+            progress,
+        )
 
     def validate_data_source(
         self,
@@ -214,7 +236,9 @@ class HybridOfflineStore(OfflineStore):
         data_source: DataSource,
     ):
         store = self._get_offline_store_for_source(data_source, config)
-        return store.validate_data_source(config, data_source)
+        return store.validate_data_source(
+            self._get_config_for_source(data_source, config), data_source
+        )
 
     def get_table_column_names_and_types_from_data_source(
         self,
@@ -223,5 +247,5 @@ class HybridOfflineStore(OfflineStore):
     ) -> Iterable[Tuple[str, str]]:
         store = self._get_offline_store_for_source(data_source, config)
         return store.get_table_column_names_and_types_from_data_source(
-            config, data_source
+            self._get_config_for_source(data_source, config), data_source
         )

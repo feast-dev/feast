@@ -1269,12 +1269,13 @@ project: my_feature_repo
 registry: data/registry.db
 provider: local
 offline_store:
-  type: hybrid_offline_store.HybridOfflineStore
+  type: hybrid
   offline_stores:
     - type: spark
       conf:
-        spark_master: local[*]
-        spark_app_name: feast_spark_app
+        spark_conf:
+          spark.master: local[*]
+          spark.app.name: feast_spark_app
     - type: redshift
       conf:
         cluster_id: my-redshift-cluster
@@ -1295,7 +1296,12 @@ from feast.infra.offline_stores.redshift_source import RedshiftSource
 user_features = FeatureView(
     name="user_features",
     entities=[user_entity],
-    source=SparkSource(path="s3://bucket/user_features"),  # Routes to Spark
+    source=SparkSource(                                    # Routes to Spark
+        name="user_features",
+        path="s3://bucket/user_features",
+        file_format="parquet",
+        timestamp_field="event_ts",
+    ),
 )
 
 activity_features = FeatureView(
@@ -1309,7 +1315,7 @@ activity_features = FeatureView(
 ```
 
 {% hint style="warning" %}
-**Hybrid offline store constraint:** `get_historical_features` requires all requested feature views to share the same `batch_source` type within a single call. You cannot join features across different offline engines in one retrieval request.
+**Hybrid offline store constraint:** `get_historical_features` requires all requested feature views to share the same `batch_source` within a single call. You cannot join features from different tables or offline engines in one retrieval request.
 {% endhint %}
 
 ---

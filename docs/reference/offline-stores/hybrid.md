@@ -22,9 +22,10 @@ offline_store:
   offline_stores:
     - type: spark
       conf:
-        spark_master: local[*]
-        spark_app_name: feast_spark_app
-    - type: snowflake
+        spark_conf:
+          spark.master: local[*]
+          spark.app.name: feast_spark_app
+    - type: snowflake.offline
       conf:
         account: my_snowflake_account
         user: feast_user
@@ -79,12 +80,15 @@ feature_view2 = FeatureView(
 Then you can use materialize API to materialize the data from the specified offline store based on the `batch_source` of the FeatureView.
 
 ```python
+from datetime import datetime
+
 from feast import FeatureStore
+
 store = FeatureStore(repo_path=".")
 store.materialize(
-    start_date="2025-01-01",
-    end_date="2025-07-31",
-    feature_views=[feature_view1, feature_view2],
+    start_date=datetime(2025, 1, 1),
+    end_date=datetime(2025, 7, 31),
+    feature_views=["user_features", "user_activity"],
 )
 ```
 
@@ -100,10 +104,13 @@ project: my_feature_repo
 registry: data/registry.db
 provider: local
 offline_store:
-  type: hybrid_offline_store.HybridOfflineStore
+  type: hybrid
   offline_stores:
     - type: snowflake.offline
+      conf:
+        database: feast_database
     - type: bigquery
+      conf: {}
 ```
 {% endcode %}
 
@@ -118,7 +125,7 @@ entity = Entity(name="user_id", value_type=ValueType.INT64, join_keys=["user_id"
 # Snowflake source with credentials from a Kubernetes Secret
 feature_view1 = FeatureView(
     name="user_features",
-    entities=["user_id"],
+    entities=[entity],
     ttl=None,
     source=SnowflakeSource(
         table="USER_FEATURES",
@@ -135,7 +142,7 @@ feature_view1 = FeatureView(
 # BigQuery source with credentials from a Kubernetes Secret
 feature_view2 = FeatureView(
     name="user_activity",
-    entities=["user_id"],
+    entities=[entity],
     ttl=None,
     source=BigQuerySource(
         table="my_project.dataset.user_activity",

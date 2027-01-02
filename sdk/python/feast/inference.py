@@ -35,7 +35,7 @@ def _infer_column_value_type(
 
 
 def update_data_sources_with_inferred_event_timestamp_col(
-    data_sources: List[DataSource], config: RepoConfig
+    provider: Provider, data_sources: List[DataSource], config: RepoConfig
 ) -> None:
     ERROR_MSG_PREFIX = "Unable to infer DataSource timestamp_field"
     for data_source in data_sources:
@@ -89,7 +89,9 @@ def update_data_sources_with_inferred_event_timestamp_col(
             for (
                 col_name,
                 col_datatype,
-            ) in data_source.get_table_column_names_and_types(config):
+            ) in provider.get_table_column_names_and_types_from_data_source(
+                config, data_source
+            ):
                 if re.match(ts_column_type_regex_pattern, col_datatype):
                     timestamp_fields.append(col_name)
 
@@ -231,7 +233,7 @@ def _infer_features_and_entities(
     """
     if isinstance(fv, OnDemandFeatureView):
         return _infer_on_demand_features_and_entities(
-            fv, join_keys, run_inference_for_features, config
+            provider, fv, join_keys, run_inference_for_features, config
         )
 
     if fv.batch_source is None:
@@ -288,6 +290,7 @@ def _infer_features_and_entities(
 
 
 def _infer_on_demand_features_and_entities(
+    provider: Provider,
     fv: OnDemandFeatureView,
     join_keys: Set[Optional[str]],
     run_inference_for_features,
@@ -320,8 +323,10 @@ def _infer_on_demand_features_and_entities(
                 columns_to_exclude.remove(mapped_col)
                 columns_to_exclude.add(original_col)
 
-        table_column_names_and_types = batch_source.get_table_column_names_and_types(
-            config
+        table_column_names_and_types = (
+            provider.get_table_column_names_and_types_from_data_source(
+                config, batch_source
+            )
         )
         batch_field_mapping = getattr(batch_source, "field_mapping", {})
 
