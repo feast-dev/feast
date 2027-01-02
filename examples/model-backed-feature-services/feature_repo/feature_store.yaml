@@ -1,0 +1,15 @@
+project: fraud_demo
+provider: local
+registry:
+  path: data/registry.db
+  cache_ttl_seconds: 1
+online_store:
+  type: sqlite
+  path: data/online.db
+entity_key_serialization_version: 3
+mlflow:
+  enabled: true
+  tracking_uri: ${DEMO_MLFLOW_URI}
+auth:
+  type: oidc
+  auth_discovery_url: ${DEMO_IDP_URL}/.well-known/openid-configuration

@@ -205,12 +205,12 @@ There are two sets of tests you can run:
 #### Local integration tests
 For this approach of running tests, you'll need to have docker set up locally: [Get Docker](https://docs.docker.com/get-docker/)
 
-It leverages a file based offline store to test against emulated versions of Datastore, DynamoDB, and Redis, using ephemeral containers.
+It runs the shared tests against a file based offline store and SQLite, plus the tests for services such as the feature server. It needs no cloud credentials.
 
 These tests create new temporary tables / datasets locally only, and they are cleaned up. when the containers are torn down.
 
 ```sh
-make test-python-integration-local
+make test-python-integration
 ```
 
 #### (Advanced) Full integration tests
@@ -311,7 +311,7 @@ export AWS_REGISTRY_PATH='[your aws registry path]'
   ```
 7. Once everything is setup, running snowflake integration tests should pass without failures.
 
-Note that for Snowflake / GCP / AWS, running `make test-python-integration`  will create new temporary tables / datasets in your cloud storage tables.
+To run one provider's tests, use `make test-python-snowflake-integration`, `make test-python-gcp-integration` or `make test-python-aws-integration`. These create new temporary tables / datasets in your cloud account.
 
 #### (Advanced) Running specific provider tests or running your test against specific online or offline stores
 
@@ -323,30 +323,24 @@ Note that for Snowflake / GCP / AWS, running `make test-python-integration`  wil
 def test_feature_get_online_features_types_match():
 ```
 
-2. You can also filter tests to run by using pytest's cli filtering. Instead of using the make commands to test Feast, you can filter tests by name with the `-k` parameter. The parametrized integration tests are all uniquely identified by their provider and online store so the `-k` option can select only the tests that you need to run. For example, to run only Redshift related tests, you can use the following command:
+2. Each backend has its own pixi environment and tasks, defined in `pyproject.toml`. For example, to run the Redis tests:
 
 ```sh
-python -m pytest -n 8 --integration -k Redshift sdk/python/tests
+pixi run -e redis-tests test
 ```
 
-#### (Experimental) Run full integration tests against containerized services
-Test across clouds requires existing accounts on GCP / AWS / Snowflake, and may incur costs when using these services.
+To run only some of a backend's tests, filter one of its tasks by name with pytest's `-k` option:
 
-For this approach of running tests, you'll need to have docker set up locally: [Get Docker](https://docs.docker.com/get-docker/)
+```sh
+pixi run -e redis-tests test-online -k test_entity_ttl_online_store
+```
 
-It's possible to run some integration tests against emulated local versions of these services, using ephemeral containers.
-These tests create new temporary tables / datasets locally only, and they are cleaned up. when the containers are torn down.
+#### Run tests against containerized services
+Tests on GCP, AWS and Snowflake need existing accounts and may incur costs. Most other backends run in ephemeral containers, so they only need Docker: [Get Docker](https://docs.docker.com/get-docker/)
 
-The services with containerized replacements currently implemented are:
-- Datastore
-- DynamoDB
-- Redis
-- Trino
-- HBase
-- Postgres
-- Cassandra
-
-You can run `make test-python-integration-container` to run tests against the containerized versions of dependencies.
+* `make test-python-integration` runs the main integration tests.
+* `pixi run -e <backend>-tests test` runs the tests for one backend, such as `redis`, `postgres`, `mysql`, `cassandra` or `trino`.
+* `pixi run -e aws-tests test-local` and `pixi run -e gcp-tests test-local` run the AWS and GCP tests that work without credentials, using emulators for DynamoDB, Bigtable and Datastore.
 
 ### Contrib integration tests
 #### (Contrib) Running tests for Spark offline store

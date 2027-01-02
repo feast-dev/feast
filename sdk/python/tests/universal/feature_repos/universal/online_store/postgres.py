@@ -12,6 +12,8 @@ from tests.universal.feature_repos.universal.online_store_creator import (
 
 
 class PostgresOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         self.container = PostgresContainer(
@@ -30,6 +32,7 @@ class PostgresOnlineStoreCreator(OnlineStoreCreator):
             "password": "test!@#$%",
             "database": "test",
             "port": self.container.get_exposed_port(5432),
+            "sslmode": "disable",
         }
 
     def teardown(self):
@@ -37,6 +40,8 @@ class PostgresOnlineStoreCreator(OnlineStoreCreator):
 
 
 class PGVectorOnlineStoreCreator(OnlineStoreCreator):
+    reusable = True
+
     def __init__(self, project_name: str, **kwargs):
         super().__init__(project_name)
         script_directory = os.path.dirname(os.path.abspath(__file__))

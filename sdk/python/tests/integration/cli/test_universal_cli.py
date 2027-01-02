@@ -15,6 +15,7 @@ from tests.utils.cli_repo_creator import CliRunner, get_example_repo
 from tests.utils.e2e_test_validation import (
     NULLABLE_ONLINE_STORE_CONFIGS,
     make_feature_store_yaml,
+    validate_nullable_online_store,
 )
 
 
@@ -306,36 +307,6 @@ def test_odfv_apply() -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("test_nullable_online_store", NULLABLE_ONLINE_STORE_CONFIGS)
-def test_nullable_online_store(test_nullable_online_store) -> None:
-    project = f"test_nullable_online_store{str(uuid.uuid4()).replace('-', '')[:8]}"
-    runner = CliRunner()
-
-    with tempfile.TemporaryDirectory() as repo_dir_name:
-        try:
-            repo_path = Path(repo_dir_name)
-            feature_store_yaml = make_feature_store_yaml(
-                project,
-                repo_path,
-                test_nullable_online_store.offline_store_creator(project),
-                test_nullable_online_store.provider,
-                test_nullable_online_store.online_store,
-            )
-
-            repo_config = repo_path / "feature_store.yaml"
-
-            repo_config.write_text(dedent(feature_store_yaml))
-
-            repo_example = repo_path / "example.py"
-            repo_example.write_text(get_example_repo("empty_feature_repo.py"))
-
-            result = runner.run(["apply"], cwd=repo_path)
-            assertpy.assert_that(result.returncode).is_equal_to(0)
-            result = runner.run(["projects", "describe", project], cwd=repo_path)
-            assertpy.assert_that(result.returncode).is_equal_to(0)
-            result = runner.run(["projects", "current_project"], cwd=repo_path)
-            assertpy.assert_that(result.returncode).is_equal_to(0)
-            result = runner.run(["projects", "list"], cwd=repo_path)
-            assertpy.assert_that(result.returncode).is_equal_to(0)
-        finally:
-            runner.run(["teardown"], cwd=repo_path)
+@pytest.mark.parametrize("config", NULLABLE_ONLINE_STORE_CONFIGS)
+def test_nullable_online_store(config) -> None:
+    validate_nullable_online_store(config)

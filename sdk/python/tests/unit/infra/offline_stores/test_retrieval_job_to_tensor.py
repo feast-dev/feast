@@ -7,7 +7,12 @@ import pytest
 from feast.infra.offline_stores.offline_store import RetrievalJob, RetrievalMetadata
 from feast.on_demand_feature_view import OnDemandFeatureView
 
-torch = pytest.importorskip("torch")
+
+@pytest.fixture(scope="module", autouse=True)
+def load_torch() -> None:
+    """Import torch only where these tests run; it takes seconds to load."""
+    global torch
+    torch = pytest.importorskip("torch")
 
 
 class _TableRetrievalJob(RetrievalJob):

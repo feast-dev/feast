@@ -72,7 +72,6 @@ class _CacheEntry:
             self._timestamp = 0.0
 
 
-@typechecked
 class MlflowDatasetSource(DataSource):
     """Dual-mode Feast DataSource backed by MLflow.
 
@@ -113,6 +112,7 @@ class MlflowDatasetSource(DataSource):
     artifact_format: str
     tracking_uri: Optional[str]
 
+    @typechecked
     def __init__(
         self,
         *,

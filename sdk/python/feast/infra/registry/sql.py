@@ -266,8 +266,9 @@ catalog_collections = Table(
     Column("project_id", String(255), primary_key=True),
     Column("namespace", String(255), primary_key=True),
     Column("collection_name", String(255), primary_key=True),
-    Column("description", Text, nullable=False, server_default=""),
-    Column("properties_json", Text, nullable=False, server_default="{}"),
+    # No server_default: MySQL rejects defaults on TEXT columns. Every insert sets both.
+    Column("description", Text, nullable=False),
+    Column("properties_json", Text, nullable=False),
     Column("last_updated_timestamp", BigInteger, nullable=False),
 )
 
