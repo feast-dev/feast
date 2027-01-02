@@ -1,4 +1,5 @@
 import functools
+import inspect
 from abc import ABC
 from typing import Any, Callable, Dict, Optional, Union
 
@@ -15,6 +16,36 @@ from feast.transformation.factory import (
     get_transformation_class_from_type,
 )
 from feast.transformation.mode import TransformationMode
+
+
+def get_udf_source(udf: Any) -> str:
+    """Extract source code for a UDF callable, returning ``""`` if unavailable.
+
+    Prefers ``inspect.getsource`` because it resolves source via the code
+    object's filename and remains reliable when ``udf.__module__`` has been
+    rewritten to ``"__main__"`` (for example, by ``mainify``) or when ``udf``
+    is passed directly as a parameter to a Transformation or FeatureView class.
+    Falls back to ``dill.source.getsource`` for interactive/REPL-defined
+    callables, and returns ``""`` when no source is recoverable.
+
+    Also returns ``""`` for callables that their source alone cannot reproduce:
+    ``functools.partial`` objects, callable instances and functions wrapped with
+    ``functools.wraps``. ``resolve_udf`` prefers re-executing the source over the
+    original callable, so bound arguments, instance state or the wrapper would be
+    dropped silently.
+    """
+    if udf is None:
+        return ""
+    if isinstance(udf, str):
+        return udf
+    if not inspect.isfunction(udf) or hasattr(udf, "__wrapped__"):
+        return ""
+    for extractor in (inspect.getsource, dill.source.getsource):
+        try:
+            return extractor(udf)
+        except (OSError, TypeError, SyntaxError):
+            continue
+    return ""
 
 
 class Transformation(ABC):
@@ -36,7 +67,7 @@ class Transformation(ABC):
         cls,
         mode: Union[TransformationMode, str],
         udf: Callable[[Any], Any],
-        udf_string: str,
+        udf_string: Optional[str] = None,
         name: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
         description: str = "",
@@ -49,9 +80,8 @@ class Transformation(ABC):
         Args:
             mode: (required) The mode of the transformation. Choose one from TransformationMode.
             udf: (required) The user-defined transformation function.
-            udf_string: (required) The string representation of the udf. The dill get source doesn't
-            work for all cases when extracting the source code from the udf. So it's better to pass
-            the source code as a string.
+            udf_string: (optional) The string representation of the udf. When omitted, it is
+            inferred from ``udf`` via ``get_udf_source``.
             name: (optional) The name of the transformation.
             tags: (optional) Metadata tags for the transformation.
             description: (optional) A description of the transformation.
@@ -75,7 +105,7 @@ class Transformation(ABC):
         self,
         mode: Union[TransformationMode, str],
         udf: Callable[[Any], Any],
-        udf_string: str,
+        udf_string: Optional[str] = None,
         name: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
         description: str = "",
@@ -83,7 +113,7 @@ class Transformation(ABC):
     ):
         self.mode = mode
         self.udf = udf
-        self.udf_string = udf_string
+        self.udf_string = get_udf_source(udf) if udf_string is None else udf_string
         self.name = name or udf.__name__
         self.tags = tags or {}
         self.description = description
@@ -151,7 +181,7 @@ def transformation(
             obj.__module__ = "__main__"
 
     def decorator(user_function):
-        udf_string = dill.source.getsource(user_function)
+        udf_string = get_udf_source(user_function)
         mainify(user_function)
         transformation_obj = Transformation(
             mode=mode,

@@ -31,8 +31,6 @@ class FlinkTransformation(Transformation):
             return cast("FlinkTransformation", object.__new__(cls))
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
         return cast(
             "FlinkTransformation",
             super(FlinkTransformation, cls).__new__(
@@ -62,8 +60,6 @@ class FlinkTransformation(Transformation):
             return
         if udf is None:
             raise ValueError("udf parameter cannot be None")
-        if udf_string is None:
-            raise ValueError("udf_string parameter cannot be None")
         super().__init__(
             mode=TransformationMode.FLINK,
             udf=udf,
