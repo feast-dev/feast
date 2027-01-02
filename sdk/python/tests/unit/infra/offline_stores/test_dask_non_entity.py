@@ -553,3 +553,102 @@ class TestNonEntityRetrieval:
             trips_values = df["total_trips"].values
             # Should have 101 (latest within 1-day TTL)
             assert 101 in trips_values
+
+    @staticmethod
+    def _retrieve(tmp_path, *views):
+        """Retrieve one feature from each (feature, join keys, rows) for 2025-01-01."""
+        entities = {
+            name: Entity(name=name, join_keys=[name], value_type=ValueType.INT64)
+            for name in ("driver_id", "customer_id")
+        }
+        feature_views = []
+        for feature, join_keys, rows in views:
+            df = pd.DataFrame(
+                rows, columns=[*join_keys, "hour", feature], dtype="int64"
+            )
+            df["event_timestamp"] = pd.Timestamp(
+                "2025-01-01", tz="UTC"
+            ) + pd.to_timedelta(df.pop("hour"), unit="h")
+            path = str(tmp_path / f"{feature}.parquet")
+            df.to_parquet(path)
+            feature_views.append(
+                FeatureView(
+                    name=f"{feature}_fv",
+                    entities=[entities[key] for key in join_keys],
+                    schema=[
+                        Field(name=column, dtype=Int64)
+                        for column in [*join_keys, feature]
+                    ],
+                    source=FileSource(path=path, timestamp_field="event_timestamp"),
+                    ttl=timedelta(days=1),
+                )
+            )
+
+        return DaskOfflineStore.get_historical_features(
+            config=RepoConfig(
+                project="proj",
+                registry="unused",
+                provider="local",
+                offline_store=_mock_dask_offline_store_config(),
+            ),
+            feature_views=feature_views,
+            feature_refs=[f"{feature}_fv:{feature}" for feature, _, _ in views],
+            entity_df=None,
+            registry=MagicMock(),
+            project="proj",
+            start_date=datetime(2025, 1, 1, tzinfo=timezone.utc),
+            end_date=datetime(2025, 1, 2, tzinfo=timezone.utc),
+        ).to_df()
+
+    def test_multiple_feature_views_are_joined_on_the_entity(self, tmp_path):
+        """Each entity gets its own features, also when only one view has it"""
+        df = self._retrieve(
+            tmp_path,
+            ("age", ["driver_id"], [(1, 1, 31), (2, 5, 32), (3, 2, 33)]),
+            (
+                "trips",
+                ["driver_id"],
+                [(1, 1, 100), (1, 2, 101), (2, 3, 200), (4, 4, 400)],
+            ),
+        )
+
+        assert sorted(df.columns) == ["age", "driver_id", "event_timestamp", "trips"]
+        rows = df.sort_values("driver_id").fillna(-1)
+        assert rows["driver_id"].tolist() == [1, 2, 3, 4]
+        assert rows["age"].tolist() == [31, 32, 33, -1]
+        assert rows["trips"].tolist() == [101, 200, -1, 400]
+        assert set(df["event_timestamp"]) == {pd.Timestamp("2025-01-02", tz="UTC")}
+
+    def test_multiple_feature_views_are_joined_on_the_shared_entity(self, tmp_path):
+        """A view with one more entity is matched on the entity both views have"""
+        df = self._retrieve(
+            tmp_path,
+            ("age", ["driver_id"], [(1, 1, 31), (2, 5, 32)]),
+            (
+                "rides",
+                ["driver_id", "customer_id"],
+                [(1, 7, 1, 5), (1, 8, 2, 6), (2, 7, 3, 9)],
+            ),
+        )
+
+        rows = df.sort_values(["driver_id", "customer_id"])
+        assert rows[["driver_id", "customer_id", "age", "rides"]].values.tolist() == [
+            [1, 7, 31, 5],
+            [1, 8, 31, 6],
+            [2, 7, 32, 9],
+        ]
+
+    def test_feature_view_without_rows_adds_no_entity(self, tmp_path):
+        """A view with no data leaves its feature empty and adds no row"""
+        df = self._retrieve(
+            tmp_path,
+            ("age", ["driver_id"], [(1, 1, 31), (2, 5, 32)]),
+            ("trips", ["driver_id"], []),
+        )
+
+        rows = df.sort_values("driver_id")
+        assert rows["driver_id"].tolist() == [1, 2]
+        assert rows["age"].tolist() == [31, 32]
+        assert rows["trips"].isna().all()
+
+        assert self._retrieve(tmp_path, ("trips", ["driver_id"], [])).empty
