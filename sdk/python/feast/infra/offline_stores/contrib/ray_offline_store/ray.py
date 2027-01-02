@@ -17,6 +17,7 @@ from ray.data.context import DatasetContext, ShuffleStrategy
 from feast.data_format import DeltaFormat
 from feast.data_source import DataSource
 from feast.dataframe import DataFrameEngine, FeastDataFrame
+from feast.dqm.deprecation import warn_ge_validation_deprecated
 from feast.errors import (
     RequestDataNotFoundInEntityDfException,
     SavedDatasetLocationAlreadyExists,
@@ -1100,6 +1101,7 @@ class RayRetrievalJob(RetrievalJob):
                 self._cached_df = df
 
         if validation_reference:
+            warn_ge_validation_deprecated()
             try:
                 from feast.dqm.errors import ValidationFailed
 

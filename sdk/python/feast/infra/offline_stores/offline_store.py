@@ -34,9 +34,9 @@ from typing import (
 import pandas as pd
 import pyarrow
 
-from feast import flags_helper
 from feast.data_source import DataSource
 from feast.dataframe import DataFrameEngine, FeastDataFrame
+from feast.dqm.deprecation import warn_ge_validation_deprecated
 from feast.dqm.errors import ValidationFailed
 from feast.feature_logging import LoggingConfig, LoggingSource
 from feast.feature_view import FeatureView
@@ -118,7 +118,7 @@ class RetrievalJob(ABC):
         will be validated.
 
         Args:
-            validation_reference (optional): The validation to apply against the retrieved dataframe.
+            validation_reference (optional): Deprecated. The validation to apply against the retrieved dataframe.
             timeout (optional): The query timeout if applicable.
         """
         return (
@@ -140,7 +140,7 @@ class RetrievalJob(ABC):
         will be validated.
 
         Args:
-            validation_reference (optional): The validation to apply against the retrieved dataframe.
+            validation_reference (optional): Deprecated. The validation to apply against the retrieved dataframe.
             timeout (optional): The query timeout if applicable.
         """
         # Get Arrow table as before
@@ -182,7 +182,7 @@ class RetrievalJob(ABC):
         will be validated.
 
         Args:
-            validation_reference (optional): The validation to apply against the retrieved dataframe.
+            validation_reference (optional): Deprecated. The validation to apply against the retrieved dataframe.
             timeout (optional): The query timeout if applicable.
         """
         start_wall = time.monotonic()
@@ -268,13 +268,7 @@ class RetrievalJob(ABC):
                 features_table = features_table.drop_columns(unrequested_columns)
 
         if validation_reference:
-            if not flags_helper.is_test():
-                warnings.warn(
-                    "Dataset validation is an experimental feature. "
-                    "This API is unstable and it could and most probably will be changed in the future. "
-                    "We do not guarantee that future changes will maintain backward compatibility.",
-                    RuntimeWarning,
-                )
+            warn_ge_validation_deprecated()
 
             validation_result = validation_reference.profile.validate(
                 features_table.to_pandas()

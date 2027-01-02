@@ -9,6 +9,7 @@ import pandas as pd
 from great_expectations.core import ExpectationSuite
 from great_expectations.dataset import PandasDataset
 
+from feast.dqm.deprecation import warn_ge_validation_deprecated
 from feast.dqm.profilers.profiler import (
     Profile,
     Profiler,
@@ -192,6 +193,13 @@ class GEValidationReport(ValidationReport):
 
 
 def ge_profiler(*args, with_feature_metadata=False):
+    """
+    Turn a function that builds an ExpectationSuite into a GEProfiler.
+
+    Deprecated: use Feature Quality Monitoring (``feast monitor run``) instead.
+    """
+    warn_ge_validation_deprecated()
+
     def wrapper(fun):
         return GEProfiler(
             user_defined_profiler=fun, with_feature_metadata=with_feature_metadata

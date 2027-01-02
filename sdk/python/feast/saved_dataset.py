@@ -709,6 +709,8 @@ class ValidationReference:
         Validation reference is being stored in the Feast registry and can be retrieved by its name, which
         must be unique within one project.
 
+        Deprecated: use Feature Quality Monitoring (``feast monitor run``) instead.
+
         Args:
             name: the unique name for validation reference
             dataset_name: the name of the saved dataset used as a reference

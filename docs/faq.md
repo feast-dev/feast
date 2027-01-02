@@ -47,7 +47,7 @@ Feast is designed to address key challenges in machine learning operationalizati
 - **Batch feature engineering**: Feast supports some on-demand and streaming transformations, and is investing in batch transformations, but it’s not a full-fledged batch pipeline solution.
 - **Native streaming feature ingestion**: Users can push streaming features into Feast, but Feast does not manage streaming pipelines directly (no built-in streaming pull logic).
 - **Lineage**: Although Feast ties feature values to model versions, it’s not a complete lineage solution. There are community plugins for [DataHub](https://datahubproject.io/docs/generated/ingestion/sources/feast/) and [Amundsen](https://github.com/amundsen-io/amundsen/blob/4a9d60176767c4d68d1cad5b093320ea22e26a49/databuilder/databuilder/extractor/feast_extractor.py).
-- **Data quality / drift detection**: Feast has experimental integrations with [Great Expectations](https://greatexpectations.io/) but does not provide a comprehensive solution for data drift or data quality across pipelines, labels, or model versions.
+- **Data quality / drift detection**: Feast computes feature quality metrics natively with [Feature Quality Monitoring](how-to-guides/feature-monitoring.md) (the older Great Expectations integration is deprecated), but does not provide a comprehensive solution for data drift or data quality across pipelines, labels, or model versions.
 
 ## 8. Can you give examples of use cases?
 Many companies use Feast to power:
