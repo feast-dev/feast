@@ -758,6 +758,78 @@ def test_materialize_odfv_with_source_field_mapping(
     feature_store_with_local_registry.teardown()
 
 
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [
+        lazy_fixture("feature_store_with_local_registry"),
+        lazy_fixture("feature_store_with_duckdb"),
+    ],
+)
+@pytest.mark.parametrize("mixed_tz", [False, True])
+def test_materialize_odfv_sources_updated_at_different_times(
+    test_feature_store, tmp_path, mixed_tz
+):
+    """Sources last updated at different times still combine at the newest.
+
+    Regression test for
+    https://github.com/feast-dev/feast/issues/7566: materializing also
+    transformed each entity as of the older source update, where the
+    newer source had no value yet, and that row could win online. With
+    ``mixed_tz``, one source stores naive timestamps and the other
+    tz-aware ones, which must not break picking the newest timestamp.
+    Runs on both offline stores: Dask normalises timestamps itself, so
+    only the DuckDB case guards the mixed-tz regression.
+    """
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+
+    def source_view(name, value, hours_ago, tz_aware=True):
+        path = tmp_path / f"{name}.parquet"
+        event_timestamp = now - timedelta(hours=hours_ago)
+        if not tz_aware:
+            event_timestamp = event_timestamp.replace(tzinfo=None)
+        pd.DataFrame(
+            {
+                "driver_id": [1, 2],
+                name: [value, value],
+                "event_timestamp": [event_timestamp] * 2,
+            }
+        ).to_parquet(path)
+        return FeatureView(
+            name=f"{name}_view",
+            entities=[driver],
+            ttl=timedelta(days=7),
+            schema=[Field(name=name, dtype=Float64)],
+            source=FileSource(path=str(path), timestamp_field="event_timestamp"),
+        )
+
+    a_view = source_view("a", 1.0, hours_ago=10, tz_aware=not mixed_tz)
+    b_view = source_view("b", 100.0, hours_ago=1)
+
+    def total(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"total": inputs["a"] + inputs["b"]})
+
+    total_view = OnDemandFeatureView(
+        name="total_view",
+        entities=[driver],
+        sources=[a_view, b_view],
+        schema=[Field(name="total", dtype=Float64)],
+        feature_transformation=PandasTransformation(udf=total, udf_string="total"),
+        write_to_online_store=True,
+    )
+    test_feature_store.apply([driver, a_view, b_view, total_view])
+
+    test_feature_store.materialize(now - timedelta(days=2), now)
+
+    response = test_feature_store.get_online_features(
+        features=["total_view:total"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+    assert response["total"] == [101.0, 101.0]
+
+    test_feature_store.teardown()
+
+
 def test_apply_conflicting_feature_view_names(feature_store_with_local_registry):
     """Test applying feature views with non-case-insensitively unique names"""
     driver = Entity(name="driver", join_keys=["driver_id"])
@@ -1035,6 +1107,22 @@ def feature_store_with_local_registry():
             project="default",
             provider="local",
             online_store=SqliteOnlineStoreConfig(path=online_store_path),
+            entity_key_serialization_version=3,
+        )
+    )
+
+
+@pytest.fixture
+def feature_store_with_duckdb():
+    fd, registry_path = mkstemp()
+    fd, online_store_path = mkstemp()
+    return FeatureStore(
+        config=RepoConfig(
+            registry=registry_path,
+            project="default",
+            provider="local",
+            online_store=SqliteOnlineStoreConfig(path=online_store_path),
+            offline_store={"type": "duckdb"},
             entity_key_serialization_version=3,
         )
     )

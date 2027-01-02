@@ -2765,7 +2765,10 @@ class FeatureStore:
                 }
             )
             if not df.empty:
-                all_source_dfs.append(df)
+                # Sources may store timestamps with and without a time zone;
+                # normalise each one so the combined column stays comparable
+                # when taking the newest timestamp per entity below.
+                all_source_dfs.append(utils.make_df_tzaware(df))
 
         if not all_source_dfs:
             _logger.warning(
@@ -2780,9 +2783,16 @@ class FeatureStore:
         if all_sources_combined_df.empty:
             return
 
+        # One row per entity, at the newest timestamp across its sources.
+        # Keeping a row per source timestamp would also transform the
+        # entity as of each older source update, where newer sources have
+        # no value yet, and whichever row is written last would win online.
         entity_df = (
             all_sources_combined_df[entity_df_cols]
-            .drop_duplicates()
+            .groupby(list(all_join_keys), as_index=False, dropna=False)[
+                event_timestamp_col
+            ]
+            .max()
             .reset_index(drop=True)
         )
 
