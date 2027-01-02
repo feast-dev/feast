@@ -33,6 +33,7 @@ import pandas as pd
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling.base import (
     compute_holistic_value_from_irs,
+    float64_input_column,
     get_ir_metadata_for_aggregation,
 )
 
@@ -113,7 +114,10 @@ def build_online_tiles(
             agg_dict[ir_columns[0]] = (agg.column, "sum")
             agg_dict[ir_columns[1]] = (agg.column, "count")
             if len(ir_columns) >= 3:
-                agg_dict[ir_columns[2]] = (agg.column, lambda x: (x**2).sum())
+                agg_dict[ir_columns[2]] = (
+                    float64_input_column(work, agg.column),
+                    lambda x: (x**2).sum(),
+                )
 
     grouped = work.groupby(group_by_keys + ["_hop_interval"], as_index=False)
     tiles = grouped.agg(**agg_dict) if agg_dict else grouped.first()
