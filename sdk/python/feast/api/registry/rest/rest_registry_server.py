@@ -126,9 +126,9 @@ class RestRegistryServer:
             request: Request, exc: FeastPermissionError
         ):
             return JSONResponse(
-                status_code=403,
+                status_code=exc.http_status_code(),
                 content={
-                    "status_code": 403,
+                    "status_code": exc.http_status_code(),
                     "detail": str(exc),
                     "error_type": "FeastPermissionError",
                     # Stable discriminator for clients: "ACCESS_DENIED" for an

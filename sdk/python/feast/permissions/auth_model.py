@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Optional, Tuple
+from typing import List, Literal, Optional, Tuple, Union
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -30,8 +30,41 @@ def _check_mutually_exclusive(**groups: Tuple[object, ...]) -> None:
         )
 
 
+class FeastAuthorizationConfig(FeastConfigBaseModel):
+    """Decide requests with the permissions defined in the feature repo."""
+
+    type: Literal["feast"] = "feast"
+
+
+class OpaAuthorizationConfig(FeastConfigBaseModel):
+    """Decide requests with an Open Policy Agent server.
+
+    Feast permissions are not used then.
+    """
+
+    type: Literal["opa"]
+    # Data API address of the rule that returns the allowed resources, e.g.
+    # http://localhost:8181/v1/data/feast/allowed
+    url: str = Field(pattern=r"^https?://")
+    # Bearer token for OPA itself, if it requires one.
+    token: Optional[str] = Field(default=None, repr=False)
+    timeout_seconds: float = Field(default=2, gt=0)
+    # How long a decision is reused. Policy changes and revoked access take up to this
+    # long to apply. 0 asks OPA every time.
+    cache_ttl_seconds: float = Field(default=0, ge=0)
+    # Verified token claims to pass to the policy. They can hold personal data and end
+    # up in OPA's decision logs, so none are passed by default.
+    forward_claims: List[str] = []
+    verify_ssl: bool = True
+    ca_cert_path: str = ""
+
+
 class AuthConfig(FeastConfigBaseModel):
     type: Literal["oidc", "kubernetes", "no_auth"] = "no_auth"
+    # What decides whether an authenticated user may do something. Only used by servers.
+    authorization: Union[FeastAuthorizationConfig, OpaAuthorizationConfig] = Field(
+        default_factory=FeastAuthorizationConfig, discriminator="type"
+    )
 
 
 class OidcAuthConfig(AuthConfig):
@@ -88,7 +121,14 @@ class OidcClientAuthConfig(OidcAuthConfig):
 
 
 class NoAuthConfig(AuthConfig):
-    pass
+    @model_validator(mode="after")
+    def _validate_authorization(self):
+        if self.authorization.type != "feast":
+            raise ValueError(
+                f"auth.authorization.type '{self.authorization.type}' needs to know the "
+                f"user: set auth.type to 'oidc' or 'kubernetes'."
+            )
+        return self
 
 
 class KubernetesAuthConfig(AuthConfig):
