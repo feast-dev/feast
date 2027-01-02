@@ -355,6 +355,8 @@ test = { depends-on = ["test-offline", "test-compute"] }
 [tool.pixi.feature.aws-tests.pypi-dependencies]
 feast = { path = ".", editable = true, extras = ["aws", "grpcio", "test"] }
 moto = "<5"
+# Dask reads S3 files through s3fs, which the aws extra does not install.
+s3fs = "*"
 
 [tool.pixi.feature.aws-tests.tasks]
 test-offline = { cmd = "python -m pytest --timeout=1200 -v --integration -m 'not ray_offline_stores_only' --ignore=sdk/python/tests/integration/offline_store/test_dqm_validation.py sdk/python/tests/integration/offline_store", env = { PYTHONPATH = ".", FULL_REPO_CONFIGS_MODULE = "sdk.python.tests.universal.feature_repos.aws_repo_configuration" } }
