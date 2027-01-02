@@ -5,6 +5,7 @@ from feast.field import Field
 from feast.types import (
     Array,
     Bool,
+    Bytes,
     Decimal,
     Float32,
     Float64,
@@ -12,6 +13,7 @@ from feast.types import (
     Int64,
     Set,
     String,
+    Struct,
     TimeUuid,
     Uuid,
     from_feast_to_pyarrow_type,
@@ -136,6 +138,22 @@ def test_nested_pyarrow_conversion():
     # 3-level: Array(Array(Array(Int32))) -> list(list(list(int32)))
     pa_type = from_feast_to_pyarrow_type(Array(Array(Array(Int32))))
     assert pa_type == pyarrow.list_(pyarrow.list_(pyarrow.list_(pyarrow.int32())))
+
+
+def test_bytes_pyarrow_conversion():
+    """Bytes (and collections of Bytes) should convert to pyarrow.binary()."""
+    # Primitive Bytes -> binary
+    assert from_feast_to_pyarrow_type(Bytes) == pyarrow.binary()
+
+    # Array(Bytes) -> list(binary)
+    assert from_feast_to_pyarrow_type(Array(Bytes)) == pyarrow.list_(pyarrow.binary())
+
+    # Set(Bytes) -> list(binary)
+    assert from_feast_to_pyarrow_type(Set(Bytes)) == pyarrow.list_(pyarrow.binary())
+
+    # Struct with a Bytes field -> struct with a binary field
+    pa_type = from_feast_to_pyarrow_type(Struct({"payload": Bytes}))
+    assert pa_type == pyarrow.struct([pyarrow.field("payload", pyarrow.binary())])
 
 
 def test_nested_field_roundtrip():
