@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -101,6 +102,7 @@ from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
+from feast.online_config import uses_append_write_mode
 from feast.online_response import OnlineResponse
 from feast.permissions.permission import Permission
 from feast.project import Project
@@ -138,6 +140,29 @@ _track_materialization = None  # Lazy-loaded on first materialization call
 _track_materialization_loaded = False
 
 _logger = logging.getLogger(__name__)
+
+
+_CHUNK_SIZE_IGNORED_BY_BATCH_ENGINE = (
+    "chunk_size is not applied, because the configured batch engine takes all feature "
+    "views in one call."
+)
+
+
+def _can_materialize_in_chunks(feature_view: BaseFeatureView) -> bool:
+    """
+    Whether loading a time range in chunks writes the same values as loading it in one go.
+
+    Aggregations, transformations and joins of source views see all rows of the range at
+    once, and append-mode views keep more than one row per entity. With ``offline``, every
+    load appends its latest rows to the offline store. None of those views are split.
+    """
+    return not (
+        getattr(feature_view, "aggregations", None)
+        or getattr(feature_view, "feature_transformation", None)
+        or getattr(feature_view, "source_views", None)
+        or getattr(feature_view, "offline", False)
+        or uses_append_write_mode(feature_view)
+    )
 
 
 def _get_track_materialization():
@@ -559,6 +584,100 @@ class FeatureStore:
                 )
             feature_view.state = FeatureViewState.MATERIALIZING
             self.registry.apply_feature_view(feature_view, self.project, commit=True)
+
+    def _resolve_chunk_size(
+        self, chunk_size: Optional[timedelta], disable_event_timestamp: bool = False
+    ) -> Optional[timedelta]:
+        """Return the chunk size to use, falling back to feature_store.yaml."""
+        if disable_event_timestamp:
+            # The range starts in 1970 then, so nearly all windows would be empty.
+            if chunk_size is not None:
+                raise ValueError(
+                    "chunk_size cannot be combined with disable_event_timestamp."
+                )
+            return None
+        if chunk_size is None:
+            chunk_size = self.config.materialization_config.chunk_size
+        if chunk_size is None:
+            return None
+        if chunk_size <= timedelta(0):
+            raise ValueError(f"chunk_size must be positive, got {chunk_size}.")
+        return chunk_size
+
+    def _materialize_feature_view(
+        self,
+        provider: Provider,
+        feature_view: FeatureView,
+        start_date: datetime,
+        end_date: datetime,
+        tqdm_builder: Callable[[int], tqdm],
+        chunk_size: Optional[timedelta] = None,
+        disable_event_timestamp: bool = False,
+    ) -> None:
+        """
+        Materialize one feature view and record it in the registry.
+
+        With ``chunk_size``, the range is loaded in windows of at most that length, oldest
+        first. Each window is recorded as soon as it is loaded, so after a failure
+        ``materialize_incremental`` continues from the last window that succeeded.
+        """
+        if chunk_size and not _can_materialize_in_chunks(feature_view):
+            _logger.warning(
+                "chunk_size is not applied to feature view %s: what it writes depends on "
+                "the whole time range, so it is materialized in one go.",
+                feature_view.name,
+            )
+            chunk_size = None
+
+        previous_states: Dict[str, Any] = {}
+        self._transition_fv_to_materializing(feature_view, [], previous_states)
+
+        started_at = time.monotonic()
+        succeeded = False
+        try:
+            for chunk_start, chunk_end in utils.split_time_range(
+                start_date, end_date, chunk_size
+            ):
+                provider.materialize_single_feature_view(
+                    config=self.config,
+                    feature_view=feature_view,
+                    start_date=chunk_start,
+                    end_date=chunk_end,
+                    registry=self.registry,
+                    project=self.project,
+                    tqdm_builder=tqdm_builder,
+                    disable_event_timestamp=disable_event_timestamp,
+                )
+                self.registry.apply_materialization(
+                    feature_view, self.project, chunk_start, chunk_end
+                )
+                if chunk_end < end_date:
+                    self._resume_materializing_state(feature_view)
+            succeeded = True
+        except Exception:
+            self._rollback_fv_states([feature_view], previous_states)
+            raise
+        finally:
+            _tracker = _get_track_materialization()
+            if _tracker is not None:
+                _tracker(feature_view.name, succeeded, time.monotonic() - started_at)
+
+    def _resume_materializing_state(self, feature_view: FeatureView) -> None:
+        """
+        Set a feature view back to MATERIALIZING between two chunks.
+
+        ``apply_materialization`` marks the view AVAILABLE_ONLINE, which would let the
+        feature server accept a second run while this one is still going. The view is read
+        from the registry again, so that the chunk's interval and any definition applied
+        in the meantime are kept.
+        """
+        recorded = self.registry.get_any_feature_view(feature_view.name, self.project)
+        assert isinstance(recorded, FeatureView)
+        # A rollback after a later failure applies this object.
+        feature_view.materialization_intervals = recorded.materialization_intervals
+        if feature_view.state == FeatureViewState.MATERIALIZING:
+            recorded.state = FeatureViewState.MATERIALIZING
+            self.registry.apply_feature_view(recorded, self.project, commit=True)
 
     def _submit_and_process_materialization_jobs(
         self,
@@ -2912,6 +3031,7 @@ class FeatureStore:
         version: Optional[str] = None,
         force: bool = False,
         run_async: bool = False,
+        chunk_size: Optional[timedelta] = None,
     ) -> None:
         """
         Materialize incremental new data from the offline store into the online store.
@@ -2935,6 +3055,12 @@ class FeatureStore:
             run_async (bool): When using remote topology, if False (default) POST without async and
                 block until the server finishes sync materialization. If True, POST with ?async=true
                 and return after 202. Ignored for local topology.
+            chunk_size (timedelta): If set, load each feature view in time windows of at most this
+                length, oldest first, and record every window as soon as it is loaded. This limits
+                memory use on long ranges, and materialize_incremental() continues from the last
+                recorded window after a failure. Defaults to materialization.chunk_size in
+                feature_store.yaml. Feature views with aggregations, a transformation, source views,
+                offline writes or append-mode online writes are always loaded in one go.
 
         Raises:
             Exception: A feature view being materialized does not have a TTL set.
@@ -2958,6 +3084,8 @@ class FeatureStore:
             }
             if version is not None:
                 payload["version"] = version
+            if chunk_size is not None:
+                payload["chunk_size"] = chunk_size.total_seconds()
             self._delegate_remote_materialize(
                 "/materialize-incremental",
                 payload,
@@ -2966,6 +3094,7 @@ class FeatureStore:
             )
             return
 
+        chunk_size = self._resolve_chunk_size(chunk_size)
         parsed_version = self._validate_materialize_version(version, feature_views)
         feature_views_to_materialize = self._get_feature_views_to_materialize(
             feature_views, version=parsed_version
@@ -3052,6 +3181,8 @@ class FeatureStore:
             # _submit_and_process_materialization_jobs via untyped provider.
             batch_engine = getattr(provider, "batch_engine", None)
             if batch_engine and getattr(batch_engine, "supports_batch", False):
+                if chunk_size:
+                    _logger.warning(_CHUNK_SIZE_IGNORED_BY_BATCH_ENGINE)
                 self._materialize_fvs_batch(
                     provider,
                     regular_fvs_with_dates,
@@ -3060,64 +3191,14 @@ class FeatureStore:
                     openlineage_run_id=ol_run_id,
                 )
             else:
-                for feature_view, start_date in regular_fvs_with_dates:
-                    previous_state = getattr(feature_view, "state", None)
-                    if previous_state == FeatureViewState.MATERIALIZING:
-                        previous_state = FeatureViewState.GENERATED
-                    elif (
-                        hasattr(feature_view, "state")
-                        and feature_view.state != FeatureViewState.STATE_UNSPECIFIED
-                    ):
-                        if not feature_view.state.can_transition_to(
-                            FeatureViewState.MATERIALIZING
-                        ):
-                            raise ValueError(
-                                f"FeatureView {feature_view.name} cannot transition "
-                                f"from {feature_view.state.name} to MATERIALIZING."
-                            )
-                        feature_view.state = FeatureViewState.MATERIALIZING
-                        self.registry.apply_feature_view(
-                            feature_view, self.project, commit=True
-                        )
-
-                    fv_start = time.monotonic()
-                    fv_success = True
-                    try:
-                        provider.materialize_single_feature_view(
-                            config=self.config,
-                            feature_view=feature_view,
-                            start_date=start_date,
-                            end_date=end_date_tz,
-                            registry=self.registry,
-                            project=self.project,
-                            tqdm_builder=tqdm_builder,
-                        )
-                    except Exception:
-                        fv_success = False
-                        if (
-                            hasattr(feature_view, "state")
-                            and previous_state is not None
-                            and previous_state != FeatureViewState.STATE_UNSPECIFIED
-                        ):
-                            feature_view.state = previous_state
-                            self.registry.apply_feature_view(
-                                feature_view, self.project, commit=True
-                            )
-                        raise
-                    finally:
-                        _tracker = _get_track_materialization()
-                        if _tracker is not None:
-                            _tracker(
-                                feature_view.name,
-                                fv_success,
-                                time.monotonic() - fv_start,
-                            )
-
-                    self.registry.apply_materialization(
-                        feature_view,
-                        self.project,
+                for regular_fv, start_date in regular_fvs_with_dates:
+                    self._materialize_feature_view(
+                        provider,
+                        regular_fv,
                         start_date,
                         end_date_tz,
+                        tqdm_builder,
+                        chunk_size=chunk_size,
                     )
 
             materialized_fv_names = [
@@ -3157,6 +3238,7 @@ class FeatureStore:
         version: Optional[str] = None,
         force: bool = False,
         run_async: bool = False,
+        chunk_size: Optional[timedelta] = None,
     ) -> None:
         """
         Materialize data from the offline store into the online store.
@@ -3180,6 +3262,12 @@ class FeatureStore:
             run_async (bool): When using remote topology, if False (default) POST without async and
                 block until the server finishes sync materialization. If True, POST with ?async=true
                 and return after 202. Ignored for local topology.
+            chunk_size (timedelta): If set, load each feature view in time windows of at most this
+                length, oldest first, and record every window as soon as it is loaded. This limits
+                memory use on long ranges, and materialize_incremental() continues from the last
+                recorded window after a failure. Defaults to materialization.chunk_size in
+                feature_store.yaml. Feature views with aggregations, a transformation, source views,
+                offline writes or append-mode online writes are always loaded in one go.
 
         Examples:
             Materialize all features into the online store over the interval
@@ -3204,6 +3292,8 @@ class FeatureStore:
             }
             if version is not None:
                 payload["version"] = version
+            if chunk_size is not None:
+                payload["chunk_size"] = chunk_size.total_seconds()
             self._delegate_remote_materialize(
                 "/materialize", payload, force=force, run_async=run_async
             )
@@ -3214,6 +3304,7 @@ class FeatureStore:
                 f"The given start_date {start_date} is greater than the given end_date {end_date}."
             )
 
+        chunk_size = self._resolve_chunk_size(chunk_size, disable_event_timestamp)
         parsed_version = self._validate_materialize_version(version, feature_views)
         feature_views_to_materialize = self._get_feature_views_to_materialize(
             feature_views, version=parsed_version
@@ -3265,6 +3356,8 @@ class FeatureStore:
             # _submit_and_process_materialization_jobs via untyped provider.
             batch_engine = getattr(provider, "batch_engine", None)
             if batch_engine and getattr(batch_engine, "supports_batch", False):
+                if chunk_size:
+                    _logger.warning(_CHUNK_SIZE_IGNORED_BY_BATCH_ENGINE)
                 self._materialize_fvs_batch(
                     provider,
                     regular_fvs_with_dates,
@@ -3274,65 +3367,15 @@ class FeatureStore:
                     openlineage_run_id=ol_run_id,
                 )
             else:
-                for feature_view, fv_start in regular_fvs_with_dates:
-                    previous_state = getattr(feature_view, "state", None)
-                    if previous_state == FeatureViewState.MATERIALIZING:
-                        previous_state = FeatureViewState.GENERATED
-                    elif (
-                        hasattr(feature_view, "state")
-                        and feature_view.state != FeatureViewState.STATE_UNSPECIFIED
-                    ):
-                        if not feature_view.state.can_transition_to(
-                            FeatureViewState.MATERIALIZING
-                        ):
-                            raise ValueError(
-                                f"FeatureView {feature_view.name} cannot transition "
-                                f"from {feature_view.state.name} to MATERIALIZING."
-                            )
-                        feature_view.state = FeatureViewState.MATERIALIZING
-                        self.registry.apply_feature_view(
-                            feature_view, self.project, commit=True
-                        )
-
-                    fv_start_time = time.monotonic()
-                    fv_success = True
-                    try:
-                        provider.materialize_single_feature_view(
-                            config=self.config,
-                            feature_view=feature_view,
-                            start_date=fv_start,
-                            end_date=end_date,
-                            registry=self.registry,
-                            project=self.project,
-                            tqdm_builder=tqdm_builder,
-                            disable_event_timestamp=disable_event_timestamp,
-                        )
-                    except Exception:
-                        fv_success = False
-                        if (
-                            hasattr(feature_view, "state")
-                            and previous_state is not None
-                            and previous_state != FeatureViewState.STATE_UNSPECIFIED
-                        ):
-                            feature_view.state = previous_state
-                            self.registry.apply_feature_view(
-                                feature_view, self.project, commit=True
-                            )
-                        raise
-                    finally:
-                        _tracker = _get_track_materialization()
-                        if _tracker is not None:
-                            _tracker(
-                                feature_view.name,
-                                fv_success,
-                                time.monotonic() - fv_start_time,
-                            )
-
-                    self.registry.apply_materialization(
-                        feature_view,
-                        self.project,
+                for regular_fv, fv_start in regular_fvs_with_dates:
+                    self._materialize_feature_view(
+                        provider,
+                        regular_fv,
                         fv_start,
                         end_date,
+                        tqdm_builder,
+                        chunk_size=chunk_size,
+                        disable_event_timestamp=disable_event_timestamp,
                     )
 
             materialized_fv_names = [

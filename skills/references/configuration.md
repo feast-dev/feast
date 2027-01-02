@@ -251,6 +251,7 @@ feature_server:
 ```yaml
 materialization:
   pull_latest_features: false  # Only pull latest feature values per entity
+  chunk_size: 1d  # Read and write one day at a time to limit memory use
 ```
 
 ## OpenLineage Config

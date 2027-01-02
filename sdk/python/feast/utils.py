@@ -14,6 +14,7 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -258,6 +259,23 @@ def make_tzaware(t: datetime) -> datetime:
         return t.replace(tzinfo=timezone.utc)
     else:
         return t
+
+
+def split_time_range(
+    start_date: datetime, end_date: datetime, chunk_size: Optional[timedelta]
+) -> Iterator[Tuple[datetime, datetime]]:
+    """
+    Split a time range into consecutive windows of at most ``chunk_size``, oldest first.
+
+    Without a ``chunk_size``, or if the range is empty, the range itself is the only window.
+    """
+    if chunk_size is None or start_date >= end_date:
+        yield start_date, end_date
+        return
+    while start_date < end_date:
+        chunk_end = min(start_date + chunk_size, end_date)
+        yield start_date, chunk_end
+        start_date = chunk_end
 
 
 def compute_non_entity_date_range(

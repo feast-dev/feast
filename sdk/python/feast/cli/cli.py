@@ -13,7 +13,7 @@
 # limitations under the License.
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from importlib.metadata import version as importlib_version
 from pathlib import Path
 from typing import Any, Callable, List, Optional
@@ -22,6 +22,7 @@ import click
 import yaml
 from colorama import Fore, Style
 from dateutil import parser
+from pydantic import TypeAdapter, ValidationError
 from pygments import formatters, highlight, lexers
 
 from feast import utils
@@ -63,7 +64,7 @@ from feast.cli.validation_references import validation_references_cmd
 from feast.constants import FEAST_FS_YAML_FILE_PATH_ENV_NAME
 from feast.errors import FeastProviderLoginError
 from feast.operation_report import OperationReport, StructuredOperationUnsupported
-from feast.repo_config import load_repo_config
+from feast.repo_config import Duration, load_repo_config
 from feast.repo_operations import (
     apply_total,
     cli_check_repo,
@@ -414,6 +415,21 @@ def registry_dump_command(ctx: click.Context):
     click.echo(registry_dump(repo_config, repo_path=repo))
 
 
+class _DurationParamType(click.ParamType):
+    """A length of time, written as in feature_store.yaml."""
+
+    name = "duration"
+
+    def convert(self, value, param, ctx):
+        try:
+            return TypeAdapter(Duration).validate_python(value)
+        except ValidationError:
+            self.fail(f"{value!r} is not a positive duration such as '6h'", param, ctx)
+
+
+DURATION = _DurationParamType()
+
+
 @cli.command("materialize")
 @click.argument("start_ts", required=False)
 @click.argument("end_ts", required=False)
@@ -434,6 +450,12 @@ def registry_dump_command(ctx: click.Context):
     default=None,
     help="Version to materialize (e.g., 'v2'). Requires --views with exactly one feature view.",
 )
+@click.option(
+    "--chunk-size",
+    type=DURATION,
+    default=None,
+    help="Load each feature view in time windows of at most this length (e.g., '6h' or '1d') to limit memory use. Defaults to materialization.chunk_size in feature_store.yaml.",
+)
 @click.pass_context
 def materialize_command(
     ctx: click.Context,
@@ -442,6 +464,7 @@ def materialize_command(
     views: List[str],
     disable_event_timestamp: bool,
     feature_view_version: Optional[str],
+    chunk_size: Optional[timedelta],
 ):
     """
     Run a (non-incremental) materialization job to ingest data into the online store. Feast
@@ -477,6 +500,7 @@ def materialize_command(
         end_date=end_date,
         disable_event_timestamp=disable_event_timestamp,
         version=feature_view_version,
+        chunk_size=chunk_size,
     )
 
 
@@ -494,12 +518,19 @@ def materialize_command(
     default=None,
     help="Version to materialize (e.g., 'v2'). Requires --views with exactly one feature view.",
 )
+@click.option(
+    "--chunk-size",
+    type=DURATION,
+    default=None,
+    help="Load each feature view in time windows of at most this length (e.g., '6h' or '1d') to limit memory use. Defaults to materialization.chunk_size in feature_store.yaml.",
+)
 @click.pass_context
 def materialize_incremental_command(
     ctx: click.Context,
     end_ts: str,
     views: List[str],
     feature_view_version: Optional[str],
+    chunk_size: Optional[timedelta],
 ):
     """
     Run an incremental materialization job to ingest new data into the online store. Feast will read
@@ -514,6 +545,7 @@ def materialize_incremental_command(
         feature_views=None if not views else views,
         end_date=utils.make_tzaware(datetime.fromisoformat(end_ts)),
         version=feature_view_version,
+        chunk_size=chunk_size,
     )
 
 

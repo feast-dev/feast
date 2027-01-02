@@ -84,6 +84,13 @@ materialization:
 
 See the [Materialization write performance](./online-server-performance-tuning.md#materialization-write-performance) guide for sizing recommendations and the full option reference in [feature_store.yaml](../reference/feature-repository/feature-store-yaml.md#online_write_batch_size).
 
+Reading a long time range from the offline store can also exhaust memory, for example during a backfill. Set `chunk_size` to load the range in smaller windows. See the [`chunk_size` reference](../reference/feature-repository/feature-store-yaml.md#chunk_size).
+
+```yaml
+materialization:
+  chunk_size: 1d   # read and write one day at a time
+```
+
 If you are using Airflow as a scheduler, Feast can be invoked through a  [PythonOperator](https://airflow.apache.org/docs/apache-airflow/stable/howto/operator/python.html) after the [Python SDK](https://pypi.org/project/feast/) has been installed into a virtual environment and your feature repo has been synced:
 
 ```python

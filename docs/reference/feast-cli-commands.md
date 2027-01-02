@@ -369,6 +369,14 @@ feast materialize --disable-event-timestamp -v driver_hourly_stats
 
 The `--disable-event-timestamp` flag lets you materialize all available data (from 1970-01-01 up to the current UTC time) without specifying start and end timestamps. Rows keep the event timestamps from the source.
 
+Load a long time range in smaller windows to limit memory use:
+
+```bash
+feast materialize --chunk-size 1d 2020-01-01T00:00:00 2022-01-01T00:00:00
+```
+
+`--chunk-size` also works with `materialize-incremental`. See [`chunk_size`](feature-repository/feature-store-yaml.md#chunk_size).
+
 ```text
 Materializing 1 feature views from 2020-01-01 to 2022-01-01
 
