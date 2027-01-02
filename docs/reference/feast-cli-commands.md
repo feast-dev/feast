@@ -202,7 +202,7 @@ feast delete <OBJECT_NAME>
 
 The `feast delete` command removes a Feast object (such as a feature view, entity, data source, feature service, etc.) from the registry. The command will:
 
-1. Search for the object by name across all object types (entities, feature views, feature services, data sources, saved datasets, validation references, etc.)
+1. Search for the object by name across all object types (entities, feature views, label views, feature services, data sources, saved datasets, validation references, etc.)
 2. Delete the first matching object found
 3. Remove any associated infrastructure
 

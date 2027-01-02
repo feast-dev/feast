@@ -200,6 +200,7 @@ def delete(ctx: click.Context, object_id: str):
         (store.get_validation_reference, "ValidationReference"),
         (store.get_stream_feature_view, "StreamFeatureView"),
         (store.get_on_demand_feature_view, "OnDemandFeatureView"),
+        (store.get_label_view, "LabelView"),
         # Add other get_* methods here if needed
     ]
 
