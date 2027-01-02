@@ -2,6 +2,7 @@ import os
 import re
 import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
@@ -691,6 +692,40 @@ def _driver_stats_store(data_dir, project):
         source=source,
     )
     return store, [driver, source, driver_stats], driver_df
+
+
+def test_pandas_odfv_preserves_large_integers_with_a_missing_entity(
+    tmp_path: Path,
+) -> None:
+    store, objects, driver_df = _driver_stats_store(
+        str(tmp_path), "test_odfv_large_integer"
+    )
+    driver_stats = objects[-1]
+
+    @on_demand_feature_view(
+        sources=[driver_stats],
+        schema=[Field(name="matches", dtype=Bool), Field(name="trips", dtype=Int64)],
+        mode="pandas",
+    )
+    def check_trips(inputs: pd.DataFrame) -> pd.DataFrame:
+        trips = inputs["avg_daily_trips"]
+        return pd.DataFrame({"matches": trips.eq(2**53).fillna(False), "trips": trips})
+
+    store.apply([*objects, check_trips])
+    # The first integer that float64 rounds to its neighbor.
+    row = driver_df.tail(1).assign(avg_daily_trips=2**53 + 1)
+    store.write_to_online_store(feature_view_name="driver_stats", df=row)
+
+    def read(ids: list[int]) -> dict:
+        return store.get_online_features(
+            entity_rows=[{"driver_id": i} for i in ids],
+            features=["check_trips:matches", "check_trips:trips"],
+        ).to_dict()
+
+    assert read([1001])["matches"] == [False]
+    batch = read([1001, 9999])
+    assert batch["matches"] == [False, False]
+    assert batch["trips"] == [2**53 + 1, None]
 
 
 def test_pandas_odfv_sees_none_for_feature_missing_for_every_entity():

@@ -1098,16 +1098,16 @@ def _augment_response_with_on_demand_transforms(
                             f"Unexpected type for feature_type: {type(feature_type)}"
                         )
 
-                proto_values.append(
-                    python_values_to_proto_values(
-                        feature_vector
-                        if isinstance(feature_vector, list)
-                        else [feature_vector]
-                        if odfv.mode == "python"
-                        else feature_vector.to_numpy(),
-                        feature_type,
-                    )
-                )
+                if isinstance(feature_vector, list):
+                    values = feature_vector
+                elif odfv.mode == "python":
+                    values = [feature_vector]
+                elif _has_null_integers(feature_vector):
+                    # NumPy would round nullable Int64 outputs through float64.
+                    values = feature_vector.to_pylist()
+                else:
+                    values = feature_vector.to_numpy()
+                proto_values.append(python_values_to_proto_values(values, feature_type))
 
             odfv_result_names |= set(selected_subset)
 
