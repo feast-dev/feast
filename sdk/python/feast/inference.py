@@ -326,11 +326,13 @@ def _infer_on_demand_features_and_entities(
         batch_field_mapping = getattr(batch_source, "field_mapping", {})
 
         for col_name, col_datatype in table_column_names_and_types:
+            # A field mapping can rename a source column to a join key, e.g. {"id": "driver_id"}.
+            mapped_name = batch_field_mapping.get(col_name, col_name)
             if col_name in columns_to_exclude:
                 continue
-            elif col_name in join_keys:
+            elif mapped_name in join_keys:
                 field = Field(
-                    name=col_name,
+                    name=mapped_name,
                     dtype=from_value_type(
                         _infer_column_value_type(batch_source, col_name, col_datatype)
                     ),
@@ -345,13 +347,8 @@ def _infer_on_demand_features_and_entities(
                 "^__|__$", col_name
             ):  # double underscores often signal an internal-use column
                 if run_inference_for_features:
-                    feature_name = (
-                        batch_field_mapping[col_name]
-                        if col_name in batch_field_mapping
-                        else col_name
-                    )
                     field = Field(
-                        name=feature_name,
+                        name=mapped_name,
                         dtype=from_value_type(
                             _infer_column_value_type(
                                 batch_source, col_name, col_datatype

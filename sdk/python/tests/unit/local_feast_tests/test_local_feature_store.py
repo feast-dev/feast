@@ -758,6 +758,61 @@ def test_materialize_odfv_with_source_field_mapping(
     feature_store_with_local_registry.teardown()
 
 
+@pytest.mark.parametrize(
+    "test_feature_store",
+    [lazy_fixture("feature_store_with_local_registry")],
+)
+def test_odfv_infers_join_key_renamed_by_source_field_mapping(
+    test_feature_store, tmp_path
+):
+    """The type of the join key is only known from the source file."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    path = tmp_path / "drivers.parquet"
+    pd.DataFrame(
+        {
+            "id": [1, 2],
+            "trips": [10, 20],
+            "event_timestamp": [now - timedelta(hours=1)] * 2,
+        }
+    ).to_parquet(path)
+
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    trips = FeatureView(
+        name="trips",
+        entities=[driver],
+        schema=[Field(name="trips", dtype=Int64)],
+        source=FileSource(
+            path=str(path),
+            timestamp_field="event_timestamp",
+            field_mapping={"id": "driver_id"},
+        ),
+        ttl=timedelta(days=1),
+    )
+
+    def double(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"trips_doubled": inputs["trips"] * 2})
+
+    doubled_trips = OnDemandFeatureView(
+        name="doubled_trips",
+        entities=[driver],
+        sources=[trips],
+        schema=[Field(name="trips_doubled", dtype=Int64)],
+        feature_transformation=PandasTransformation(udf=double, udf_string="double"),
+        write_to_online_store=True,
+    )
+    test_feature_store.apply([driver, trips, doubled_trips])
+
+    test_feature_store.materialize(now - timedelta(days=1), now)
+
+    response = test_feature_store.get_online_features(
+        features=["doubled_trips:trips_doubled"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+    assert response["trips_doubled"] == [20, 40]
+
+    test_feature_store.teardown()
+
+
 def test_apply_conflicting_feature_view_names(feature_store_with_local_registry):
     """Test applying feature views with non-case-insensitively unique names"""
     driver = Entity(name="driver", join_keys=["driver_id"])
