@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import Dict, List, Optional, Union
 
 from feast import BatchFeatureView, FeatureView, StreamFeatureView
@@ -21,6 +22,12 @@ class FeatureBuilder(ABC):
     Translates a FeatureView definition and execution task into an execution DAG.
     This builder is engine-specific and returns an ExecutionPlan that ComputeEngine can run.
     """
+
+    # Engines that can seed per-hop IR tiles into the online store at
+    # materialize (lambda architecture) set this True and override
+    # ``build_tile_seed_node``. Others keep writing finalized windows under the
+    # ordinary entity key, served by the tile path's fallback read.
+    supports_online_tile_seeding: bool = False
 
     def __init__(
         self,
@@ -67,8 +74,59 @@ class FeatureBuilder(ABC):
     def build_validation_node(self, view, input_node):
         raise NotImplementedError
 
+    def build_tile_seed_node(self, view, input_node):
+        """Seed per-hop IR tiles into the online tile store from raw rows.
+
+        Returns a node that passes the raw rows through (so any offline
+        aggregation still runs), seeding the ``batch`` namespace as a side
+        effect. Only engines with :attr:`supports_online_tile_seeding` reach
+        this; the base raises so a misconfigured engine fails loudly.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support online tile seeding"
+        )
+
     def _should_aggregate(self, view):
         return bool(getattr(view, "aggregations", []))
+
+    def _should_seed_online_tiles(self, view) -> bool:
+        """Whether this materialize seeds IR tiles instead of finalized windows."""
+        from feast.aggregation.tiling.metadata import view_seeds_online_tiles
+
+        return (
+            self.supports_online_tile_seeding
+            and isinstance(self.task, MaterializationTask)
+            and view_seeds_online_tiles(view)
+        )
+
+    def _tiling_source_start(
+        self, view, default_start: Optional[datetime]
+    ) -> Optional[datetime]:
+        """Source-read start for a tiled view's materialize.
+
+        A tiled view seeds a complete snapshot of its active window on every
+        materialize, so the batch read keeps only the latest generation per
+        entity without dropping earlier intervals still inside the window. An
+        incremental run would otherwise read only the delta since the previous
+        end and strand those intervals under older generations. Widen the start
+        back by the largest aggregation window so each generation covers the
+        whole active window; never narrow a range that already reaches further
+        back. Assumes the view's ttl covers its window.
+        """
+        if not self._should_seed_online_tiles(view):
+            return default_start
+        end_time = self.task.end_time
+        windows = [
+            agg.time_window
+            for agg in getattr(view, "aggregations", []) or []
+            if getattr(agg, "time_window", None) is not None
+        ]
+        if end_time is None or not windows:
+            return default_start
+        window_start = end_time - max(windows)
+        if default_start is None:
+            return window_start
+        return min(default_start, window_start)
 
     def _should_transform(self, view):
         return bool(getattr(view, "feature_transformation", None))
@@ -141,10 +199,20 @@ class FeatureBuilder(ABC):
         # Step 2: filter
         last_node = self.build_filter_node(view, last_node)
 
-        # Step 3: aggregate or dedupe
-        if self._should_aggregate(view):
+        # Step 3: seed online tiles and/or aggregate or dedupe.
+        # A tiled online view seeds per-hop IR tiles from the raw (filtered)
+        # rows; it still aggregates when it is also offline (historical
+        # retrieval reads finalized windows), but skips the aggregation when it
+        # is online-only, since the online output is the seeded tiles.
+        seed_tiles = self._should_seed_online_tiles(view)
+        if seed_tiles:
+            last_node = self.build_tile_seed_node(view, last_node)
+
+        if self._should_aggregate(view) and (
+            not seed_tiles or getattr(view, "offline", False)
+        ):
             last_node = self.build_aggregation_node(view, last_node)
-        elif self._should_dedupe(view):
+        elif not seed_tiles and self._should_dedupe(view):
             last_node = self.build_dedup_node(view, last_node)
 
         # Step 4: validate

@@ -860,6 +860,80 @@ class RayDerivedReadNode(DAGNode):
         )
 
 
+class RayTileSeedNode(DAGNode):
+    """Seed per-hop IR tiles into the online tile store, distributed by entity.
+
+    Groups the raw (filtered) rows by join key and seeds the ``batch`` namespace
+    on each worker (overwrite, so re-materialize is idempotent). Passes the
+    dataset through unchanged so any offline aggregation downstream still runs.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        feature_view: Union[BatchFeatureView, StreamFeatureView, FeatureView],
+        group_by_keys: List[str],
+        timestamp_col: str,
+        batch_end_ms: Optional[int] = None,
+        inputs=None,
+        config: Optional[RayComputeEngineConfig] = None,
+    ):
+        super().__init__(name, inputs=inputs)
+        self.feature_view = feature_view
+        self.group_by_keys = group_by_keys
+        self.timestamp_col = timestamp_col
+        self.batch_end_ms = batch_end_ms
+        self.config = config
+
+    def execute(self, context: ExecutionContext) -> DAGValue:
+        input_value = self.get_single_input_value(context)
+        input_value.assert_format(DAGFormat.RAY)
+        dataset: Dataset = input_value.data
+
+        serialized_artifacts = SerializedArtifacts.serialize(
+            feature_view=self.feature_view, repo_config=context.repo_config
+        )
+        group_by_keys = list(self.group_by_keys)
+        timestamp_col = self.timestamp_col
+        batch_end_ms = self.batch_end_ms
+
+        def _seed_group(
+            pdf: pd.DataFrame, artifacts: SerializedArtifacts
+        ) -> pd.DataFrame:
+            from feast.aggregation.tiling.producer import (
+                seed_batch_tiles_for_feature_view,
+            )
+
+            if pdf.empty:
+                return pd.DataFrame({"seeded": [0]})
+            fv, online_store, _, repo_config = artifacts.unserialize()
+            seed_batch_tiles_for_feature_view(
+                online_store,
+                repo_config,
+                fv,
+                pdf,
+                group_by_keys=group_by_keys,
+                timestamp_col=timestamp_col,
+                batch_end_ms=batch_end_ms,
+            )
+            return pd.DataFrame({"seeded": [len(pdf)]})
+
+        if group_by_keys:
+            dataset.groupby(group_by_keys).map_groups(
+                _seed_group,  # type: ignore[arg-type]
+                batch_format="pandas",
+                fn_kwargs={"artifacts": serialized_artifacts},
+            ).materialize()
+        else:
+            _seed_group(dataset.to_pandas(), serialized_artifacts)
+
+        return DAGValue(
+            data=dataset,
+            format=DAGFormat.RAY,
+            metadata={"seeded_tiles": True, "feature_view": self.feature_view.name},
+        )
+
+
 class RayWriteNode(DAGNode):
     """
     Ray node for writing results to online/offline stores and sink_source paths.
@@ -879,6 +953,8 @@ class RayWriteNode(DAGNode):
 
     def execute(self, context: ExecutionContext) -> DAGValue:
         """Execute the write operation."""
+        from feast.aggregation.tiling.metadata import view_seeds_online_tiles
+
         input_value = self.get_single_input_value(context)
         input_value.assert_format(DAGFormat.RAY)
         dataset: Dataset = input_value.data
@@ -886,6 +962,9 @@ class RayWriteNode(DAGNode):
         serialized_artifacts = SerializedArtifacts.serialize(
             feature_view=self.feature_view, repo_config=context.repo_config
         )
+        # A tiled online view seeded IR tiles already (RayTileSeedNode); skip the
+        # ordinary online write of finalized windows.
+        write_online = not view_seeds_online_tiles(self.feature_view)
 
         # Not wrapped in safe_batch_processor: a failed write must fail the job.
         def write_batch_with_serialized_artifacts(batch: pd.DataFrame) -> pd.DataFrame:
@@ -903,12 +982,13 @@ class RayWriteNode(DAGNode):
             arrow_table = pa.Table.from_pandas(batch)
 
             # Write to online store if enabled
-            write_to_online_store(
-                arrow_table=arrow_table,
-                feature_view=feature_view,
-                online_store=online_store,
-                repo_config=repo_config,
-            )
+            if write_online:
+                write_to_online_store(
+                    arrow_table=arrow_table,
+                    feature_view=feature_view,
+                    online_store=online_store,
+                    repo_config=repo_config,
+                )
 
             # Write to offline store if enabled
             if getattr(feature_view, "offline", False):
@@ -943,7 +1023,7 @@ class RayWriteNode(DAGNode):
             metadata={
                 "written": True,
                 "feature_view": self.feature_view.name,
-                "online": getattr(self.feature_view, "online", False),
+                "online": getattr(self.feature_view, "online", False) and write_online,
                 "offline": getattr(self.feature_view, "offline", False),
                 "batch_source_path": getattr(
                     getattr(self.feature_view, "batch_source", None), "path", "unknown"

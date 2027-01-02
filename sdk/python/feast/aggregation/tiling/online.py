@@ -26,7 +26,7 @@ them is left to the serving/compute layers.
 """
 
 from datetime import timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import pandas as pd
 
@@ -39,6 +39,86 @@ from feast.aggregation.tiling.base import (
 #: Inclusive lower / exclusive upper hop boundaries, in epoch milliseconds.
 TILE_START = "_tile_start"
 TILE_END = "_tile_end"
+
+#: Optional boolean column marking a row as a reversal (a delete / "before"
+#: image). When present, reversal rows subtract their IR contribution so a
+#: correction or retraction updates the tile. Supported for additive
+#: aggregations (sum, count, mean, variance/std -- the holistic sum/count/sum_sq
+#: components); max/min cannot be reversed and raise.
+REVERSAL_COLUMN = "__is_reversal"
+
+#: Batch snapshot generation stamped on every batch-seeded tile: the materialize
+#: interval end (``batch_end_ms``). Each materialize writes a complete snapshot
+#: under this generation; because collapse keys the snapshot's tiles by content
+#: (``_tile_end`` moves as the data grows), a later materialize lands its tiles
+#: at different keys and the superseded snapshot would otherwise stay readable.
+#: The batch read keeps only the latest generation per entity
+#: (:func:`keep_latest_generation`) so a refreshed snapshot retires the old one
+#: at read time instead of being summed on top of it. Not stored for streaming
+#: tiles, which accumulate rather than snapshot.
+TILE_GEN = "__batch_gen"
+
+
+def keep_latest_generation(
+    tiles: pd.DataFrame, group_by_keys: Sequence[str]
+) -> pd.DataFrame:
+    """Keep only each entity's newest batch snapshot, then drop the stamp.
+
+    Batch tiles carry a :data:`TILE_GEN` stamp (the materialize ``batch_end_ms``).
+    Successive overlapping materializations write their collapsed/tail tiles at
+    different ``_tile_end`` keys, so a prior snapshot's tiles survive under their
+    old keys; reading the window would then sum both snapshots and double-count.
+    Keeping only the maximum generation per entity serves the refreshed snapshot
+    alone. Tiles without the stamp are preserved: streaming tiles accumulate
+    rather than snapshot, and batch tiles written before a ``batch_end_ms`` was
+    available predate the stamp. Stores that return an unset value for a missing
+    requested field (Redis) surface the stamp as an all-null column, so the null
+    rows are kept rather than compared -- a null generation never equals the
+    group maximum, which would otherwise drop every unstamped row.
+    """
+    if tiles.empty or TILE_GEN not in tiles.columns:
+        return tiles
+    gen = tiles[TILE_GEN]
+    stamped = gen.notna()
+    if not stamped.any():
+        return tiles.drop(columns=[TILE_GEN])
+    keys = list(group_by_keys)
+    if keys:
+        latest = tiles.groupby(keys)[TILE_GEN].transform("max")
+    else:
+        latest = gen.max()
+    kept = tiles[~stamped | (gen == latest)]
+    return kept.drop(columns=[TILE_GEN])
+
+
+def calculate_tail_hop_size(window: timedelta) -> timedelta:
+    """Tail-hop resolution for ``window`` -- a multi-resolution ladder.
+
+    Coarsens the tail as the window grows so the number of tail hops stays
+    bounded: 1 day for windows >= 12 days, 1 hour for >= 12 hours, else 5 min.
+    """
+    if window >= timedelta(days=12):
+        return timedelta(days=1)
+    if window >= timedelta(hours=12):
+        return timedelta(hours=1)
+    return timedelta(minutes=5)
+
+
+def resolve_tail_hop_size(window: timedelta, base_hop: timedelta) -> timedelta:
+    """The tail-hop size to store, never finer than the base hop.
+
+    The ladder value is only adopted when it is a whole multiple of ``base_hop``
+    (so fine tiles re-bucket into coarse ones exactly); otherwise the base hop is
+    kept.
+    """
+    ladder = calculate_tail_hop_size(window)
+    if ladder <= base_hop:
+        return base_hop
+    base_ms = int(base_hop.total_seconds() * 1000)
+    ladder_ms = int(ladder.total_seconds() * 1000)
+    if base_ms <= 0 or ladder_ms % base_ms != 0:
+        return base_hop
+    return ladder
 
 
 def _hop_interval_ms(timestamps: pd.Series, hop_size_ms: int) -> pd.Series:
@@ -90,6 +170,26 @@ def build_online_tiles(
     work = df.copy()
     work["_hop_interval"] = _hop_interval_ms(work[timestamp_col], hop_size_ms)
 
+    has_reversal = REVERSAL_COLUMN in work.columns
+    sign = (
+        work[REVERSAL_COLUMN].map(lambda b: -1 if bool(b) else 1).astype("int64")
+        if has_reversal
+        else None
+    )
+
+    def _signed(source: str, name: str, *, count: bool = False, square: bool = False):
+        """A ``(helper_column, "sum")`` spec whose values carry the row's sign."""
+        base = work[source]
+        if count:
+            values = sign.where(base.notna(), 0)
+        elif square:
+            values = (base**2) * sign
+        else:
+            values = base * sign
+        helper = f"__signed_{name}"
+        work[helper] = values
+        return (helper, "sum")
+
     agg_dict: Dict[str, Any] = {}
     for agg in aggregations:
         feature_name = _ir_feature_name(agg, window_size)
@@ -99,21 +199,38 @@ def build_online_tiles(
         if metadata.type == "algebraic":
             tail = f"_tail_{feature_name}"
             if function == "sum":
-                agg_dict[tail] = (agg.column, "sum")
+                agg_dict[tail] = (
+                    _signed(agg.column, tail) if has_reversal else (agg.column, "sum")
+                )
             elif function == "count":
-                agg_dict[tail] = (agg.column, "count")
-            elif function == "max":
-                agg_dict[tail] = (agg.column, "max")
-            elif function == "min":
-                agg_dict[tail] = (agg.column, "min")
+                agg_dict[tail] = (
+                    _signed(agg.column, tail, count=True)
+                    if has_reversal
+                    else (agg.column, "count")
+                )
+            elif function in ("max", "min"):
+                if has_reversal and bool((sign < 0).any()):
+                    raise ValueError(
+                        f"reversal/delete events are not supported for '{function}' "
+                        f"aggregation '{feature_name}': max/min cannot be reversed."
+                    )
+                agg_dict[tail] = (agg.column, function)
         else:
             ir_columns = metadata.ir_columns or []
             if not ir_columns:
                 continue
-            agg_dict[ir_columns[0]] = (agg.column, "sum")
-            agg_dict[ir_columns[1]] = (agg.column, "count")
-            if len(ir_columns) >= 3:
-                agg_dict[ir_columns[2]] = (agg.column, lambda x: (x**2).sum())
+            if has_reversal:
+                agg_dict[ir_columns[0]] = _signed(agg.column, ir_columns[0])
+                agg_dict[ir_columns[1]] = _signed(agg.column, ir_columns[1], count=True)
+                if len(ir_columns) >= 3:
+                    agg_dict[ir_columns[2]] = _signed(
+                        agg.column, ir_columns[2], square=True
+                    )
+            else:
+                agg_dict[ir_columns[0]] = (agg.column, "sum")
+                agg_dict[ir_columns[1]] = (agg.column, "count")
+                if len(ir_columns) >= 3:
+                    agg_dict[ir_columns[2]] = (agg.column, lambda x: (x**2).sum())
 
     grouped = work.groupby(group_by_keys + ["_hop_interval"], as_index=False)
     tiles = grouped.agg(**agg_dict) if agg_dict else grouped.first()
@@ -214,6 +331,99 @@ def combine_tiles(
         combined.append(record)
 
     return pd.DataFrame(combined, columns=list(new.columns))
+
+
+def _recombine_ir_rows(
+    rows: pd.DataFrame,
+    aggregations: List[Aggregation],
+    window_size: timedelta,
+    group_cols: List[str],
+) -> pd.DataFrame:
+    """Combine IR rows by ``group_cols`` using each column's merge op."""
+    ops = ir_combine_ops(aggregations, window_size)
+    agg_map = {column: op for column, op in ops.items() if column in rows.columns}
+    return rows.groupby(group_cols, as_index=False).agg(agg_map)
+
+
+def collapse_batch_tiles(
+    tiles: pd.DataFrame,
+    aggregations: List[Aggregation],
+    group_by_keys: List[str],
+    window_size: timedelta,
+    batch_end_ms: int,
+    tail_buffer_ms: int,
+    hop_size: timedelta,
+) -> pd.DataFrame:
+    """Reduce per-hop batch tiles to one collapsed IR plus coarse tail hops.
+
+    The window as of ``batch_end_ms`` is split, per entity, into a collapsed IR
+    plus fine tail hops:
+
+    - a **collapsed** region ``(batch_end - window + tail_buffer, batch_end]`` --
+      the recent part that stays inside the window for any query within
+      ``tail_buffer`` of ``batch_end`` -- reduced to a single tile per entity
+      with ``_tile_end = batch_end``;
+    - **tail hops** ``(batch_end - window, batch_end - window + tail_buffer]`` --
+      the oldest part that ages out as the query time advances -- kept per hop so
+      the serving merge drops them by ``_tile_end`` as the window slides. The
+      tail hops are stored at :func:`resolve_tail_hop_size` granularity (a
+      multi-resolution ladder: coarser for larger windows), so a large window
+      keeps only a few tail tiles instead of ``tail_buffer / hop`` of them.
+
+    Hops older than the window at ``batch_end`` are dropped. The reduction uses
+    the same per-IR combine as the across-hop merge (sum / max / min), so it is
+    add-only and correct for every aggregation type -- no subtraction. The
+    collapsed tile is an ordinary tile row, so :func:`merge_tiles_for_window`
+    needs no change. Serving stays exact for query times up to
+    ``batch_end + tail_buffer``; beyond that the collapsed region overlaps the
+    aged-out range, so a fresh materialize must land within ``tail_buffer``.
+    """
+    if tiles.empty or not group_by_keys:
+        return tiles
+
+    keys = list(group_by_keys)
+    window_ms = int(window_size.total_seconds() * 1000)
+    window_start = batch_end_ms - window_ms
+    tail_boundary = window_start + tail_buffer_ms
+
+    in_window = tiles[tiles[TILE_END] > window_start]
+    if in_window.empty:
+        return in_window
+
+    tail = in_window[in_window[TILE_END] <= tail_boundary]
+    middle = in_window[in_window[TILE_END] > tail_boundary]
+
+    base_hop_ms = int(hop_size.total_seconds() * 1000)
+    tail_hop_ms = int(
+        resolve_tail_hop_size(window_size, hop_size).total_seconds() * 1000
+    )
+    if not tail.empty and tail_hop_ms > base_hop_ms:
+        tail = tail.copy()
+        # Round each fine hop end up to its coarse-hop boundary, then combine.
+        coarse_end = ((tail[TILE_END] + tail_hop_ms - 1) // tail_hop_ms) * tail_hop_ms
+        tail[TILE_END] = coarse_end
+        tail[TILE_START] = coarse_end - tail_hop_ms
+        tail = _recombine_ir_rows(
+            tail, aggregations, window_size, keys + [TILE_START, TILE_END]
+        )
+        tail = tail.reindex(columns=tiles.columns)
+
+    if middle.empty:
+        return tail
+
+    # Key the collapsed tile at the latest middle hop end (always hop-aligned),
+    # not raw ``batch_end``: the point-lookup reader enumerates hop-boundary keys,
+    # so an unaligned ``batch_end`` would otherwise make the collapsed tile
+    # unreadable. It stays in-window for queries up to ``batch_end + tail_buffer``.
+    collapsed_end = int(middle[TILE_END].max())
+    collapsed = _recombine_ir_rows(middle, aggregations, window_size, keys)
+    collapsed[TILE_START] = tail_boundary
+    collapsed[TILE_END] = collapsed_end
+    collapsed = collapsed.reindex(columns=tiles.columns)
+
+    if tail.empty:
+        return collapsed
+    return pd.concat([tail, collapsed], ignore_index=True)
 
 
 def merge_tiles_for_window(

@@ -200,6 +200,13 @@ class FlinkKafkaProcessor(StreamProcessor):
 
         super().__init__(fs=fs, sfv=sfv, data_source=sfv.stream_source)
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        # A tiling-enabled online view feeds raw events to the IR tiler (streaming
+        # namespace) instead of finalized Flink-SQL windows; windowing and
+        # accumulation happen in the tile store and the read-time lambda merge.
+        self._tiled = is_tiled_feature_view(sfv)
+
         # Type hinting: data_source has been checked to be a KafkaSource.
         self.data_source: KafkaSource = self.data_source  # type: ignore
 
@@ -333,7 +340,13 @@ class FlinkKafkaProcessor(StreamProcessor):
         declares ``aggregations`` they are compiled to a Flink event-time
         windowed ``GROUP BY`` over the Kafka source table. Otherwise the stream
         feature view's ``udf`` (if any) is applied directly.
+
+        A tiling-enabled online view is the exception: it emits the raw source
+        rows so the IR tiler can tile them, rather than compiling the finalized
+        windowed ``GROUP BY`` (windowing is deferred to the read-time merge).
         """
+        if self._tiled:
+            return table
         if self.sfv.aggregations:
             if self.sfv.udf:
                 logger.warning(
@@ -533,7 +546,13 @@ class FlinkKafkaProcessor(StreamProcessor):
     def _write_df(self, df: pd.DataFrame, to: PushMode) -> None:
         if df.empty:
             return
-        rows = self._latest_per_entity(df)
+        # Tiled views keep the whole micro-batch of raw events (the tiler groups
+        # and accumulates); only the finalized-window path collapses to latest.
+        rows = (
+            df.reset_index(drop=True).copy()
+            if self._tiled
+            else self._latest_per_entity(df)
+        )
         if self.preprocess_fn:
             rows = self.preprocess_fn(rows)
         if rows.empty:

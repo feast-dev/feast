@@ -17,6 +17,9 @@ import pytest
 from feast import BatchFeatureView, Entity, FeatureStore, Field, FileSource
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling import FeastOnlineTileStore, write_online_tiles
+from feast.aggregation.tiling.metadata import BATCH_NAMESPACE, STREAMING_NAMESPACE
+from feast.aggregation.tiling.producer import seed_batch_tiles_for_feature_view
+from feast.aggregation.tiling.tile_store import read_online_window
 from feast.data_format import AvroFormat
 from feast.data_source import KafkaSource
 from feast.infra.online_stores.sqlite import (
@@ -226,7 +229,9 @@ def test_get_online_features_serves_tiled_window(tmp_path):
     events = _events(now)
 
     aggs = sfv.aggregations
-    tile_store = FeastOnlineTileStore(SqliteOnlineStore(), fs.config, sfv, hop_size=HOP)
+    tile_store = FeastOnlineTileStore(
+        SqliteOnlineStore(), fs.config, sfv, hop_size=HOP, namespace=STREAMING_NAMESPACE
+    )
     write_online_tiles(
         tile_store, "unused", events, aggs, ["driver_id"], TS, WINDOW, HOP
     )
@@ -253,7 +258,9 @@ def test_get_online_features_serves_tiled_window(tmp_path):
 def test_get_online_features_unknown_entity_is_null(tmp_path):
     fs, sfv = _build_store(tmp_path)
     now = datetime.now(timezone.utc)
-    tile_store = FeastOnlineTileStore(SqliteOnlineStore(), fs.config, sfv, hop_size=HOP)
+    tile_store = FeastOnlineTileStore(
+        SqliteOnlineStore(), fs.config, sfv, hop_size=HOP, namespace=STREAMING_NAMESPACE
+    )
     write_online_tiles(
         tile_store,
         "unused",
@@ -300,6 +307,39 @@ def test_separate_pushes_into_same_hop_accumulate(tmp_path):
 
     assert response["sum_amount_3600s"][0] == pytest.approx(17.0)
     assert response["avg_amount_3600s"][0] == pytest.approx(8.5)
+
+
+def test_late_push_into_older_hop_still_serves_in_window(tmp_path):
+    # A late push carrying an event for an OLDER hop (still inside the window)
+    # must add to the window, not be lost: each hop is its own key, so the store
+    # keeps both and the read-time merge sums them. Both events are at least one
+    # hop (HOP=15m) in the past so they land in closed hops regardless of where
+    # "now" falls within the current hop -- the current open hop is not served.
+    fs, sfv = _build_store(tmp_path)
+    now = datetime.now(timezone.utc)
+
+    fs.write_to_online_store(
+        sfv.name,
+        pd.DataFrame(
+            [{"driver_id": 1, "amount": 5.0, TS: now - timedelta(minutes=20)}]
+        ),
+        transform_on_write=False,
+    )
+    # Arrives later (wall-clock) but for an earlier hop, still within the 1h window.
+    fs.write_to_online_store(
+        sfv.name,
+        pd.DataFrame(
+            [{"driver_id": 1, "amount": 7.0, TS: now - timedelta(minutes=40)}]
+        ),
+        transform_on_write=False,
+    )
+
+    response = fs.get_online_features(
+        features=["driver_tiled:sum_amount_3600s"],
+        entity_rows=[{"driver_id": 1}],
+    ).to_dict()
+
+    assert response["sum_amount_3600s"][0] == pytest.approx(12.0)
 
 
 def test_materialized_tiling_view_is_readable(tmp_path):
@@ -372,30 +412,28 @@ def _build_batch_store(tmp_path):
     return fs, bfv
 
 
-def test_write_and_read_tiling_enabled_batch_view(tmp_path):
-    # Regression: a tiling-enabled BatchFeatureView must not enter the online
-    # tile producer on write -- it has no timestamp_field and batch tile
-    # production is unsupported, so this used to raise AttributeError.
-    # write_to_online_store must take the ordinary ingest path and the read must
-    # return the finalized window values.
+def test_tiling_enabled_batch_view_is_tiled_and_serves_raw_events(tmp_path):
+    # Step 3: a tiling-enabled BatchFeatureView is now a tiled view. The
+    # timestamp field resolves from its source, so raw-event writes via
+    # write_to_online_store tile into the streaming namespace and
+    # get_online_features serves the merged window. (Distributed batch tile
+    # seeding at materialize is covered by the engine tests; the lambda merge of
+    # batch + streaming namespaces is covered in test_online_tiling_lambda.py.)
     from feast.aggregation.tiling.serving import is_tiled_feature_view
 
     fs, bfv = _build_batch_store(tmp_path)
-    assert is_tiled_feature_view(bfv) is False
+    assert is_tiled_feature_view(bfv) is True
 
     now = datetime.now(timezone.utc)
     fs.write_to_online_store(
         bfv.name,
         pd.DataFrame(
             [
-                {
-                    "driver_id": 1,
-                    "sum_amount_3600s": 42.0,
-                    "avg_amount_3600s": 21.0,
-                    TS: now,
-                }
+                {"driver_id": 1, "amount": 10.0, TS: now - timedelta(minutes=30)},
+                {"driver_id": 1, "amount": 7.0, TS: now - timedelta(minutes=20)},
             ]
         ),
+        transform_on_write=False,
     )
 
     response = fs.get_online_features(
@@ -406,8 +444,8 @@ def test_write_and_read_tiling_enabled_batch_view(tmp_path):
         entity_rows=[{"driver_id": 1}],
     ).to_dict()
 
-    assert response["sum_amount_3600s"][0] == pytest.approx(42.0)
-    assert response["avg_amount_3600s"][0] == pytest.approx(21.0)
+    assert response["sum_amount_3600s"][0] == pytest.approx(17.0)
+    assert response["avg_amount_3600s"][0] == pytest.approx(8.5)
 
 
 def test_concurrent_public_writes_into_same_hop_serialize(tmp_path, monkeypatch):
@@ -531,6 +569,52 @@ def test_windows_share_a_tile_in_a_row_replacing_store(tmp_path):
         "sum_amount_7200s": total,
         "avg_amount_7200s": mean,
     }
+
+
+def test_batch_seed_preserves_every_window_in_a_row_replacing_store(tmp_path):
+    # Batch seeding collapses each window separately, and different windows' tiles
+    # share the same (entity, hop) key. Seeding one window after another would
+    # leave only the last window's columns on a row-replacing store; the union
+    # before the write must keep every window's value.
+    fs, sfv = _build_store(tmp_path, windows=(WINDOW, 2 * WINDOW))
+    store = _RowReplacingStore()
+    now = datetime.now(timezone.utc)
+    events = _events(now)
+    batch_end_ms = int(now.timestamp() * 1000)
+
+    # A tail buffer smaller than the window forces a collapsed region, so each
+    # window writes a collapsed row at the same key (not only per-hop tail tiles).
+    seed_batch_tiles_for_feature_view(
+        store, fs.config, sfv, events, batch_end_ms=batch_end_ms, tail_buffer=HOP
+    )
+
+    batch_store = FeastOnlineTileStore(
+        store, fs.config, sfv, hop_size=HOP, namespace=BATCH_NAMESPACE
+    )
+    amounts = events.groupby("driver_id")["amount"]
+    expected_sum = amounts.sum()
+    expected_avg = amounts.mean()
+
+    for window in (WINDOW, 2 * WINDOW):
+        aggs = [agg for agg in sfv.aggregations if agg.time_window == window]
+        result = read_online_window(
+            batch_store,
+            "",
+            aggs,
+            ["driver_id"],
+            TS,
+            window,
+            [{"driver_id": 1}, {"driver_id": 2}],
+            batch_end_ms,
+        ).set_index("driver_id")
+        seconds = int(window.total_seconds())
+        for driver in (1, 2):
+            assert result.loc[driver, f"sum_amount_{seconds}s"] == pytest.approx(
+                float(expected_sum[driver])
+            )
+            assert result.loc[driver, f"avg_amount_{seconds}s"] == pytest.approx(
+                float(expected_avg[driver])
+            )
 
 
 def test_read_tiled_feature_view_async_matches_sync(tmp_path):
