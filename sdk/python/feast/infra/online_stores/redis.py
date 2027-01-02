@@ -68,13 +68,19 @@ def _versioned_fv_name(table: FeatureView, config: RepoConfig) -> str:
     )
 
 
-def _is_stale(entity_key: EntityKeyProto, nanos: int, latest_nanos: int) -> bool:
+def _is_stale(
+    entity_key: EntityKeyProto, nanos: int, latest_nanos: Optional[int]
+) -> bool:
     """Whether a row must be skipped because its key already has a row as recent.
+
+    ``latest_nanos`` is None when nothing is stored or queued yet. Zero is a real
+    event time (the Unix epoch), so it must not double as the missing marker:
+    pre-1970 rows are older than it, not newer than nothing.
 
     An online tile keeps the end of its hop as event time each time more events are
     merged into it, so a tile with the same event time replaces the stored one.
     """
-    if not latest_nanos:
+    if latest_nanos is None:
         return False
     if TILE_END_JOIN_KEY in entity_key.join_keys:
         return nanos < latest_nanos
@@ -758,16 +764,22 @@ class RedisOnlineStore(OnlineStore):
                 ts.FromDatetime(aware_ts)
                 # New timestamp in nanoseconds
                 new_total_nanos = ts.seconds * 1_000_000_000 + ts.nanos
-                # Compare against existing timestamp (nanosecond precision)
-                prev_total_nanos = 0
-                if prev_event_time:
+                # Compare against existing timestamp (nanosecond precision).
+                # A stored epoch timestamp serializes to b"", which is falsy but
+                # present; only None means nothing is stored yet.
+                prev_total_nanos: Optional[int] = None
+                if prev_event_time is not None:
                     prev_ts = Timestamp()
                     prev_ts.ParseFromString(prev_event_time)
                     prev_total_nanos = prev_ts.seconds * 1_000_000_000 + prev_ts.nanos
                 # Whichever is newer: the stored value or an earlier row of this batch
-                latest_seen_nanos = max(
-                    prev_total_nanos, batch_latest_nanos.get(redis_key_bin, 0)
-                )
+                batch_latest = batch_latest_nanos.get(redis_key_bin)
+                if prev_total_nanos is None:
+                    latest_seen_nanos = batch_latest
+                elif batch_latest is None:
+                    latest_seen_nanos = prev_total_nanos
+                else:
+                    latest_seen_nanos = max(prev_total_nanos, batch_latest)
                 # Skip only if older OR exact same instant (tiles: only if older)
                 if _is_stale(entity_key, new_total_nanos, latest_seen_nanos):
                     if progress:
@@ -865,14 +877,20 @@ class RedisOnlineStore(OnlineStore):
                 ts.FromDatetime(aware_ts)
                 new_total_nanos = ts.seconds * 1_000_000_000 + ts.nanos
 
-                prev_total_nanos = 0
-                if prev_event_time:
+                # See online_write_batch: b"" is a stored epoch timestamp,
+                # only None means nothing is stored yet.
+                prev_total_nanos: Optional[int] = None
+                if prev_event_time is not None:
                     prev_ts = Timestamp()
                     prev_ts.ParseFromString(prev_event_time)
                     prev_total_nanos = prev_ts.seconds * 1_000_000_000 + prev_ts.nanos
-                latest_seen_nanos = max(
-                    prev_total_nanos, batch_latest_nanos.get(redis_key_bin, 0)
-                )
+                batch_latest = batch_latest_nanos.get(redis_key_bin)
+                if prev_total_nanos is None:
+                    latest_seen_nanos = batch_latest
+                elif batch_latest is None:
+                    latest_seen_nanos = prev_total_nanos
+                else:
+                    latest_seen_nanos = max(prev_total_nanos, batch_latest)
                 if _is_stale(entity_key, new_total_nanos, latest_seen_nanos):
                     if progress:
                         progress(1)
