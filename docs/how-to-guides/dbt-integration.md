@@ -291,7 +291,7 @@ Feast automatically maps dbt/warehouse column types to Feast types:
 | `BOOLEAN`, `BOOL` | `Bool` |
 | `TIMESTAMP`, `DATETIME` | `UnixTimestamp` |
 | `BYTES`, `BINARY` | `Bytes` |
-| `ARRAY<type>` | `Array(type)` |
+| `ARRAY<type>`, `ARRAY(type)` | `Array(type)` |
 | `JSON`, `JSONB` | `Map` (or `Json` if declared in schema) |
 | `VARIANT`, `OBJECT` | `Map` |
 | `SUPER` | `Map` |

@@ -133,6 +133,19 @@ class TestTypeMapping:
         result = map_dbt_type_to_feast_type("ARRAY<FLOAT64>")
         assert isinstance(result, Array)
 
+    def test_parenthesized_array_types(self):
+        """Test Athena/Trino ARRAY(type) maps like ARRAY<type>."""
+        assert map_dbt_type_to_feast_type("array(varchar)") == Array(String)
+        assert map_dbt_type_to_feast_type("array(varchar(20))") == Array(String)
+        assert map_dbt_type_to_feast_type("array(bigint)") == Array(Int64)
+        assert map_dbt_type_to_feast_type("array(double)") == Array(Float64)
+        assert map_dbt_type_to_feast_type("array(decimal(10,2))") == Array(Float64)
+        assert map_dbt_type_to_feast_type("array(timestamp(6))") == Array(UnixTimestamp)
+        # Nested arrays use the same fallback as ARRAY<ARRAY<type>>.
+        assert map_dbt_type_to_feast_type("array(array(bigint))") == Array(String)
+        # An array without an element type keeps the default.
+        assert map_dbt_type_to_feast_type("ARRAY") == String
+
     def test_unknown_type_defaults_to_string(self):
         """Test unknown types default to String."""
         assert map_dbt_type_to_feast_type("UNKNOWN_TYPE") == String

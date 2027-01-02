@@ -102,7 +102,7 @@ def map_dbt_type_to_feast_type(dbt_type: str) -> FeastType:
     Handles various database type formats including:
     - Simple types: STRING, INT64, FLOAT
     - Parameterized types: VARCHAR(255), NUMBER(10,2), DECIMAL(18,0)
-    - Array types: ARRAY<STRING>, ARRAY<INT64>
+    - Array types: ARRAY<STRING>, ARRAY<INT64>, ARRAY(VARCHAR)
 
     Args:
         dbt_type: The dbt/database data type string
@@ -116,8 +116,8 @@ def map_dbt_type_to_feast_type(dbt_type: str) -> FeastType:
     # Normalize the type string
     normalized = dbt_type.upper().strip()
 
-    # Handle ARRAY types: ARRAY<element_type>
-    if normalized.startswith("ARRAY<") and normalized.endswith(">"):
+    # Handle ARRAY types: ARRAY<element_type>, or ARRAY(element_type) in Athena/Trino
+    if normalized.startswith(("ARRAY<", "ARRAY(")) and normalized.endswith((">", ")")):
         element_type_str = normalized[6:-1].strip()
         element_type = map_dbt_type_to_feast_type(element_type_str)
         # Array only supports primitive types
