@@ -595,9 +595,7 @@ class DaskOfflineStore(OfflineStore):
             sort_columns.append(created_timestamp_column)
 
         if delta_source:
-            source_df = _sort_delta_timestamps(
-                source_df, sort_columns, na_position="last"
-            )
+            source_df = _sort_by_timestamp(source_df, sort_columns, na_position="last")
         else:
             try:
                 source_df = source_df.sort_values(by=sort_columns)
@@ -1592,7 +1590,7 @@ def _apply_created_timestamp_cutoff(
     )
 
 
-def _sort_delta_timestamps(
+def _sort_by_timestamp(
     frame: dd.DataFrame,
     sort_columns: List[str],
     *,
@@ -1606,7 +1604,7 @@ def _sort_delta_timestamps(
     order = event_time.astype("int64").astype("float64")
     if na_position == "last":
         order = order.mask(event_time.isna(), float(2**63))
-    key = _unused_column_name("delta_timestamp_sort", frame, frame, [])
+    key = _unused_column_name("timestamp_sort", frame, frame, [])
     return (
         frame.assign(**{key: order})
         .sort_values(by=[key, *sort_columns], na_position=na_position)
@@ -1634,7 +1632,7 @@ def _drop_duplicates(
         sort_columns.append(created_timestamp_column)
 
     if delta_source:
-        df_to_join = _sort_delta_timestamps(
+        df_to_join = _sort_by_timestamp(
             df_to_join, sort_columns, na_position="first"
         ).persist()
     else:
