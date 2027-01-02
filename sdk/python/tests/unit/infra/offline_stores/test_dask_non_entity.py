@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import dask.dataframe as dd
 import pandas as pd
+import pytest
 
 from feast.entity import Entity
 from feast.feature_view import FeatureView, Field
@@ -241,6 +242,63 @@ class TestNonEntityRetrieval:
         assert len(driver1_data) >= 1
         # Latest value should be 0.3 (from 2023-01-05)
         assert 0.3 in driver1_data["conv_rate"].values
+
+    @pytest.mark.parametrize(
+        ("ttl", "end_date"),
+        [
+            (None, datetime(2023, 1, 7, tzinfo=timezone.utc)),
+            (timedelta(days=30), datetime(2023, 1, 7, tzinfo=timezone.utc)),
+            (None, None),
+        ],
+    )
+    def test_start_date_excludes_older_rows(self, monkeypatch, ttl, end_date):
+        """Test that entities with rows before start_date only are left out"""
+        src = pd.DataFrame(
+            {
+                "driver_id": [1, 2, 2, 3],
+                "event_timestamp": pd.to_datetime(
+                    [
+                        "2023-01-01T08:00:00Z",  # Before start_date
+                        "2023-01-01T08:00:00Z",  # Before start_date
+                        "2023-01-02T00:00:00Z",  # At start_date
+                        "2023-01-05T12:00:00Z",  # Within range
+                    ]
+                ),
+                "conv_rate": [0.1, 0.2, 0.3, 0.4],
+            }
+        )
+        ddf = dd.from_pandas(src, npartitions=1)
+        monkeypatch.setattr(dask_mod, "_read_datasource", lambda ds, repo_path: ddf)
+
+        fv = FeatureView(
+            name="test_fv",
+            entities=_mock_entity(),
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="conv_rate", dtype=Float32),
+            ],
+            source=FileSource(path="unused", timestamp_field="event_timestamp"),
+            ttl=ttl,
+        )
+
+        df = DaskOfflineStore.get_historical_features(
+            config=RepoConfig(
+                project="test_project",
+                registry="test_registry",
+                provider="local",
+                offline_store=_mock_dask_offline_store_config(),
+            ),
+            feature_views=[fv],
+            feature_refs=["test_fv:conv_rate"],
+            entity_df=None,
+            registry=MagicMock(),
+            project="test_project",
+            start_date=datetime(2023, 1, 2, tzinfo=timezone.utc),
+            end_date=end_date,
+        ).to_df()
+
+        rows = df.sort_values("conv_rate")
+        assert rows[["driver_id", "conv_rate"]].values.tolist() == [[2, 0.3], [3, 0.4]]
 
     def test_non_entity_mode_with_end_date_only_calculates_start_from_ttl(
         self, monkeypatch
