@@ -1528,9 +1528,52 @@ class SnowflakeRegistry(BaseRegistry):
                             project_id = '{name}'
                     """
                     execute_snowflake_statement(conn, query)
+            self._evict_project_from_cache(name)
             return
 
         raise ProjectNotFoundException(name)
+
+    def _evict_project_from_cache(self, project: str):
+        # Hold the refresh lock so a cached read can't publish a newer proto
+        # and timestamp between reading the cache and swapping in the filtered
+        # copy; the eviction then always filters the latest published proto.
+        with self._refresh_lock:
+            if self.cached_registry_proto is None:
+                return
+            self.cached_registry_proto = self._registry_proto_without_project(
+                self.cached_registry_proto, project
+            )
+
+    @staticmethod
+    def _registry_proto_without_project(
+        cached: RegistryProto, project: str
+    ) -> RegistryProto:
+        # Build a new proto rather than editing the cached one in place, so the
+        # memoized proto_registry_utils lookups don't keep serving old results.
+        evicted = RegistryProto()
+        evicted.CopyFrom(cached)
+        for attr in (
+            "entities",
+            "feature_views",
+            "on_demand_feature_views",
+            "stream_feature_views",
+            "label_views",
+            "feature_services",
+            "saved_datasets",
+            "permissions",
+        ):
+            del getattr(evicted, attr)[:]
+            getattr(evicted, attr).extend(
+                obj for obj in getattr(cached, attr) if obj.spec.project != project
+            )
+        for attr in ("data_sources", "validation_references", "project_metadata"):
+            del getattr(evicted, attr)[:]
+            getattr(evicted, attr).extend(
+                obj for obj in getattr(cached, attr) if obj.project != project
+            )
+        del evicted.projects[:]
+        evicted.projects.extend(p for p in cached.projects if p.spec.name != project)
+        return evicted
 
     def _get_project(
         self,
