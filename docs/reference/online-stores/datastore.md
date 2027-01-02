@@ -23,6 +23,10 @@ online_store:
 
 The full set of configuration options is available in [DatastoreOnlineStoreConfig](https://rtd.feast.dev/en/latest/#feast.infra.online_stores.datastore.DatastoreOnlineStoreConfig).
 
+## Batched Multi-Feature-View Reads
+
+A Datastore `Lookup` request can read rows of any feature view. When a request spans several feature views, the rows of all of them are looked up together, so a request for 10 feature views and 10 entities costs **1** `Lookup` instead of 10. Datastore accepts up to 1,000 keys per `Lookup`, and larger reads are split into requests of that size. Requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one feature view at a time instead, because a batched read holds the rows of every view at once. A single-view request is never batched. Set `max_batched_result_rows: 0` to turn batching off.
+
 ## Functionality Matrix
 
 The set of functionality supported by online stores is described in detail [here](overview.md#functionality).
