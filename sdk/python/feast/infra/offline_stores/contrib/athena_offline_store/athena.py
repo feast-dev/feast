@@ -665,25 +665,9 @@ WITH entity_dataframe AS (
 ),
 
 /*
- 2. If the `created_timestamp_column` has been set, we need to
- deduplicate the data first. This is done by calculating the
- `MAX(created_at_timestamp)` for each event_timestamp.
- We then join the data on the next CTE
-*/
-{% if featureview.created_timestamp_column %}
-{{ featureview.name }}__dedup AS (
-    SELECT
-        {{featureview.name}}__entity_row_unique_id,
-        event_timestamp,
-        MAX(created_timestamp) as created_timestamp
-    FROM {{ featureview.name }}__base
-    GROUP BY {{featureview.name}}__entity_row_unique_id, event_timestamp
-),
-{% endif %}
-
-/*
- 3. The data has been filtered during the first CTE "*__base"
- Thus we only need to compute the latest timestamp of each feature.
+ 2. The data has been filtered during the first CTE "*__base"
+ Thus we only need to pick the latest row for each entity row. Rows that tie on
+ the event timestamp are ordered by created timestamp, with a missing one last.
 */
 {{ featureview.name }}__latest AS (
     SELECT *
@@ -695,19 +679,12 @@ WITH entity_dataframe AS (
                 ORDER BY base.event_timestamp DESC{% if featureview.created_timestamp_column %},base.created_timestamp DESC{% endif %}
             ) AS row_number
         FROM {{ featureview.name }}__base as base
-        {% if featureview.created_timestamp_column %}
-            INNER JOIN {{ featureview.name }}__dedup as dedup
-            ON TRUE
-            AND base.{{featureview.name}}__entity_row_unique_id = dedup.{{featureview.name}}__entity_row_unique_id
-            AND base.event_timestamp = dedup.event_timestamp
-            AND base.created_timestamp = dedup.created_timestamp
-        {% endif %}
     )
     WHERE row_number = 1
 ),
 
 /*
- 4. `__latest` already holds the one row chosen for each entity row, with its
+ 3. `__latest` already holds the one row chosen for each entity row, with its
  feature values. Joining it back to "base" on the timestamps would return every
  row that ties on them, and repeat the entity row once per tied row.
 */

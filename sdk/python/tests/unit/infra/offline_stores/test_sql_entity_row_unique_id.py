@@ -2,7 +2,8 @@
 values and event timestamp. Rows whose values concatenate to the same string,
 such as driver_id=1, customer_id=12 and driver_id=11, customer_id=2, must still
 get their own feature values. Source rows that tie on the event (and created)
-timestamp must not repeat an entity row."""
+timestamp must not repeat an entity row, and source rows without a created
+timestamp must not be lost."""
 
 import re
 from typing import Optional
@@ -20,6 +21,12 @@ DUCKDB_RUNNABLE_TEMPLATE_MODULES = [
     "feast.infra.offline_stores.contrib.postgres_offline_store.postgres",
     "feast.infra.offline_stores.contrib.trino_offline_store.trino",
     "feast.infra.offline_stores.contrib.clickhouse_offline_store.clickhouse",
+]
+
+# Databases that put nulls first when they sort in descending order.
+NULLS_FIRST_ON_DESC_MODULES = [
+    "feast.infra.offline_stores.redshift",
+    "feast.infra.offline_stores.contrib.postgres_offline_store.postgres",
 ]
 
 # Templates that use SQL DuckDB does not support (ASOF ... MATCH_CONDITION,
@@ -122,6 +129,59 @@ def test_source_rows_tied_on_timestamps_return_one_row_per_entity_row(
     }
     assert rows[(1, 12)] in (100, 150)
     assert rows[(11, 2)] == 200
+
+
+@pytest.mark.parametrize("module_name", DUCKDB_RUNNABLE_TEMPLATE_MODULES)
+def test_source_rows_without_created_timestamp_are_kept(module_name):
+    module = pytest.importorskip(module_name)
+    con = duckdb.connect()
+    con.execute("CREATE MACRO from_iso8601_timestamp(s) AS CAST(s AS TIMESTAMP)")
+    if module_name in NULLS_FIRST_ON_DESC_MODULES:
+        con.execute("SET default_null_order = 'postgres'")
+    con.execute(
+        "CREATE TABLE entity_df AS SELECT * FROM (VALUES "
+        "(1, 12, TIMESTAMP '2025-01-02 00:00:00'), "
+        "(2, 12, TIMESTAMP '2025-01-02 00:00:00'), "
+        "(3, 12, TIMESTAMP '2025-01-02 00:00:00')"
+        ") AS t(driver_id, customer_id, event_timestamp)"
+    )
+    # driver 1 has one source row, without a created timestamp.
+    # driver 2 has an older source row that does have one.
+    # driver 3 has two source rows for the same event, and only one of them has it.
+    con.execute(
+        "CREATE TABLE feature_table AS SELECT * FROM (VALUES "
+        "(1, 12, TIMESTAMP '2025-01-01 00:00:00', NULL, 100), "
+        "(2, 12, TIMESTAMP '2024-12-01 00:00:00', TIMESTAMP '2024-12-01 06:00:00', 150), "
+        "(2, 12, TIMESTAMP '2025-01-01 00:00:00', NULL, 200), "
+        "(3, 12, TIMESTAMP '2025-01-01 00:00:00', NULL, 250), "
+        "(3, 12, TIMESTAMP '2025-01-01 00:00:00', TIMESTAMP '2025-01-01 06:00:00', 300)"
+        ") AS t(driver_id, customer_id, event_timestamp, created_ts, trips)"
+    )
+
+    query = _render(module.MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN, "created_ts")
+    df = con.execute(query).df().astype({"trips": "Int64"})
+
+    rows = sorted(zip(df["driver_id"], df["trips"].fillna(-1)))
+    assert rows == [(1, 100), (2, 200), (3, 300)]
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "feast.infra.offline_stores.bigquery",
+        "feast.infra.offline_stores.snowflake",
+        "feast.infra.offline_stores.contrib.spark_offline_store.spark",
+    ],
+)
+def test_created_timestamp_is_not_a_join_key(module_name):
+    """A null never equals a null in a join, so rows without a value would be lost."""
+    module = pytest.importorskip(module_name)
+    query = _render(module.MULTIPLE_FEATURE_VIEW_POINT_IN_TIME_JOIN, "created_ts")
+
+    assert "created_ts" in query
+    assert not re.search(r"USING\s*\([^)]*created_timestamp", query)
+    # One row per event is still needed, or an entity row could be repeated.
+    assert re.search(r"ROW_NUMBER\(\) ?OVER", query)
 
 
 @pytest.mark.parametrize("module_name", OTHER_TEMPLATE_MODULES)
