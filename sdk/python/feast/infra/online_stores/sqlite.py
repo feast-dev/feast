@@ -15,6 +15,7 @@ import itertools
 import logging
 import os
 import sqlite3
+import threading
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -246,6 +247,10 @@ class SqliteOnlineStore(OnlineStore):
 
     _conn: Optional[sqlite3.Connection] = None
     _table_has_value_num: Optional[Dict[str, bool]] = None
+    # All threads share the connection. From Python 3.12 on, using it from two threads
+    # at once can return the wrong rows (python/cpython#160699).
+    # Re-entrant, so that a progress callback can read the store during a write.
+    _transaction_lock = threading.RLock()
 
     @staticmethod
     def _get_db_path(config: RepoConfig) -> str:
@@ -276,8 +281,9 @@ class SqliteOnlineStore(OnlineStore):
         if table_name in self._table_has_value_num:
             return self._table_has_value_num[table_name]
 
-        cur = conn.execute(f"PRAGMA table_info({_quote_id(table_name)})")
-        columns = {row[1] for row in cur.fetchall()}
+        with self._transaction_lock:
+            cur = conn.execute(f"PRAGMA table_info({_quote_id(table_name)})")
+            columns = {row[1] for row in cur.fetchall()}
         exists = "value_num" in columns
         self._table_has_value_num[table_name] = exists
         return exists
@@ -355,7 +361,7 @@ class SqliteOnlineStore(OnlineStore):
             f"OR excluded.event_ts >= ({stored_event_ts});"
         )
 
-        with conn:
+        with self._transaction_lock, conn:
             for entity_key, values, timestamp, created_ts in data:
                 entity_key_bin = serialize_entity_key(
                     entity_key,
@@ -427,15 +433,16 @@ class SqliteOnlineStore(OnlineStore):
         rows: Dict[bytes, List[Any]] = {}
         for start in range(0, len(unique_keys), batch_size):
             batch = unique_keys[start : start + batch_size]
-            cur.execute(
-                f"SELECT entity_key, feature_name, value, event_ts "
-                f"FROM {_quote_id(table_name)} "
-                f"WHERE entity_key IN ({','.join('?' * len(batch))}) "
-                f"ORDER BY entity_key",
-                batch,
-            )
-            for k, group in itertools.groupby(cur.fetchall(), key=lambda r: r[0]):
-                rows[k] = list(group)
+            with self._transaction_lock:
+                cur.execute(
+                    f"SELECT entity_key, feature_name, value, event_ts "
+                    f"FROM {_quote_id(table_name)} "
+                    f"WHERE entity_key IN ({','.join('?' * len(batch))}) "
+                    f"ORDER BY entity_key",
+                    batch,
+                )
+                for k, group in itertools.groupby(cur.fetchall(), key=lambda r: r[0]):
+                    rows[k] = list(group)
         for entity_key_bin in serialized_entity_keys:
             res = {}
             res_ts = None
