@@ -588,3 +588,25 @@ def test_local_output_node_appends_for_sequence_mode():
 
     assert context.online_store.online_append.call_count == 1
     context.online_store.online_write_batch.assert_not_called()
+
+
+def test_local_dedup_node_does_not_output_the_dataframe_index():
+    context = create_context(
+        node_outputs={"source": ArrowTableValue(pa.Table.from_pandas(sample_df))}
+    )
+    node = LocalDedupNode(
+        name="dedup",
+        column_info=ColumnInfo(
+            join_keys=["entity_id"],
+            feature_cols=["value"],
+            ts_col="event_timestamp",
+            created_ts_col=None,
+        ),
+        backend=backend,
+    )
+    node.add_input(MagicMock())
+    node.inputs[0].name = "source"
+
+    result = node.execute(context)
+
+    assert result.data.column_names == ["entity_id", "value", "event_timestamp"]

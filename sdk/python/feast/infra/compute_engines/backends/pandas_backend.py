@@ -47,7 +47,10 @@ class PandasBackend(DataFrameBackend):
         return df[mask]
 
     def to_arrow(self, df):
-        return pa.Table.from_pandas(df)
+        # Drop an unnamed index left by a filter, sort or dedup, but keep a named
+        # one, because a UDF can return a column such as the timestamp in it.
+        named = any(name is not None for name in df.index.names)
+        return pa.Table.from_pandas(df, preserve_index=None if named else False)
 
     def to_timedelta_value(self, delta: timedelta):
         return pd.to_timedelta(delta)
