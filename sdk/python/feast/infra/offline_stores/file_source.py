@@ -248,8 +248,11 @@ class FileSource(DataSource):
                 get_delta_storage_options,
             )
 
+            # deltalake reads URIs itself, including file:// ones. Only plain
+            # paths are relative to the feature repo.
+            table_uri = self.path if "://" in self.path else absolute_path
             delta_schema = DeltaTable(
-                self.path, storage_options=get_delta_storage_options(self) or None
+                table_uri, storage_options=get_delta_storage_options(self) or None
             ).schema()
             if hasattr(delta_schema, "to_arrow"):
                 # deltalake >= 0.10.0
