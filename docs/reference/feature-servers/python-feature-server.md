@@ -397,27 +397,38 @@ thread from starting). All categories default to `true` except
 | `feast_offline_store_request_latency_seconds` | Histogram | `method` | `offline_features` | Latency of offline store retrieval operations |
 | `feast_offline_store_row_count` | Histogram | `method` | `offline_features` | Rows returned by offline store retrieval |
 
-### Feature count bucketing
+### Configurable feature-count bins
 
 The `feature_count` label on `feast_feature_server_request_latency_seconds`
-is bucketed rather than exact, to keep cardinality bounded for feature
-services that vary widely in how many features they request. By default,
-counts are grouped into `0`, `1-10`, `11-50`, `51-200`, and `201+`.
+is bucketed to keep cardinality bounded. By default, counts are grouped into
+`0`, `1-10`, `11-50`, `51-200`, and `201+` via `feature_count_bins: [10, 50, 200]`.
 
-Customize the bucket boundaries with `feature_count_bins` in the `metrics`
-block:
+The `feature_view_count` label is opt-in (`feature_view_count_bins` unset by
+default, raw integer used). To bound both, configure bin boundaries in
+`feature_store.yaml`:
 
 ```yaml
 feature_server:
   type: local
   metrics:
     enabled: true
-    feature_count_bins: [5, 20]
+    feature_count_bins: [10, 50, 200]       # maps counts to '1-10','11-50','51-200','201+'
+    feature_view_count_bins: [5, 10, 20]    # maps counts to '1-5','6-10','11-20','21+'
 ```
 
-This produces the labels `0`, `1-5`, `6-20`, and `21+`. Note that this only
-affects the Prometheus label; the `feature_count` field in audit logs (see
-below) always reports the exact count.
+Bin boundary semantics:
+
+| Count value | Label with `[10, 50, 200]` |
+|-------------|---------------------------|
+| 0           | `0`                       |
+| 1 – 10      | `1-10`                    |
+| 11 – 50     | `11-50`                   |
+| 51 – 200    | `51-200`                  |
+| 201+        | `201+`                    |
+
+Each boundary is **inclusive** (count = 10 → `1-10`; count = 11 → `11-50`).
+
+> **Note:** The `feature_count` field in audit logs always reports the exact count regardless of bin configuration.
 
 ### Request status labels
 

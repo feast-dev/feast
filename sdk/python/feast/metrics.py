@@ -131,6 +131,8 @@ class _MetricsFlags:
     freshness: bool = False
     offline_features: bool = False
     audit_logging: bool = False
+    feature_count_bins: Optional[List[int]] = None
+    feature_view_count_bins: Optional[List[int]] = None
 
 
 _config = _MetricsFlags()
@@ -165,6 +167,8 @@ def build_metrics_flags(metrics_config: Optional[object] = None) -> _MetricsFlag
         freshness=getattr(metrics_config, "freshness", True),
         offline_features=getattr(metrics_config, "offline_features", True),
         audit_logging=getattr(metrics_config, "audit_logging", False),
+        feature_count_bins=getattr(metrics_config, "feature_count_bins", None),
+        feature_view_count_bins=getattr(metrics_config, "feature_view_count_bins", None),
     )
 
 
@@ -304,6 +308,36 @@ audit_logger = logging.getLogger("feast.audit")
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def bin_feature_count(count: int, bins: List[int]) -> str:
+    """Map a raw integer count to a bounded bin label.
+
+    Returns ``'0'`` when *count* is 0.  For positive counts, walks *bins*
+    (sorted ascending) and returns a half-open interval label such as
+    ``'1-10'``, ``'11-50'``, ``'51-200'``, or ``'201+'`` (open upper
+    bound for the last bin).
+
+    This is used to convert raw ``feature_count`` / ``feature_view_count``
+    values into bounded Prometheus label values, preventing unbounded
+    time-series cardinality in high-throughput deployments.
+
+    Example::
+
+        bin_feature_count(0,   [10, 50, 200]) == '0'
+        bin_feature_count(5,   [10, 50, 200]) == '1-10'
+        bin_feature_count(10,  [10, 50, 200]) == '1-10'   # inclusive upper
+        bin_feature_count(11,  [10, 50, 200]) == '11-50'
+        bin_feature_count(201, [10, 50, 200]) == '201+'
+    """
+    if count == 0:
+        return "0"
+    prev = 0
+    for b in sorted(bins):
+        if count <= b:
+            return f"1-{b}" if prev == 0 else f"{prev + 1}-{b}"
+        prev = b
+    return f"{prev + 1}+"
 
 
 class RequestMetricsContext:

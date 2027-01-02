@@ -2614,3 +2614,204 @@ class TestFeatureFreshnessMultiprocessMode:
 
         assert result.returncode == 0, result.stderr
         assert result.stdout.split() == ["86400.0", "None"]
+
+
+class TestBinFeatureCount:
+    """Unit tests for the bin_feature_count pure function."""
+
+    def test_zero_returns_zero_string(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(0, [10, 50, 200]) == "0"
+
+    def test_first_bin_lower_boundary(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(1, [10, 50, 200]) == "1-10"
+
+    def test_first_bin_upper_boundary_inclusive(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(10, [10, 50, 200]) == "1-10"
+
+    def test_second_bin(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(11, [10, 50, 200]) == "11-50"
+        assert bin_feature_count(50, [10, 50, 200]) == "11-50"
+
+    def test_third_bin(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(51, [10, 50, 200]) == "51-200"
+        assert bin_feature_count(200, [10, 50, 200]) == "51-200"
+
+    def test_overflow_bin(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(201, [10, 50, 200]) == "201+"
+        assert bin_feature_count(9999, [10, 50, 200]) == "201+"
+
+    def test_single_bin(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(5, [100]) == "1-100"
+        assert bin_feature_count(100, [100]) == "1-100"
+        assert bin_feature_count(101, [100]) == "101+"
+
+    def test_unsorted_bins_are_sorted(self):
+        from feast.metrics import bin_feature_count
+
+        assert bin_feature_count(5, [200, 10, 50]) == "1-10"
+        assert bin_feature_count(15, [200, 10, 50]) == "11-50"
+
+    def test_feature_view_count_bins(self):
+        from feast.metrics import bin_feature_count
+
+        bins = [5, 10, 20]
+        assert bin_feature_count(0, bins) == "0"
+        assert bin_feature_count(3, bins) == "1-5"
+        assert bin_feature_count(5, bins) == "1-5"
+        assert bin_feature_count(6, bins) == "6-10"
+        assert bin_feature_count(10, bins) == "6-10"
+        assert bin_feature_count(11, bins) == "11-20"
+        assert bin_feature_count(21, bins) == "21+"
+
+
+class TestResolveFeatureCountsWithBins:
+    """_resolve_feature_counts applies binning when bins are configured on _config."""
+
+    def _set_bins(self, fc_bins, fvc_bins=None):
+        import feast.metrics as m
+
+        m._config.feature_count_bins = fc_bins
+        m._config.feature_view_count_bins = fvc_bins
+
+    def _clear_bins(self):
+        import feast.metrics as m
+
+        m._config.feature_count_bins = None
+        m._config.feature_view_count_bins = None
+
+    def test_raw_integers_by_default(self):
+        """Default behaviour (no bins) returns raw integer strings."""
+        from feast.feature_server import _resolve_feature_counts
+
+        self._clear_bins()
+        refs = ["fv1:a", "fv1:b", "fv2:c"]
+        feat_label, fv_label = _resolve_feature_counts(refs)
+        assert feat_label == "3"
+        assert fv_label == "2"
+
+    def test_feature_count_binned_when_configured(self):
+        from feast.feature_server import _resolve_feature_counts
+
+        self._set_bins([10, 50, 200])
+        refs = ["fv1:a", "fv1:b", "fv2:c"]
+        feat_label, fv_label = _resolve_feature_counts(refs)
+        assert feat_label == "1-10"
+        assert fv_label == "2"  # fvc_bins=None → raw
+        self._clear_bins()
+
+    def test_both_counts_binned_when_both_configured(self):
+        from feast.feature_server import _resolve_feature_counts
+
+        self._set_bins([10, 50, 200], fvc_bins=[5, 10, 20])
+        refs = ["fv1:a", "fv1:b", "fv2:c"]
+        feat_label, fv_label = _resolve_feature_counts(refs)
+        assert feat_label == "1-10"
+        assert fv_label == "1-5"
+        self._clear_bins()
+
+    def test_zero_feature_count_returns_zero(self):
+        from feast.feature_server import _resolve_feature_counts
+
+        self._set_bins([10, 50, 200])
+        feat_label, fv_label = _resolve_feature_counts([])
+        assert feat_label == "0"
+        assert fv_label == "0"
+        self._clear_bins()
+
+    def test_overflow_bin_label(self):
+        from feast.feature_server import _resolve_feature_counts
+
+        self._set_bins([10, 50, 200])
+        refs = [f"fv1:feat_{i}" for i in range(250)]
+        feat_label, _ = _resolve_feature_counts(refs)
+        assert feat_label == "201+"
+        self._clear_bins()
+
+
+class TestBuildMetricsFlagsWithBins:
+    """build_metrics_flags passes feature_count_bins / feature_view_count_bins through."""
+
+    def test_no_config_bins_default_to_none(self):
+        from feast.metrics import build_metrics_flags
+
+        flags = build_metrics_flags(None)
+        assert flags.feature_count_bins is None
+        assert flags.feature_view_count_bins is None
+
+    def test_bins_propagated_from_config(self):
+        from types import SimpleNamespace
+
+        from feast.metrics import build_metrics_flags
+
+        mc = SimpleNamespace(
+            enabled=True,
+            resource=True,
+            request=True,
+            online_features=True,
+            push=True,
+            materialization=True,
+            freshness=True,
+            offline_features=True,
+            audit_logging=False,
+            feature_count_bins=[10, 50, 200],
+            feature_view_count_bins=[5, 10, 20],
+        )
+        flags = build_metrics_flags(mc)
+        assert flags.feature_count_bins == [10, 50, 200]
+        assert flags.feature_view_count_bins == [5, 10, 20]
+
+    def test_missing_bin_attrs_fall_back_to_none(self):
+        """Config without the new fields (e.g. older YAML) uses None."""
+        from types import SimpleNamespace
+
+        from feast.metrics import build_metrics_flags
+
+        mc = SimpleNamespace(
+            enabled=True,
+            resource=True,
+            request=True,
+            online_features=True,
+            push=True,
+            materialization=True,
+            freshness=True,
+            offline_features=True,
+            audit_logging=False,
+        )
+        flags = build_metrics_flags(mc)
+        assert flags.feature_count_bins is None
+        assert flags.feature_view_count_bins is None
+
+    def test_only_feature_count_bins_set(self):
+        from types import SimpleNamespace
+
+        from feast.metrics import build_metrics_flags
+
+        mc = SimpleNamespace(
+            enabled=True,
+            resource=True,
+            request=True,
+            online_features=True,
+            push=True,
+            materialization=True,
+            freshness=True,
+            offline_features=True,
+            audit_logging=False,
+            feature_count_bins=[10, 50, 200],
+        )
+        flags = build_metrics_flags(mc)
+        assert flags.feature_count_bins == [10, 50, 200]
+        assert flags.feature_view_count_bins is None
