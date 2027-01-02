@@ -27,6 +27,10 @@ online_store:
 
 The full set of configuration options is available in [ElasticsearchOnlineStoreConfig](https://rtd.feast.dev/en/master/#feast.infra.online_stores.elasticsearch_online_store.ElasticsearchOnlineStoreConfig).
 
+## Batched Multi-Feature-View Reads
+
+Each feature view is stored in its own index. When a request spans several feature views, the search of each one is sent in the same `_msearch` request, so a request for 10 feature views costs **1** request instead of 10. Requests larger than `max_batched_result_rows` (entity rows × feature views, default 2048) read one feature view at a time instead, because a batched read holds the rows of every view at once. A single-view request is never batched. Set `max_batched_result_rows: 0` to turn batching off.
+
 ## Functionality Matrix
 
 
