@@ -2212,6 +2212,13 @@ def spark_schema_to_np_dtypes(dtypes: List[Tuple[str, str]]) -> Iterator[np.dtyp
 
 def arrow_to_pg_type(t_str: str) -> str:
     try:
+        if t_str.startswith("list<item: "):
+            # A list of scalars is an array of the item's Postgres type. Nested
+            # lists and lists of jsonb values are not uploaded as arrays.
+            item_type = arrow_to_pg_type(t_str[len("list<item: ") : -1])
+            if item_type == "jsonb" or item_type.endswith("[]"):
+                raise ValueError(t_str)
+            return f"{item_type}[]"
         if t_str.startswith("timestamp") or t_str.startswith("datetime"):
             return "timestamptz" if "tz=" in t_str else "timestamp"
         if t_str.startswith("map<"):
@@ -2233,11 +2240,6 @@ def arrow_to_pg_type(t_str: str) -> str:
             "int16": "smallint",
             "int32": "int",
             "int64": "bigint",
-            "list<item: int32>": "int[]",
-            "list<item: int64>": "bigint[]",
-            "list<item: bool>": "boolean[]",
-            "list<item: double>": "double precision[]",
-            "list<item: timestamp[us]>": "timestamp[]",
             "uint8": "smallint",
             "uint16": "int",
             "uint32": "bigint",
@@ -2248,7 +2250,7 @@ def arrow_to_pg_type(t_str: str) -> str:
             "large_binary": "bytea",
             "string": "text",
         }[t_str]
-    except KeyError:
+    except (KeyError, ValueError):
         raise ValueError(f"Unsupported type: {t_str}")
 
 
