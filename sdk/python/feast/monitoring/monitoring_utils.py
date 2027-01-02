@@ -37,6 +37,8 @@ MONITORING_TIMESTAMP_FIELDS: Tuple[str, ...] = (
     "metric_date",
     "computed_at",
     "max_event_timestamp",
+    "feature_computation_timestamp",
+    "export_timestamp",
 )
 
 FEATURE_METRICS_COLUMNS: List[str] = [

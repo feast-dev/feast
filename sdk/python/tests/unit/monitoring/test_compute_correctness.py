@@ -469,6 +469,55 @@ class TestPostgresComputeCorrectness:
         self.conn.execute("DROP TABLE IF EXISTS feast_test_monitoring_correctness")
         self.conn.close()
 
+    def test_existing_monitoring_tables_accept_metric_upserts(self, monkeypatch):
+        from contextlib import nullcontext
+        from uuid import uuid4
+
+        from psycopg import sql
+
+        from feast.infra.offline_stores.contrib.postgres_offline_store import postgres
+        from feast.repo_config import RepoConfig
+
+        schema = sql.Identifier(f"monitoring_test_{uuid4().hex}")
+        config = RepoConfig(
+            project="test",
+            registry="unused.db",
+            offline_store=postgres.PostgreSQLOfflineStoreConfig(
+                host="unused", database="unused", user="unused", password="unused"
+            ),
+        )
+        store = postgres.PostgreSQLOfflineStore
+        monkeypatch.setattr(postgres, "_get_conn", lambda _: nullcontext(self.conn))
+        self.conn.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        try:
+            self.conn.execute(sql.SQL("SET search_path TO {}").format(schema))
+            store.ensure_monitoring_tables(config)
+            store.ensure_monitoring_tables(config)
+            row = {
+                "project_id": "test",
+                "feature_view_name": "view",
+                "metric_date": datetime(2025, 1, 15).date(),
+                "granularity": "daily",
+                "data_source_type": "batch",
+                "computed_at": datetime(2025, 1, 15, tzinfo=timezone.utc),
+                "is_baseline": False,
+            }
+            for metric_type, values in (
+                (
+                    "feature",
+                    {"feature_name": "value", "feature_type": "int", "row_count": 2},
+                ),
+                ("feature_view", {"total_row_count": 2}),
+            ):
+                store.save_monitoring_metrics(config, metric_type, [{**row, **values}])
+                rows = store.query_monitoring_metrics(config, "test", metric_type)
+                assert len(rows) == 1
+                assert rows[0]["feature_view_name"] == "view"
+                assert all(rows[0][key] == value for key, value in values.items())
+        finally:
+            self.conn.execute("RESET search_path")
+            self.conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
     def test_numeric_stats(self):
         from feast.infra.offline_stores.contrib.postgres_offline_store.postgres import (
             _sql_numeric_stats,
