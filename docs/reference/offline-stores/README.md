@@ -26,6 +26,10 @@ Please see [Offline Store](../../getting-started/components/offline-store.md) fo
 [redshift.md](redshift.md)
 {% endcontent-ref %}
 
+{% content-ref url="doris.md" %}
+[doris.md](doris.md)
+{% endcontent-ref %}
+
 {% content-ref url="duckdb.md" %}
 [duckdb.md](duckdb.md)
 {% endcontent-ref %}

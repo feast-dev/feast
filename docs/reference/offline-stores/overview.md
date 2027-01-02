@@ -34,6 +34,8 @@ point-in-time joins and supports local on-demand transforms and Parquet saved
 datasets. Computation and materialization remain managed by Chronon; see its
 [functionality matrix](chronon.md#functionality-matrix) for supported operations.
 
+The community [Apache Doris offline store](doris.md) uses ConnectorX for historical retrieval, latest-row materialization and time-range reads. It supports DataFrame, Arrow and SQL output and local on-demand transforms. It is read-only.
+
 Below is a matrix indicating which offline stores support which methods.
 
 || | Dask | BigQuery | Snowflake | Redshift | Postgres | Spark | Trino | Couchbase | Ray |

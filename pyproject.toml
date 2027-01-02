@@ -67,6 +67,7 @@ clickhouse = ["clickhouse-connect>=0.7.19"]
 couchbase = ["couchbase==4.3.6", "couchbase-columnar==1.0.1"]
 delta = ["deltalake<1.0.0"]
 docling = ["docling>=2.135.0"]
+doris = ["connectorx>=0.4.6,<0.5"]
 duckdb = [
     "ibis-framework[duckdb]>=10.0.0",
     # DuckDB 2.0 removed fetch_record_batch(); ibis 12.0 still uses it in
