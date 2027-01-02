@@ -1004,6 +1004,7 @@ class PostgreSQLOnlineStore(OnlineStore):
             top_k: Number of items to return
             distance_metric: Distance metric to use (optional)
             query_string: The query string to search for using keyword search (optional)
+            filters: Metadata filters that the returned items must match (optional)
 
         Returns:
             List of tuples containing the event timestamp, entity key, and feature values
@@ -1057,25 +1058,19 @@ class PostgreSQLOnlineStore(OnlineStore):
             query = None
             params: Any = None
 
+            # Filters are applied while the top_k candidates are picked. Applied after
+            # that, they could only remove candidates, and a search would return fewer
+            # rows than there are matches.
             filter_clause, filter_params = PostgresFilterTranslator(
-                table_name, alias="t1"
+                table_name
             ).translate(filters)
-            has_filters = bool(filter_params) or (
-                filters is not None
-                and not filter_params
-                and filter_clause.as_string(conn) != ""
-            )
+            candidate_filter: sql.Composable = sql.SQL("")
+            if filter_clause.as_string(conn):
+                candidate_filter = sql.SQL(" AND ") + filter_clause
 
             if embedding is not None and query_string is not None and string_fields:
                 # Case 1: Hybrid Search (vector + text)
                 tsquery_str = " & ".join(query_string.split())
-
-                outer_where_parts: list[sql.Composable] = [
-                    sql.SQL("t1.feature_name = ANY(%s)")
-                ]
-                if has_filters:
-                    outer_where_parts.append(filter_clause)
-                outer_where = sql.SQL(" AND ").join(outer_where_parts)
 
                 query = sql.SQL(
                     """
@@ -1083,7 +1078,7 @@ class PostgreSQLOnlineStore(OnlineStore):
                         SELECT entity_key,
                             MIN(vector_value {distance_metric_sql} %s::vector) as distance
                         FROM {table_name}
-                        WHERE vector_value IS NOT NULL
+                        WHERE vector_value IS NOT NULL{candidate_filter}
                         GROUP BY entity_key
                         ORDER BY distance
                         LIMIT {top_k}
@@ -1093,7 +1088,7 @@ class PostgreSQLOnlineStore(OnlineStore):
                             MAX(ts_rank(to_tsvector('english', value_text), to_tsquery('english', %s))) as text_rank
                         FROM {table_name}
                         WHERE feature_name = ANY(%s)
-                            AND to_tsvector('english', value_text) @@ to_tsquery('english', %s)
+                            AND to_tsvector('english', value_text) @@ to_tsquery('english', %s){candidate_filter}
                         GROUP BY entity_key
                         ORDER BY text_rank DESC
                         LIMIT {top_k}
@@ -1136,43 +1131,37 @@ class PostgreSQLOnlineStore(OnlineStore):
                         t1.created_ts
                     FROM {table_name} t1
                     INNER JOIN scored s ON t1.entity_key = s.entity_key
-                    WHERE {outer_where}
+                    WHERE t1.feature_name = ANY(%s)
                     ORDER BY s.text_rank DESC, s.distance
                     """
                 ).format(
                     distance_metric_sql=sql.SQL(distance_metric_sql),
                     table_name=sql.Identifier(table_name),
-                    outer_where=outer_where,
+                    candidate_filter=candidate_filter,
                     top_k=sql.Literal(top_k),
                 )
-                base_params: list[Any] = [
+                params = (
                     embedding,
+                    *filter_params,
                     tsquery_str,
                     string_fields,
                     tsquery_str,
+                    *filter_params,
                     embedding,
                     tsquery_str,
                     string_fields,
                     requested_features,
-                ]
-                if has_filters:
-                    base_params.extend(filter_params)
-                params = tuple(base_params)
+                )
 
             elif embedding is not None:
                 # Case 2: Vector Search Only
-                outer_where_parts = [sql.SQL("t1.feature_name = ANY(%s)")]
-                if has_filters:
-                    outer_where_parts.append(filter_clause)
-                outer_where = sql.SQL(" AND ").join(outer_where_parts)
-
                 query = sql.SQL(
                     """
                     WITH vector_matches AS (
                         SELECT entity_key,
                             MIN(vector_value {distance_metric_sql} %s::vector) as distance
                         FROM {table_name}
-                        WHERE vector_value IS NOT NULL
+                        WHERE vector_value IS NOT NULL{candidate_filter}
                         GROUP BY entity_key
                         ORDER BY distance
                         LIMIT {top_k}
@@ -1188,28 +1177,20 @@ class PostgreSQLOnlineStore(OnlineStore):
                         t1.created_ts
                     FROM {table_name} t1
                     INNER JOIN vector_matches t2 ON t1.entity_key = t2.entity_key
-                    WHERE {outer_where}
+                    WHERE t1.feature_name = ANY(%s)
                     ORDER BY t2.distance
                     """
                 ).format(
                     distance_metric_sql=sql.SQL(distance_metric_sql),
                     table_name=sql.Identifier(table_name),
-                    outer_where=outer_where,
+                    candidate_filter=candidate_filter,
                     top_k=sql.Literal(top_k),
                 )
-                base_params = [embedding, requested_features]
-                if has_filters:
-                    base_params.extend(filter_params)
-                params = tuple(base_params)
+                params = (embedding, *filter_params, requested_features)
 
             elif query_string is not None and string_fields:
                 # Case 3: Text Search Only
                 tsquery_str = " & ".join(query_string.split())
-
-                outer_where_parts = [sql.SQL("t1.feature_name = ANY(%s)")]
-                if has_filters:
-                    outer_where_parts.append(filter_clause)
-                outer_where = sql.SQL(" AND ").join(outer_where_parts)
 
                 query = sql.SQL(
                     """
@@ -1217,7 +1198,7 @@ class PostgreSQLOnlineStore(OnlineStore):
                         SELECT DISTINCT entity_key, ts_rank(to_tsvector('english', value_text), to_tsquery('english', %s)) as text_rank
                         FROM {table_name}
                         WHERE feature_name = ANY(%s)
-                            AND to_tsvector('english', value_text) @@ to_tsquery('english', %s)
+                            AND to_tsvector('english', value_text) @@ to_tsquery('english', %s){candidate_filter}
                         ORDER BY text_rank DESC
                         LIMIT {top_k}
                     )
@@ -1232,23 +1213,21 @@ class PostgreSQLOnlineStore(OnlineStore):
                         t1.created_ts
                     FROM {table_name} t1
                     INNER JOIN text_matches t2 ON t1.entity_key = t2.entity_key
-                    WHERE {outer_where}
+                    WHERE t1.feature_name = ANY(%s)
                     ORDER BY t2.text_rank DESC
                     """
                 ).format(
                     table_name=sql.Identifier(table_name),
-                    outer_where=outer_where,
+                    candidate_filter=candidate_filter,
                     top_k=sql.Literal(top_k),
                 )
-                base_params = [
+                params = (
                     tsquery_str,
                     string_fields,
                     tsquery_str,
+                    *filter_params,
                     requested_features,
-                ]
-                if has_filters:
-                    base_params.extend(filter_params)
-                params = tuple(base_params)
+                )
 
             else:
                 raise ValueError(
