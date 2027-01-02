@@ -50,6 +50,31 @@ def test_null_unix_timestamp():
     assert converted is None
 
 
+def test_zoned_timestamp_mixed_proto_inference() -> None:
+    dt = datetime(2024, 1, 2, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    first, second = python_values_to_proto_values(
+        [dt, dt + timedelta(hours=1)], ValueType.ZONED_TIMESTAMP
+    )
+
+    result = python_values_to_proto_values([first, None, dt + timedelta(hours=1)])
+
+    assert result == [first, ProtoValue(), second]
+
+
+@pytest.mark.parametrize(
+    "value_type", [ValueType.UNIX_TIMESTAMP, ValueType.ZONED_TIMESTAMP]
+)
+def test_timestamp_mixed_proto_after_datetime(value_type: ValueType) -> None:
+    dt = datetime(2024, 1, 2, tzinfo=timezone.utc)
+    first, second = python_values_to_proto_values(
+        [dt, dt + timedelta(hours=1)], value_type
+    )
+
+    result = python_values_to_proto_values([dt, None, second], value_type)
+
+    assert result == [first, ProtoValue(), second]
+
+
 def test_null_unix_timestamp_list():
     """Test that UnixTimestamp lists with a null get converted from proto
     correctly."""

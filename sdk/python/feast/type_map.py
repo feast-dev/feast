@@ -1226,7 +1226,9 @@ def _convert_scalar_values_to_proto(
         clean_indices: List[int] = []
         clean_values: List[Any] = []
         for i, value in enumerate(values):
-            if _is_array_like(value) or value is None:
+            if isinstance(value, ProtoValue):
+                out[i] = value
+            elif _is_array_like(value) or value is None:
                 out[i] = ProtoValue()
             else:
                 clean_indices.append(i)
@@ -1242,7 +1244,9 @@ def _convert_scalar_values_to_proto(
         # Only datetime values are accepted; a naive datetime keeps zone="" (UTC).
         out = []
         for value in values:
-            if _is_array_like(value) or value is None or pd.isnull(value):
+            if isinstance(value, ProtoValue):
+                out.append(value)
+            elif _is_array_like(value) or value is None or pd.isnull(value):
                 out.append(ProtoValue())
             elif isinstance(value, datetime):
                 # A naive datetime is interpreted as UTC for the instant, but keeps
@@ -1672,6 +1676,7 @@ PROTO_VALUE_TO_VALUE_TYPE_MAP: Dict[str, ValueType] = {
     "bytes_val": ValueType.BYTES,
     "bool_val": ValueType.BOOL,
     "unix_timestamp_val": ValueType.UNIX_TIMESTAMP,
+    "zoned_timestamp_val": ValueType.ZONED_TIMESTAMP,
     "int32_list_val": ValueType.INT32_LIST,
     "int64_list_val": ValueType.INT64_LIST,
     "double_list_val": ValueType.DOUBLE_LIST,
