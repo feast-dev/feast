@@ -585,7 +585,7 @@ instances as usual.
 
 ## Vector Search (`POST /search`)
 
-The feature server exposes `POST /search` for vector similarity search against online document embeddings. Pass a pre-computed embedding in `query`, or use `api_version: 2` with `query_string` for text-based search when the online store supports it.
+The feature server exposes `POST /search` for vector similarity search against online document embeddings. Pass a pre-computed embedding in `query`, or use `api_version: 2` with `query_string` for text-based search when the online store supports it. Metadata `filters` also need `api_version: 2`. The default is version 1, which rejects both fields with a 422 error.
 
 `POST /retrieve-online-documents` is a deprecated alias with the same request body and response; new integrations should use `/search`.
 

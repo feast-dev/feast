@@ -58,7 +58,7 @@ from fastapi.logger import logger
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from google.protobuf.message import DecodeError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typeguard import TypeCheckError
 
 import feast
@@ -201,6 +201,16 @@ class GetOnlineDocumentsRequest(BaseModel):
     distance_metric: Optional[str] = None
     api_version: Optional[int] = 1
     filters: Optional[Union[ComparisonFilter, CompoundFilter]] = None
+
+    @model_validator(mode="after")
+    def check_api_version(self) -> "GetOnlineDocumentsRequest":
+        # Version 1 cannot apply these fields, so ignoring them would return
+        # documents that the caller asked to leave out.
+        if self.api_version != 2:
+            for name in ("filters", "query_string"):
+                if getattr(self, name):
+                    raise ValueError(f"'{name}' requires 'api_version': 2")
+        return self
 
 
 class OpenAISearchMetadata(BaseModel):
