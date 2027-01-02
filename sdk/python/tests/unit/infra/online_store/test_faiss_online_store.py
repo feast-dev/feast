@@ -36,7 +36,8 @@ def _config(tmp_path):
     )
 
 
-def _feature_view():
+def _feature_view(dtypes=None):
+    dtypes = dtypes or {"x": Float32, "y": Float32, "n": Int64}
     entity = Entity(
         name="driver_id", join_keys=["driver_id"], value_type=ValueType.INT64
     )
@@ -44,11 +45,7 @@ def _feature_view():
         name="embeddings",
         entities=[entity],
         ttl=timedelta(days=1),
-        schema=[
-            Field(name="x", dtype=Float32),
-            Field(name="y", dtype=Float32),
-            Field(name="n", dtype=Int64),
-        ],
+        schema=[Field(name=name, dtype=dtype) for name, dtype in dtypes.items()],
     )
 
 
@@ -90,19 +87,43 @@ def _round_trip(tmp_path):
     store.online_write_batch(config, fv, [_row(1, 9.5, 8.5)], None)
     store.online_write_batch(config, fv, [_row(4, 6.5, 7.5)], None)
 
-    results = store.online_read(config, fv, [_entity_key(i) for i in (1, 2, 3, 4, 5)])
+    return _read(store, config, fv, [1, 2, 3, 4, 5])
 
+
+def _partial_update(tmp_path):
+    from feast.infra.online_stores.faiss_online_store import FaissOnlineStore
+
+    config = _config(tmp_path)
+    fv = _feature_view()
+    store = FaissOnlineStore()
+    store.update(config, [], [fv], [], [], partial=True)
+    store.online_write_batch(config, fv, [_row(1, 0.5, 2.5)], None)
+
+    # FeatureStore.apply() runs a partial update by default.
+    store.update(config, [], [fv], [], [], partial=True)
+    unchanged = _read(store, config, fv, [1])
+
+    fv = _feature_view({"x": Float32, "n": Int64})
+    store.update(config, [], [fv], [], [], partial=True)
+    after_change = _read(store, config, fv, [1])
+    store.online_write_batch(config, fv, [_row(1, 0.5, 2.5)], None)
+
+    return [unchanged, after_change, _read(store, config, fv, [1])]
+
+
+def _read(store, config, fv, driver_ids):
+    results = store.online_read(config, fv, [_entity_key(i) for i in driver_ids])
     return [
         None
         if values is None
-        else [values[name].double_val for name in ("x", "y", "n")]
+        else [values[name].double_val for name in ("x", "y", "n") if name in values]
         for _, values in results
     ]
 
 
 # Another test in this process may have loaded torch. On macOS the torch and
 # faiss-cpu wheels each ship their own libomp, and faiss train() then aborts with
-# "OMP: Error #15". So the round trip runs in a fresh process that keeps torch out.
+# "OMP: Error #15". So the scenarios run in a fresh process that keeps torch out.
 _CHILD = """
 import importlib.util
 import json
@@ -114,24 +135,37 @@ spec = importlib.util.spec_from_file_location("faiss_round_trip", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 tmp_path = Path(sys.argv[2])
-(tmp_path / "read.json").write_text(json.dumps(module._round_trip(tmp_path)))
+scenario = getattr(module, sys.argv[3])
+(tmp_path / "read.json").write_text(json.dumps(scenario(tmp_path)))
 """
 
 
-def test_online_read_returns_written_values(tmp_path):
+def _run_in_child(scenario, tmp_path):
     result = subprocess.run(
-        [sys.executable, "-c", _CHILD, __file__, str(tmp_path)],
+        [sys.executable, "-c", _CHILD, __file__, str(tmp_path), scenario.__name__],
         capture_output=True,
         text=True,
         timeout=300,
     )
     assert result.returncode == 0, result.stderr
 
-    read = json.loads((tmp_path / "read.json").read_text())
-    assert read == [
+    return json.loads((tmp_path / "read.json").read_text())
+
+
+def test_online_read_returns_written_values(tmp_path):
+    assert _run_in_child(_round_trip, tmp_path) == [
         [9.5, 8.5, 10.0],
         [1.5, 3.5, 20.0],
         [4.5, 5.5, 30.0],
         [6.5, 7.5, 40.0],
         None,
     ]
+
+
+def test_partial_update_keeps_rows_until_features_change(tmp_path):
+    unchanged, after_change, rewritten = _run_in_child(_partial_update, tmp_path)
+
+    assert unchanged == [[0.5, 2.5, 10.0]]
+    # The stored vectors have the old features, so they are dropped.
+    assert after_change == [None]
+    assert rewritten == [[0.5, 10.0]]
