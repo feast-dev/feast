@@ -469,7 +469,6 @@ class DaskOfflineStore(OfflineStore):
                     timestamp_field,
                     created_timestamp_column,
                     entity_df_event_timestamp_col,
-                    delta_source=delta_source,
                 )
 
                 entity_df_with_features = _drop_columns(
@@ -595,9 +594,7 @@ class DaskOfflineStore(OfflineStore):
             sort_columns.append(created_timestamp_column)
 
         if delta_source:
-            source_df = _sort_delta_timestamps(
-                source_df, sort_columns, na_position="last"
-            )
+            source_df = _sort_by_timestamp(source_df, sort_columns, na_position="last")
         else:
             try:
                 source_df = source_df.sort_values(by=sort_columns)
@@ -1592,7 +1589,7 @@ def _apply_created_timestamp_cutoff(
     )
 
 
-def _sort_delta_timestamps(
+def _sort_by_timestamp(
     frame: dd.DataFrame,
     sort_columns: List[str],
     *,
@@ -1606,7 +1603,7 @@ def _sort_delta_timestamps(
     order = event_time.astype("int64").astype("float64")
     if na_position == "last":
         order = order.mask(event_time.isna(), float(2**63))
-    key = _unused_column_name("delta_timestamp_sort", frame, frame, [])
+    key = _unused_column_name("timestamp_sort", frame, frame, [])
     return (
         frame.assign(**{key: order})
         .sort_values(by=[key, *sort_columns], na_position=na_position)
@@ -1620,33 +1617,18 @@ def _drop_duplicates(
     timestamp_field: str,
     created_timestamp_column: str,
     entity_df_event_timestamp_col: str,
-    *,
-    delta_source: bool = False,
 ) -> dd.DataFrame:
-    column_order = df_to_join.columns
-
-    # try-catch block is added to deal with this issue https://github.com/dask/dask/issues/8939.
-    # TODO(kevjumba): remove try catch when fix is merged upstream in Dask.
     # Sort by both columns at once: sort_values is not stable, so a separate
     # sort by created_timestamp_column would not reliably break ties.
     sort_columns = [timestamp_field]
     if created_timestamp_column:
         sort_columns.append(created_timestamp_column)
 
-    if delta_source:
-        df_to_join = _sort_delta_timestamps(
-            df_to_join, sort_columns, na_position="first"
-        ).persist()
-    else:
-        try:
-            df_to_join = df_to_join.sort_values(by=sort_columns, na_position="first")
-            df_to_join = df_to_join.persist()
-        except ZeroDivisionError:
-            # Use 1 partition when every row has the same timestamp.
-            df_to_join = df_to_join[column_order].sort_values(
-                by=sort_columns, na_position="first", npartitions=1
-            )
-            df_to_join = df_to_join.persist()
+    # A plain sort_values(na_position="first") moves nulls to the front of each
+    # partition only, so a null row could end up last and win the deduplication.
+    df_to_join = _sort_by_timestamp(
+        df_to_join, sort_columns, na_position="first"
+    ).persist()
 
     df_to_join = df_to_join.drop_duplicates(
         all_join_keys + [entity_df_event_timestamp_col],
