@@ -15,12 +15,12 @@ from feast.infra.online_stores.mysql_online_store.mysql import (  # noqa: E402
 )
 
 
-def _config(batch_write: bool = False) -> RepoConfig:
+def _config(batch_write: bool = False, **online_store: int) -> RepoConfig:
     return RepoConfig(
         project="proj",
         provider="local",
         registry=RegistryConfig(path="registry.db"),
-        online_store={"type": "mysql", "batch_write": batch_write},
+        online_store={"type": "mysql", "batch_write": batch_write, **online_store},
         entity_key_serialization_version=3,
     )
 
@@ -72,3 +72,17 @@ def test_reuse_ends_the_open_transaction_without_autocommit(
 
     assert store._get_conn(config) is conn
     assert conn.rollback.call_count == int(batch_write)
+
+
+def test_timeouts_have_no_limit_by_default(connect: MagicMock) -> None:
+    MySQLOnlineStore()._get_conn(_config())
+
+    assert connect.call_args.kwargs["read_timeout"] is None
+    assert connect.call_args.kwargs["write_timeout"] is None
+
+
+def test_timeouts_are_passed_on(connect: MagicMock) -> None:
+    MySQLOnlineStore()._get_conn(_config(read_timeout=5, write_timeout=7))
+
+    assert connect.call_args.kwargs["read_timeout"] == 5
+    assert connect.call_args.kwargs["write_timeout"] == 7
