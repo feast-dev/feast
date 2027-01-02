@@ -4,7 +4,11 @@ from typing import TYPE_CHECKING, Generic, Iterable, List, Optional, Tuple, Type
 if TYPE_CHECKING:
     from feast.diff.apply_progress import ApplyProgressContext
 
-from feast.diff.property_diff import PropertyDiff, TransitionType
+from feast.diff.property_diff import (
+    PropertyDiff,
+    TransitionType,
+    property_diff_to_string,
+)
 from feast.infra.infra_object import (
     DATASTORE_INFRA_OBJECT_CLASS_TYPE,
     SQLITE_INFRA_OBJECT_CLASS_TYPE,
@@ -83,7 +87,7 @@ class InfraDiff:
             log_string += f"{action} {infra_object_diff.infra_object_type} {Style.BRIGHT + color}{infra_object_diff.name}{Style.RESET_ALL}\n"
             if infra_object_diff.transition_type == TransitionType.UPDATE:
                 for _p in infra_object_diff.infra_object_property_diffs:
-                    log_string += f"\t{_p.property_name}: {Style.BRIGHT + color}{_p.val_existing}{Style.RESET_ALL} -> {Style.BRIGHT + Fore.LIGHTGREEN_EX}{_p.val_declared}{Style.RESET_ALL}\n"
+                    log_string += property_diff_to_string(_p)
 
         log_string = (
             f"{Style.BRIGHT + Fore.LIGHTBLUE_EX}No changes to infrastructure"
@@ -217,6 +221,7 @@ def diff_between(
                         _field.name,
                         getattr(current, _field.name),
                         getattr(new, _field.name),
+                        _field,
                     )
                 )
     return InfraObjectDiff(
