@@ -687,7 +687,7 @@ def get_saved_dataset_router(grpc_handler) -> APIRouter:
         try:
             result = grpc_call(grpc_handler.CreateDatasetFromRetrieval, req)
         except FeastPermissionError as e:
-            raise HTTPException(status_code=403, detail=str(e))
+            raise HTTPException(status_code=e.http_status_code(), detail=str(e))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:

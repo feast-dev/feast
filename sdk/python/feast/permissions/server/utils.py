@@ -17,7 +17,9 @@ from feast.permissions.auth.token_parser import TokenParser
 from feast.permissions.auth_model import (
     AuthConfig,
     OidcAuthConfig,
+    OpaAuthorizationConfig,
 )
+from feast.permissions.authorizer import OpaAuthorizer
 from feast.permissions.security_manager import (
     SecurityManager,
     no_security_manager,
@@ -80,11 +82,19 @@ def init_security_manager(auth_type: AuthManagerType, fs: "feast.FeatureStore"):
         )
         no_security_manager()
     else:
+        authorization = fs.config.auth_config.authorization
+        authorizer = None
+        if isinstance(authorization, OpaAuthorizationConfig):
+            logger.info(
+                "Authorizing requests with OPA. Permissions defined in Feast are not used."
+            )
+            authorizer = OpaAuthorizer(authorization)
         # TODO permissions from registry
         set_security_manager(
             SecurityManager(
                 project=fs.project,
                 registry=fs.registry,
+                authorizer=authorizer,
             )
         )
 

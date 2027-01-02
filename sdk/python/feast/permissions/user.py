@@ -1,5 +1,5 @@
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -9,6 +9,7 @@ class User:
     _roles: Optional[list[str]]
     _groups: Optional[list[str]]
     _namespaces: Optional[list[str]]
+    _claims: dict[str, Any]
 
     def __init__(
         self,
@@ -16,11 +17,13 @@ class User:
         roles: Optional[list[str]] = None,
         groups: Optional[list[str]] = None,
         namespaces: Optional[list[str]] = None,
+        claims: Optional[dict[str, Any]] = None,
     ):
         self._username = username
         self._roles = roles if roles is not None else []
         self._groups = groups if groups is not None else []
         self._namespaces = namespaces if namespaces is not None else []
+        self._claims = claims if claims is not None else {}
 
     @property
     def username(self):
@@ -37,6 +40,11 @@ class User:
     @property
     def namespaces(self):
         return self._namespaces
+
+    @property
+    def claims(self) -> dict[str, Any]:
+        """The verified claims of the access token, if it was a JWT from the provider."""
+        return self._claims
 
     def has_matching_role(self, requested_roles: list[str]) -> bool:
         """

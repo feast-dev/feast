@@ -43,7 +43,7 @@ make test-python-unit-fast
 ### Integration Tests (local)
 ```bash
 # Run integration tests in local dev mode
-make test-python-integration-local
+make test-python-integration
 ```
 
 ## Linting and Formatting

@@ -10,6 +10,7 @@ from feast.base_feature_view import BaseFeatureView
 from feast.errors import (
     FeastObjectNotFoundException,
     FeatureViewMissingDuringFeatureServiceInference,
+    ModelVersionNotFoundException,
 )
 from feast.feature_logging import LoggingConfig
 from feast.feature_view import FeatureView
@@ -26,10 +27,20 @@ from feast.protos.feast.core.FeatureService_pb2 import (
 from feast.protos.feast.core.FeatureService_pb2 import (
     FeatureServiceSpec as FeatureServiceSpecProto,
 )
+from feast.protos.feast.core.FeatureService_pb2 import (
+    ModelReference as ModelReferenceProto,
+)
+from feast.protos.feast.core.FeatureService_pb2 import (
+    ModelVersionFeatures as ModelVersionFeaturesProto,
+)
 from feast.version_utils import parse_version
 
 if TYPE_CHECKING:
     from feast.infra.registry.base_registry import BaseRegistry
+
+# Model versions a model-backed service keeps requestable, so that servers still
+# running an older model keep working while a new version rolls out.
+MAX_MODEL_VERSIONS = 10
 
 
 class FeatureService:
@@ -47,6 +58,10 @@ class FeatureService:
             maintainer.
         created_timestamp: The time when the feature service was created.
         last_updated_timestamp: The time when the feature service was last updated.
+        model: Model registry URI (e.g. "models:/fraud@production") that defines the
+            features, or None when they are listed in ``features``.
+        current_model_version: The model version ``model`` resolved to at the last sync.
+        model_versions: Projections of each synced model version, oldest sync first.
     """
 
     name: str
@@ -63,18 +78,30 @@ class FeatureService:
     precompute_online: bool = False
     precompute_omit_names: bool = False
 
+    model: Optional[str] = None
+    current_model_version: Optional[str] = None
+    model_versions: Dict[str, List[FeatureViewProjection]]
+
+    # Set on copies whose own projections must be used as they are, even if the
+    # registry holds a service with the same name.
+    _detached: bool = False
+    _selected_model_version: Optional[str] = None
+
     @typechecked
     def __init__(
         self,
         *,
         name: str,
-        features: List[Union[FeatureView, OnDemandFeatureView, LabelView, str]],
+        features: Optional[
+            List[Union[FeatureView, OnDemandFeatureView, LabelView, str]]
+        ] = None,
         tags: Optional[Dict[str, str]] = None,
         description: str = "",
         owner: str = "",
         logging_config: Optional[LoggingConfig] = None,
         precompute_online: bool = False,
         precompute_omit_names: bool = False,
+        model: Optional[str] = None,
     ):
         """
         Creates a FeatureService object.
@@ -99,9 +126,30 @@ class FeatureService:
                 primary maintainer.
             precompute_online (optional): When True, a pre-computed feature vector is
                 maintained per entity for single-read online retrieval.
+            model (optional): Model registry URI, e.g. "models:/fraud@production". The
+                features are then read from the model instead of ``features``, on
+                ``feast apply`` and ``FeatureStore.sync_model_feature_services``.
         """
+        if model is None and features is None:
+            raise ValueError(
+                f"FeatureService '{name}' needs either 'features' or 'model'."
+            )
+        if model is not None and features:
+            raise ValueError(
+                f"FeatureService '{name}' takes its features from '{model}', so "
+                f"'features' cannot be set too."
+            )
+        if model is not None and precompute_online:
+            raise ValueError(
+                f"FeatureService '{name}' cannot combine 'model' with "
+                f"precompute_online: vectors are stored per service, not per model "
+                f"version."
+            )
         self.name = name
-        self._features = features
+        self.model = model
+        self.current_model_version = None
+        self.model_versions = {}
+        self._features = features or []
         self._pending_feature_refs = []
         self.feature_view_projections = []
         self.description = description
@@ -267,6 +315,54 @@ class FeatureService:
                     f"The feature service {self.name} has been provided with an invalid type "
                     f'{type(feature_grouping)} as part of the "features" argument.)'
                 )
+
+    def set_model_version(
+        self, version: str, projections: List[FeatureViewProjection]
+    ) -> None:
+        """Make *version* current, keeping earlier versions requestable."""
+        self.model_versions.pop(version, None)
+        self.model_versions[version] = projections
+        for oldest in list(self.model_versions)[:-MAX_MODEL_VERSIONS]:
+            del self.model_versions[oldest]
+        self.current_model_version = version
+        self.feature_view_projections = list(projections)
+
+    def for_model_version(self, version: str) -> "FeatureService":
+        """Return a copy of this service with the features of one model version.
+
+        Raises:
+            ModelVersionNotFoundException: If that version has not been synced.
+        """
+        if version not in self.model_versions:
+            raise ModelVersionNotFoundException(
+                self.name, version, list(self.model_versions)
+            )
+        selected = self._detached_copy(self.model_versions[version])
+        selected._selected_model_version = version
+        return selected
+
+    def _detached_copy(
+        self, projections: List[FeatureViewProjection]
+    ) -> "FeatureService":
+        detached = copy.copy(self)
+        detached._features = list(self._features)
+        detached._pending_feature_refs = list(self._pending_feature_refs)
+        detached.feature_view_projections = [copy.copy(p) for p in projections]
+        detached.model = None
+        detached.current_model_version = None
+        detached.model_versions = {}
+        # Pre-computed vectors are looked up by service name, so they belong to
+        # the applied service and not to this definition.
+        detached.precompute_online = False
+        detached._detached = True
+        return detached
+
+    def detach(self, registry: "BaseRegistry", project: str) -> "FeatureService":
+        """Return a resolved copy that is used as is, without being applied."""
+        if self._detached:
+            return self
+        detached = self._detached_copy(self.feature_view_projections)
+        return detached.prepare_for_apply(registry, project, allow_cache=True)
 
     def prepare_for_apply(
         self,
@@ -436,6 +532,13 @@ class FeatureService:
         def _order(projection):
             return (projection.name, projection.name_alias or "")
 
+        if (
+            self.model != other.model
+            or self.current_model_version != other.current_model_version
+            or self.model_versions != other.model_versions
+        ):
+            return False
+
         if sorted(self.feature_view_projections, key=_order) != sorted(
             other.feature_view_projections, key=_order
         ):
@@ -463,6 +566,17 @@ class FeatureService:
             precompute_online=feature_service_proto.spec.precompute_online,
             precompute_omit_names=feature_service_proto.spec.precompute_omit_names,
         )
+        if feature_service_proto.spec.HasField("model"):
+            model = feature_service_proto.spec.model
+            fs.model = model.uri
+            fs.current_model_version = model.current_version or None
+            fs.model_versions = {
+                entry.version: [
+                    FeatureViewProjection.from_proto(projection)
+                    for projection in entry.features
+                ]
+                for entry in model.versions
+            }
         fs.feature_view_projections.extend(
             [
                 FeatureViewProjection.from_proto(projection)
@@ -515,6 +629,19 @@ class FeatureService:
             else None,
             precompute_online=self.precompute_online,
             precompute_omit_names=self.precompute_omit_names,
+            model=ModelReferenceProto(
+                uri=self.model,
+                current_version=self.current_model_version or "",
+                versions=[
+                    ModelVersionFeaturesProto(
+                        version=version,
+                        features=[projection.to_proto() for projection in projections],
+                    )
+                    for version, projections in self.model_versions.items()
+                ],
+            )
+            if self.model
+            else None,
         )
 
         return FeatureServiceProto(spec=spec, meta=meta)
