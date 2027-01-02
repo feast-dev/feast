@@ -977,7 +977,9 @@ class OnDemandFeatureView(BaseFeatureView):
         columns_to_cleanup = []
         for source_fv_projection in self.source_feature_view_projections.values():
             for feature in source_fv_projection.features:
-                full_feature_ref = f"{source_fv_projection.name}__{feature.name}"
+                full_feature_ref = (
+                    f"{source_fv_projection.name_to_use()}__{feature.name}"
+                )
 
                 if full_feature_ref in ibis_table.columns:
                     # Make sure the partial feature name is always present
@@ -1071,7 +1073,9 @@ class OnDemandFeatureView(BaseFeatureView):
         columns_to_cleanup = []
         for source_fv_projection in self.source_feature_view_projections.values():
             for feature in source_fv_projection.features:
-                full_feature_ref = f"{source_fv_projection.name}__{feature.name}"
+                full_feature_ref = (
+                    f"{source_fv_projection.name_to_use()}__{feature.name}"
+                )
 
                 if full_feature_ref in pa_table.column_names:
                     # Make sure the partial feature name is always present
@@ -1180,7 +1184,9 @@ class OnDemandFeatureView(BaseFeatureView):
 
         for source_fv_projection in self.source_feature_view_projections.values():
             for feature in source_fv_projection.features:
-                full_feature_ref = f"{source_fv_projection.name}__{feature.name}"
+                full_feature_ref = (
+                    f"{source_fv_projection.name_to_use()}__{feature.name}"
+                )
 
                 if full_feature_ref in feature_dict:
                     # Make sure the partial feature name is always present
@@ -1294,9 +1300,9 @@ class OnDemandFeatureView(BaseFeatureView):
                 sample_value = sample_values.get(value_type, default_value)
 
                 # Add both full and short feature references
-                feature_dict[f"{feature_view_projection.name}__{feature.name}"] = (
-                    sample_value
-                )
+                feature_dict[
+                    f"{feature_view_projection.name_to_use()}__{feature.name}"
+                ] = sample_value
                 feature_dict[feature.name] = sample_value
 
         # Add request source features
