@@ -1,3 +1,4 @@
+import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +37,7 @@ from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 from feast.protos.feast.types.EntityKey_pb2 import EntityKey as EntityKeyProto
 from feast.protos.feast.types.Value_pb2 import RepeatedValue
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto
-from feast.repo_config import RepoConfig
+from feast.repo_config import BATCH_ENGINE_CLASS_FOR_TYPE, RepoConfig
 from feast.saved_dataset import SavedDataset
 
 PROVIDERS_CLASS_FOR_TYPE = {
@@ -44,9 +45,9 @@ PROVIDERS_CLASS_FOR_TYPE = {
     "aws": "feast.infra.passthrough_provider.PassthroughProvider",
     "local": "feast.infra.passthrough_provider.PassthroughProvider",
     "azure": "feast.infra.passthrough_provider.PassthroughProvider",
-    "chronon": "feast.infra.chronon_provider.ChrononProvider",
-    "unity_catalog": "feast.infra.data_sources.contrib.iceberg_catalog.uc_provider.UnityCatalogProvider",
-    "polaris": "feast.infra.data_sources.contrib.iceberg_catalog.polaris_provider.PolarisProvider",
+    "chronon": "feast.infra.passthrough_provider.PassthroughProvider",
+    "unity_catalog": "feast.infra.passthrough_provider.PassthroughProvider",
+    "polaris": "feast.infra.passthrough_provider.PassthroughProvider",
 }
 
 
@@ -567,6 +568,30 @@ class Provider(ABC):
         pass
 
 
+# Compute engines that deploy resources when a feature store is applied. The plan
+# covers only the online store, so these engines need Provider.update_infra.
+_ENGINES_DEPLOYED_ON_APPLY = {"lambda", "snowflake.engine"}
+
+
+def supports_plan(config: RepoConfig) -> bool:
+    """Returns True if `feast apply` can compute and apply an infrastructure diff.
+
+    The diff covers only the online store, and only SQLite supports it. Providers with
+    their own code are excluded, because applying a diff skips their `update_infra`.
+    """
+    engine = config.batch_engine_config
+    engine_type = engine.get("type") if isinstance(engine, dict) else engine
+    return (
+        PROVIDERS_CLASS_FOR_TYPE.get(config.provider)
+        == "feast.infra.passthrough_provider.PassthroughProvider"
+        and config.online_store is not None
+        and config.online_store.type == "sqlite"
+        and engine_type not in _ENGINES_DEPLOYED_ON_APPLY
+        and engine_type
+        not in {BATCH_ENGINE_CLASS_FOR_TYPE[e] for e in _ENGINES_DEPLOYED_ON_APPLY}
+    )
+
+
 def get_provider(config: RepoConfig) -> Provider:
     if "." not in config.provider:
         if config.provider not in PROVIDERS_CLASS_FOR_TYPE:
@@ -575,6 +600,13 @@ def get_provider(config: RepoConfig) -> Provider:
         provider = PROVIDERS_CLASS_FOR_TYPE[config.provider]
     else:
         provider = config.provider
+        warnings.warn(
+            f"The provider '{provider}' is configured by its class path. Custom providers "
+            "are deprecated and will be removed in a future release. Use a custom data "
+            "source, offline store, online store or compute engine instead. See "
+            "https://github.com/feast-dev/feast/issues/4057.",
+            DeprecationWarning,
+        )
 
     # Split provider into module and class names by finding the right-most dot.
     # For example, provider 'foo.bar.MyProvider' will be parsed into 'foo.bar' and 'MyProvider'

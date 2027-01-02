@@ -81,6 +81,9 @@ my_uc_source = UnityCatalogSource(
 )
 ```
 
+Registration is off unless you set `register_as_feature_table=True`. Feature stores that use `provider: unity_catalog`
+also register the sources that don't set it.
+
 When `endpoint` is omitted, it defaults to `{DATABRICKS_HOST}/api/2.1/unity-catalog/iceberg`.
 When `token_env_var` is omitted, it defaults to `DATABRICKS_TOKEN`.
 
@@ -106,14 +109,10 @@ Authentication is read from the environment (only the variable *names* are store
    `client_id_env_var` / `client_secret_env_var`). Tokens are refreshed automatically before they expire.
 2. Otherwise a bearer token from `POLARIS_TOKEN` (override with `token_env_var`).
 
-To record Feast metadata on the Polaris tables when you run `feast apply`, select the Polaris provider:
+To record Feast metadata on the Polaris table when you run `feast apply`, set `sync_metadata=True` on the source.
+Feature stores that use `provider: polaris` also sync the sources that don't set it.
 
-```yaml
-# feature_store.yaml
-provider: polaris
-```
-
-For every feature view backed by a `PolarisSource` (with `sync_metadata=True`, the default) the provider sets
+For every feature view backed by such a source, Feast sets
 `feast.project`, `feast.feature_view`, `feast.owner`, `feast.description`, `feast.tag.<key>` and
 `feast.is_feature_table` as table properties through the standard Iceberg REST `updateTable` operation.
 When a feature view is deleted the table is kept and marked `feast.is_feature_table=false` with a
@@ -189,8 +188,8 @@ driver_stats_fv = FeatureView(
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
-| `register_as_feature_table` | `bool` | Register as UC feature table on `feast apply` (default: `True`) |
-| `sync_lineage` | `bool` | Sync lineage metadata to Unity Catalog (default: `True`) |
+| `register_as_feature_table` | `bool` | Register as UC feature table on `feast apply` (default: only with `provider: unity_catalog`) |
+| `sync_lineage` | `bool` | Sync lineage metadata to Unity Catalog when the table is registered (default: `True`) |
 
 ### PolarisSource (additional parameters)
 
@@ -205,7 +204,7 @@ driver_stats_fv = FeatureView(
 | `oauth_scope` | `str` | OAuth scope (default: `PRINCIPAL_ROLE:ALL`) |
 | `oauth_server_uri` | `str` | Token endpoint if not `<endpoint>/v1/oauth/tokens`, e.g. an external IdP |
 | `credential_vending` | `bool` | Request vended storage credentials for reads/writes (default: `True`) |
-| `sync_metadata` | `bool` | Sync Feast metadata to table properties on `feast apply` with the `polaris` provider (default: `True`) |
+| `sync_metadata` | `bool` | Sync Feast metadata to table properties on `feast apply` (default: only with `provider: polaris`) |
 
 ## Supported Types
 

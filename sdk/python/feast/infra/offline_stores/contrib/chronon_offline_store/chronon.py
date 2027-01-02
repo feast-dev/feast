@@ -30,7 +30,7 @@ from feast.infra.offline_stores.offline_utils import (
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.repo_config import FeastConfigBaseModel, RepoConfig
-from feast.saved_dataset import SavedDatasetStorage
+from feast.saved_dataset import SavedDataset, SavedDatasetStorage
 
 
 class ChrononOfflineStoreConfig(FeastConfigBaseModel):
@@ -478,6 +478,28 @@ class ChrononOfflineStore(OfflineStore):
             evaluation_function=evaluate_pull_all,
             full_feature_names=False,
             repo_path=str(config.repo_path),
+        )
+
+    def retrieve_saved_dataset(
+        self, config: RepoConfig, dataset: SavedDataset
+    ) -> RetrievalJob:
+        if not isinstance(dataset.storage, SavedDatasetFileStorage):
+            raise ValueError("Chronon saved datasets require file storage.")
+        options = dataset.storage.file_options
+        uri = FileSource.get_uri_for_file_path(
+            repo_path=config.repo_path, uri=options.uri
+        )
+        filesystem, path = FileSource.create_filesystem_and_path(
+            str(uri), options.s3_endpoint_override
+        )
+
+        def evaluate() -> pd.DataFrame:
+            # Read the saved result as-is: preserve request columns, custom time
+            # column names, and already-computed on-demand features.
+            return pd.read_parquet(path, filesystem=filesystem)
+
+        return ChrononRetrievalJob(
+            evaluate, dataset.full_feature_names, repo_path=str(config.repo_path)
         )
 
     @staticmethod

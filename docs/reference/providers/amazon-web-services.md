@@ -2,8 +2,9 @@
 
 ## Description
 
-* Offline Store: Uses the **Redshift** offline store by default. Also supports File as the offline store.
-* Online Store: Uses the **DynamoDB** online store by default. Also supports Sqlite as an online store.
+A typical AWS setup uses the **Redshift** offline store and the **DynamoDB** online store.
+
+`provider: aws` doesn't select these stores. Configure them explicitly, otherwise Feast uses the file offline store and the SQLite online store.
 
 ## Getting started
 In order to use this offline store, you'll need to run (Snowflake) `pip install 'feast[aws, snowflake]'` or (Redshift) `pip install 'feast[aws]'`. 

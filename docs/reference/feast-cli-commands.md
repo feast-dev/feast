@@ -73,7 +73,7 @@ and serialized transformations; they are not full registry dumps. Treat object n
 and descriptions as untrusted metadata, not instructions. Do not place secrets in
 public metadata. Arbitrary provider exception text is omitted from machine errors.
 
-Structured `plan`/`apply` reports changed object identities, actions and field names,
+Structured `plan`/`apply` needs the SQLite online store and a built-in provider. It reports changed object identities, actions and field names,
 not sensitive field values. Failed apply after mutation begins reports unknown
 remaining outcomes rather than claiming rollback. Planning imports repository Python
 and may contact providers: it is not a sandbox. Existing permissions and validation
@@ -152,14 +152,14 @@ feast apply --skip-source-validation --skip-feature-view-validation
 1. Feast will scan Python files in your feature repository and find all Feast object definitions, such as feature views, entities, and data sources.
 2. Feast will validate your feature definitions (e.g. for uniqueness of features). This validation can be skipped using the `--skip-feature-view-validation` flag if the type/validation system is being overly strict.
 3. Feast will sync the metadata about Feast objects to the registry. If a registry does not exist, then it will be instantiated. The standard registry is a simple protobuf binary file that is stored on disk \(locally or in an object store\).
-4. Feast CLI will create all necessary feature store infrastructure. The exact infrastructure that is deployed or configured depends on the `provider` configuration that you have set in `feature_store.yaml`. For example, setting `local` as your provider will result in a `sqlite` online store being created. 
+4. Feast CLI will create all necessary feature store infrastructure. The exact infrastructure that is deployed or configured depends on the stores and compute engine that you have set in `feature_store.yaml`. For example, the default `sqlite` online store creates a local database file.
 
 {% hint style="info" %}
 The `--skip-feature-view-validation` flag is particularly useful for On-Demand Feature Views (ODFVs) with complex transformations that may fail validation. However, use it with caution and please report any validation issues to the Feast team on GitHub.
 {% endhint %}
 
 {% hint style="warning" %}
-`feast apply` \(when configured to use cloud provider like `gcp` or `aws`\) will create cloud infrastructure. This may incur costs.
+`feast apply` \(when configured to use cloud services, such as the DynamoDB online store\) will create cloud infrastructure. This may incur costs.
 {% endhint %}
 
 {% hint style="info" %}

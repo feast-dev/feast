@@ -43,7 +43,7 @@ from feast.feature_view import FeatureView
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.repo_config import RepoConfig
-from feast.saved_dataset import SavedDatasetStorage
+from feast.saved_dataset import SavedDataset, SavedDatasetStorage
 from feast.torch_wrapper import get_torch
 
 if TYPE_CHECKING:
@@ -644,6 +644,51 @@ class OfflineStore(ABC):
                 to show progress.
         """
         raise NotImplementedError
+
+    def retrieve_saved_dataset(
+        self, config: RepoConfig, dataset: SavedDataset
+    ) -> RetrievalJob:
+        """
+        Reads back a saved dataset.
+
+        Args:
+            config: The config for the current feature store.
+            dataset: The saved dataset to read.
+
+        Returns:
+            A RetrievalJob that returns the rows of the dataset that are within its event
+            range, with its join keys, features and event timestamp.
+        """
+        from feast.utils import _strip_version_from_ref, make_tzaware
+
+        feature_name_columns = [
+            _strip_version_from_ref(ref).replace(":", "__")
+            if dataset.full_feature_names
+            else ref.split(":")[1]
+            for ref in dataset.features
+        ]
+
+        # ToDo: replace hardcoded value
+        event_ts_column = "event_timestamp"
+
+        # A dataset registered from existing storage has no event range, so
+        # leave a missing bound open instead of filtering on it.
+        start_date = None
+        if dataset.min_event_timestamp is not None:
+            start_date = make_tzaware(dataset.min_event_timestamp)
+        end_date = None
+        if dataset.max_event_timestamp is not None:
+            end_date = make_tzaware(dataset.max_event_timestamp + timedelta(seconds=1))
+
+        return self.pull_all_from_table_or_query(
+            config=config,
+            data_source=dataset.storage.to_data_source(),
+            join_key_columns=dataset.join_keys,
+            feature_name_columns=feature_name_columns,
+            timestamp_field=event_ts_column,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
     def validate_data_source(
         self,

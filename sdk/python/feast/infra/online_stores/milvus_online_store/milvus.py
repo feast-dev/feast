@@ -345,11 +345,7 @@ class MilvusOnlineStore(OnlineStore):
     def _connect(self, config: RepoConfig) -> MilvusClient:
         if not self.client:
             online_config = config.online_store
-            if (
-                config.provider == "local"
-                and online_config.path
-                and not online_config.uri
-            ):
+            if online_config.path and not online_config.uri:
                 db_path = self._get_db_path(config)
                 logger.info("Connecting to Milvus in local mode using %s", db_path)
                 self.client = MilvusClient(db_path)

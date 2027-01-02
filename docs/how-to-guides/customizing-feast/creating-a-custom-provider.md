@@ -1,5 +1,13 @@
 # Adding a custom provider
 
+{% hint style="warning" %}
+Custom providers are deprecated and will be removed in a future release ([#4057](https://github.com/feast-dev/feast/issues/4057)). Use a smaller extension point instead:
+
+* To run code for a data source when its feature views are applied or deleted, for example to update a data catalog, override `on_feature_view_applied` and `on_feature_view_deleted` on a custom `DataSource`.
+* To change how data is read or written, [add an offline store](adding-a-new-offline-store.md) or [an online store](adding-support-for-a-new-online-store.md).
+* To change how materialization runs, [add a compute engine](creating-a-custom-compute-engine.md).
+{% endhint %}
+
 ### Overview
 
 All Feast operations execute through a `provider`. Operations like materializing data from the offline to the online store, updating infrastructure like databases, launching streaming ingestion jobs, building training datasets, and reading features from the online store.
@@ -12,7 +20,7 @@ Custom providers allow Feast users to extend Feast to execute any custom logic. 
 * Adding custom infrastructure setup logic which runs during `feast apply`
 * Extending Feast commands with in-house metrics, logging, or tracing
 
-Feast comes with built-in provider types, e.g, `local`, `gcp`, and `aws`, which all use the `PassthroughProvider` class. However, users can develop their own providers by creating a class that implements the contract in the [Provider class](https://github.com/feast-dev/feast/blob/745a1b43d20c0169b675b1f28039854205fb8180/sdk/python/feast/infra/provider.py#L22).
+The built-in provider names, e.g. `local`, `gcp`, and `aws`, all use the `PassthroughProvider` class. However, users can develop their own providers by creating a class that implements the contract in the [Provider class](https://github.com/feast-dev/feast/blob/745a1b43d20c0169b675b1f28039854205fb8180/sdk/python/feast/infra/provider.py#L22).
 
 {% hint style="info" %}
 This guide also comes with a fully functional [custom provider demo repository](https://github.com/feast-dev/feast-custom-provider-demo). Please have a look at the repository for a representative example of what a custom provider looks like, or fork the repository when creating your own provider.

@@ -14,7 +14,6 @@ Configure the Chronon online store with the base URL of your Chronon service:
 ```yaml
 project: my_project
 registry: data/registry.db
-provider: chronon
 offline_store:
   type: chronon
 online_store:

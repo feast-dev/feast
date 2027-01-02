@@ -1,4 +1,4 @@
-"""Unit tests for PolarisSource, PolarisClient and PolarisProvider."""
+"""Unit tests for PolarisSource and PolarisClient."""
 
 import json
 from typing import Any, Dict
@@ -19,9 +19,6 @@ from feast.infra.data_sources.contrib.iceberg_catalog.iceberg_source import (
 from feast.infra.data_sources.contrib.iceberg_catalog.polaris_client import (
     OAuthClientCredentialsTokenProvider,
     PolarisClient,
-)
-from feast.infra.data_sources.contrib.iceberg_catalog.polaris_provider import (
-    PolarisProvider,
 )
 from feast.infra.data_sources.contrib.iceberg_catalog.polaris_source import (
     PolarisSource,
@@ -64,7 +61,7 @@ class TestPolarisSource:
         assert source.client_id_env_var == "POLARIS_CLIENT_ID"
         secret_var = source.client_secret_env_var
         assert secret_var == "POLARIS_CLIENT_SECRET"  # pragma: allowlist secret
-        assert source.sync_metadata is True
+        assert source.sync_metadata is None
         assert source.credential_vending is True
         assert source.fqn == "my_catalog.ml.driver_stats"
 
@@ -355,76 +352,56 @@ def _feature_view(source, **kwargs) -> FeatureView:
     )
 
 
-class TestPolarisProvider:
-    def test_build_properties(self):
-        view = _feature_view(
-            _source(), owner="o@example.com", description="stats", tags={"team": "ml"}
-        )
-        assert PolarisProvider.build_properties("proj", view) == {
-            "feast.is_feature_table": "true",
-            "feast.project": "proj",
-            "feast.feature_view": "driver_stats",
-            "feast.owner": "o@example.com",
-            "feast.description": "stats",
-            "feast.tag.team": "ml",
-        }
-
-    def test_sync_sets_properties_for_polaris_views_only(self):
-        polaris_source = _source()
+class TestMetadataSync:
+    @staticmethod
+    def _run(hook: str, source: PolarisSource, provider: str = "local", **view_kwargs):
         client = MagicMock()
-        view = _feature_view(polaris_source)
-        other = FeatureView(
-            name="other",
-            entities=[
-                Entity(
-                    name="driver_id",
-                    join_keys=["driver_id"],
-                    value_type=ValueType.INT64,
-                )
-            ],
-            schema=[Field(name="x", dtype=Float32)],
-            source=IcebergSource(
-                endpoint="http://h",
-                warehouse="w",
-                namespace="n",
-                table="t",
-                timestamp_field="ts",
-            ),
+        view = _feature_view(source, **view_kwargs)
+        with patch.object(PolarisSource, "get_catalog_client", return_value=client):
+            getattr(source, hook)(Mock(provider=provider), "proj", view)
+        return client
+
+    def test_applied_view_sets_properties(self):
+        client = self._run(
+            "on_feature_view_applied",
+            _source(sync_metadata=True),
+            owner="o@example.com",
+            description="stats",
+            tags={"team": "ml"},
         )
-        provider = object.__new__(PolarisProvider)
-        with patch.object(PolarisSource, "get_catalog_client", return_value=client):
-            provider._sync_polaris_properties("proj", [view, other])
-
-        client.set_table_properties.assert_called_once()
-        args = client.set_table_properties.call_args.args
-        assert args[:2] == ("ml", "driver_stats")
-        assert args[2]["feast.project"] == "proj"
-
-    def test_sync_respects_sync_metadata_flag(self):
-        client = MagicMock()
-        view = _feature_view(_source(sync_metadata=False))
-        provider = object.__new__(PolarisProvider)
-        with patch.object(PolarisSource, "get_catalog_client", return_value=client):
-            provider._sync_polaris_properties("proj", [view])
-        client.set_table_properties.assert_not_called()
+        client.set_table_properties.assert_called_once_with(
+            "ml",
+            "driver_stats",
+            {
+                "feast.is_feature_table": "true",
+                "feast.project": "proj",
+                "feast.feature_view": "driver_stats",
+                "feast.owner": "o@example.com",
+                "feast.description": "stats",
+                "feast.tag.team": "ml",
+            },
+        )
 
     def test_deleted_view_marks_table_without_dropping(self):
-        client = MagicMock()
-        view = _feature_view(_source())
-        provider = object.__new__(PolarisProvider)
-        with patch.object(PolarisSource, "get_catalog_client", return_value=client):
-            provider._mark_polaris_tables_removed([view])
-
+        client = self._run("on_feature_view_deleted", _source(sync_metadata=True))
         props = client.set_table_properties.call_args.args[2]
         assert props["feast.is_feature_table"] == "false"
         assert "feast.deleted_at" in props
-        assert not client.method_calls or all(
-            "drop" not in c[0] for c in client.method_calls
-        )
+        assert [call[0] for call in client.method_calls] == ["set_table_properties"]
 
-    def test_registered_in_provider_map(self):
-        from feast.infra.provider import PROVIDERS_CLASS_FOR_TYPE
-
-        assert PROVIDERS_CLASS_FOR_TYPE["polaris"].endswith(
-            "polaris_provider.PolarisProvider"
-        )
+    @pytest.mark.parametrize(
+        "hook", ["on_feature_view_applied", "on_feature_view_deleted"]
+    )
+    @pytest.mark.parametrize(
+        "sync_metadata, provider, synced",
+        [
+            (None, "local", False),
+            (None, "polaris", True),
+            (None, "some.module.PolarisProvider", True),
+            (True, "local", True),
+            (False, "polaris", False),
+        ],
+    )
+    def test_when_metadata_is_synced(self, hook, sync_metadata, provider, synced):
+        client = self._run(hook, _source(sync_metadata=sync_metadata), provider)
+        assert client.set_table_properties.called is synced

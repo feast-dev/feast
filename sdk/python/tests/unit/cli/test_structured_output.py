@@ -502,7 +502,11 @@ def test_report_excludes_sensitive_values() -> None:
 
 
 def test_auto_baseline_is_rejected() -> None:
-    config = Mock(provider="local", online_store=Mock(type="sqlite"))
+    config = Mock(
+        provider="local",
+        online_store=Mock(type="sqlite"),
+        batch_engine_config="local",
+    )
     config.data_quality_monitoring_config.auto_baseline = True
     with pytest.raises(StructuredOperationUnsupported):
         _check_structured_operation(config)
