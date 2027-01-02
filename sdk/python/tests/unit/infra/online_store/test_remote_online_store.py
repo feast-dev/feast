@@ -1137,3 +1137,385 @@ class TestRemoteOnlineStoreUpdateInfra:
             json={},
             verify=cert or True,
         )
+
+
+class TestRemoteOnlineStoreOnlineReadRequest:
+    """Tests for RemoteOnlineStore._construct_online_read_api_json_request."""
+
+    @pytest.fixture
+    def remote_store(self) -> RemoteOnlineStore:
+        return RemoteOnlineStore()
+
+    @pytest.fixture
+    def feature_view(self) -> FeatureView:
+        driver = Entity(
+            name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
+        )
+        customer = Entity(
+            name="customer", join_keys=["customer_id"], value_type=ValueType.STRING
+        )
+        source = FileSource(path="test.parquet", timestamp_field="event_timestamp")
+        return FeatureView(
+            name="test_feature_view",
+            entities=[driver, customer],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="customer_id", dtype=String),
+                Field(name="rate", dtype=Float32),
+            ],
+            source=source,
+        )
+
+    @staticmethod
+    def _composite_key(driver_id: int, customer: ValueProto) -> EntityKeyProto:
+        return EntityKeyProto(
+            join_keys=["driver_id", "customer_id"],
+            entity_values=[ValueProto(int64_val=driver_id), customer],
+        )
+
+    def test_null_join_key_value_serialized_as_none(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """An unset join key value is sent as null and keeps its row position."""
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            self._composite_key(1002, ValueProto()),
+            self._composite_key(1003, ValueProto(string_val="c")),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        expected = {
+            "driver_id": [1001, 1002, 1003],
+            "customer_id": ["a", None, "c"],
+        }
+        assert result["entities"] == expected
+        assert json.loads(json.dumps(result))["entities"] == expected
+
+    def test_preserves_every_join_key(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """A composite key gives one column per join key, in row order."""
+        entity_keys = [
+            self._composite_key(1003, ValueProto(string_val="b")),
+            self._composite_key(1001, ValueProto(string_val="c")),
+            self._composite_key(1002, ValueProto(string_val="a")),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {
+            "driver_id": [1003, 1001, 1002],
+            "customer_id": ["b", "c", "a"],
+        }
+
+    def test_single_join_key(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_keys = [
+            EntityKeyProto(
+                join_keys=["driver_id"], entity_values=[ValueProto(int64_val=driver_id)]
+            )
+            for driver_id in (1001, 1002)
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result == {
+            "features": ["test_feature_view:rate"],
+            "entities": {"driver_id": [1001, 1002]},
+        }
+
+    def test_mismatched_join_keys_and_values_raises(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_key = EntityKeyProto(
+            join_keys=["driver_id", "customer_id"],
+            entity_values=[ValueProto(int64_val=1001)],
+        )
+
+        with pytest.raises(ValueError, match=r"\b2 join keys.*\b1 value"):
+            remote_store._construct_online_read_api_json_request(
+                [entity_key], feature_view, ["rate"]
+            )
+
+    @pytest.mark.parametrize("composite_first", [True, False])
+    def test_inconsistent_join_keys_across_rows_raises(
+        self,
+        composite_first: bool,
+        remote_store: RemoteOnlineStore,
+        feature_view: FeatureView,
+    ) -> None:
+        """Rows with different join keys would give columns of unequal length."""
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            EntityKeyProto(
+                join_keys=["driver_id"], entity_values=[ValueProto(int64_val=1002)]
+            ),
+        ]
+        if not composite_first:
+            entity_keys.reverse()
+
+        with pytest.raises(ValueError, match="must have the same join keys"):
+            remote_store._construct_online_read_api_json_request(
+                entity_keys, feature_view, ["rate"]
+            )
+
+    def test_reordered_join_keys_across_rows_stay_aligned(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        entity_keys = [
+            self._composite_key(1001, ValueProto(string_val="a")),
+            EntityKeyProto(
+                join_keys=["customer_id", "driver_id"],
+                entity_values=[ValueProto(string_val="b"), ValueProto(int64_val=1002)],
+            ),
+        ]
+
+        result = remote_store._construct_online_read_api_json_request(
+            entity_keys, feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {
+            "driver_id": [1001, 1002],
+            "customer_id": ["a", "b"],
+        }
+
+    def test_duplicate_join_key_in_row_raises(
+        self, remote_store: RemoteOnlineStore, feature_view: FeatureView
+    ) -> None:
+        """A repeated join key would add two values to one column for one row."""
+        entity_key = EntityKeyProto(
+            join_keys=["driver_id", "driver_id"],
+            entity_values=[ValueProto(int64_val=1001), ValueProto(int64_val=1002)],
+        )
+
+        with pytest.raises(ValueError, match="duplicate join keys"):
+            remote_store._construct_online_read_api_json_request(
+                [entity_key], feature_view, ["rate"]
+            )
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (ValueProto(unix_timestamp_val=1700000000), 1700000000),
+            (
+                ValueProto(uuid_val="123e4567-e89b-12d3-a456-426614174000"),
+                "123e4567-e89b-12d3-a456-426614174000",
+            ),
+        ],
+        ids=["unix_timestamp", "uuid"],
+    )
+    def test_join_key_value_sent_as_raw_scalar(
+        self,
+        value: ValueProto,
+        expected: int | str,
+        remote_store: RemoteOnlineStore,
+        feature_view: FeatureView,
+    ) -> None:
+        entity_key = EntityKeyProto(join_keys=["driver_id"], entity_values=[value])
+
+        result = remote_store._construct_online_read_api_json_request(
+            [entity_key], feature_view, ["rate"]
+        )
+
+        assert result["entities"] == {"driver_id": [expected]}
+        assert type(result["entities"]["driver_id"][0]) is type(expected)
+
+
+class TestRemoteOnlineStoreOnlineReadEventTimestamp:
+    """Tests for the event timestamp returned by RemoteOnlineStore.online_read."""
+
+    EPOCH = "1970-01-01T00:00:00Z"
+    RATE_TS = "2026-01-02T03:04:05Z"
+    TRIPS_TS = "2026-02-03T04:05:06Z"
+
+    @pytest.fixture
+    def remote_store(self) -> RemoteOnlineStore:
+        return RemoteOnlineStore()
+
+    @pytest.fixture
+    def config(self) -> RepoConfig:
+        return RepoConfig(
+            project="test_project",
+            online_store=RemoteOnlineStoreConfig(
+                type="remote", path="http://localhost:6566"
+            ),
+            registry="dummy_registry",
+        )
+
+    @pytest.fixture
+    def feature_view(self) -> FeatureView:
+        driver = Entity(
+            name="driver", join_keys=["driver_id"], value_type=ValueType.INT64
+        )
+        customer = Entity(
+            name="customer", join_keys=["customer_id"], value_type=ValueType.STRING
+        )
+        source = FileSource(path="test.parquet", timestamp_field="event_timestamp")
+        return FeatureView(
+            name="test_feature_view",
+            entities=[driver, customer],
+            ttl=timedelta(days=1),
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name="customer_id", dtype=String),
+                Field(name="rate", dtype=Float32),
+                Field(name="trips", dtype=Int64),
+            ],
+            source=source,
+        )
+
+    @pytest.fixture
+    def entity_keys(self) -> list[EntityKeyProto]:
+        return [
+            EntityKeyProto(
+                join_keys=["driver_id", "customer_id"],
+                entity_values=[
+                    ValueProto(int64_val=driver_id),
+                    ValueProto(string_val=customer_id),
+                ],
+            )
+            for driver_id, customer_id in ((1001, "a"), (1002, "b"))
+        ]
+
+    @staticmethod
+    def _response(columns: dict[str, tuple[list, str]]) -> Mock:
+        """Build a response from {name: (values, event timestamp)}."""
+        body = {
+            "metadata": {"feature_names": list(columns)},
+            "results": [
+                {
+                    "values": values,
+                    "statuses": ["PRESENT"] * len(values),
+                    "event_timestamps": [event_ts] * len(values),
+                }
+                for values, event_ts in columns.values()
+            ],
+        }
+        return Mock(status_code=200, text=json.dumps(body))
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_not_taken_from_entity_column(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        """Entity columns come first and carry the epoch as their timestamp."""
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "customer_id": (["a", "b"], self.EPOCH),
+                "rate": ([0.5, 0.75], self.RATE_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, ["rate"])
+
+        assert [values["rate"].float_val for _, values in result] == [0.5, 0.75]
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(self.RATE_TS)] * 2
+
+    @pytest.mark.parametrize("response_order", [["rate", "trips"], ["trips", "rate"]])
+    @pytest.mark.parametrize(
+        "requested, expected_ts",
+        [(["rate", "trips"], RATE_TS), (["trips", "rate"], TRIPS_TS)],
+    )
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_uses_first_requested_feature(
+        self,
+        mock_get: Mock,
+        requested: list[str],
+        expected_ts: str,
+        response_order: list[str],
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        features: dict[str, tuple[list, str]] = {
+            "rate": ([0.5, 0.75], self.RATE_TS),
+            "trips": ([10, 20], self.TRIPS_TS),
+        }
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "customer_id": (["a", "b"], self.EPOCH),
+                **{name: features[name] for name in response_order},
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, requested)
+
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(expected_ts)] * 2
+
+    @pytest.mark.parametrize("requested", [None, []])
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_without_requested_features_uses_second_result(
+        self,
+        mock_get: Mock,
+        requested: list[str] | None,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "rate": ([0.5, 0.75], self.RATE_TS),
+                "trips": ([10, 20], self.TRIPS_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, requested)
+
+        assert result == [(datetime.fromisoformat(self.RATE_TS), {})] * 2
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_is_none_when_requested_features_missing(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+        entity_keys: list[EntityKeyProto],
+    ) -> None:
+        """The timestamp of an unrelated column is not used as a fallback."""
+        mock_get.return_value = self._response(
+            {
+                "driver_id": ([1001, 1002], self.EPOCH),
+                "trips": ([10, 20], self.TRIPS_TS),
+            }
+        )
+
+        result = remote_store.online_read(config, feature_view, entity_keys, ["rate"])
+
+        assert result == [(None, {})] * 2
+
+    @patch("feast.infra.online_stores.remote.get_remote_online_features")
+    def test_event_ts_for_entityless_response(
+        self,
+        mock_get: Mock,
+        remote_store: RemoteOnlineStore,
+        config: RepoConfig,
+        feature_view: FeatureView,
+    ) -> None:
+        """Without entity columns the feature is the first result."""
+        mock_get.return_value = self._response({"rate": ([0.5], self.RATE_TS)})
+        entity_key = EntityKeyProto(
+            join_keys=["__dummy_id"], entity_values=[ValueProto(string_val="")]
+        )
+
+        result = remote_store.online_read(config, feature_view, [entity_key], ["rate"])
+
+        assert [ts for ts, _ in result] == [datetime.fromisoformat(self.RATE_TS)]
