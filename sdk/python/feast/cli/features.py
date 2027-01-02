@@ -1,11 +1,24 @@
 import json
 from datetime import datetime
-from typing import List
+from typing import Any, List
 
 import click
 import pandas as pd
 
+from feast import utils
+from feast.feature_store import FeatureStore
 from feast.repo_operations import create_feature_store
+from feast.value_type import ValueType
+
+# Command line values arrive as text. Entity keys are converted to their declared
+# type during retrieval, but request data reaches the transformation unchanged.
+_REQUEST_DATA_PARSERS: dict[ValueType, click.ParamType] = {
+    ValueType.INT32: click.INT,
+    ValueType.INT64: click.INT,
+    ValueType.FLOAT: click.FLOAT,
+    ValueType.DOUBLE: click.FLOAT,
+    ValueType.BOOL: click.BOOL,
+}
 
 
 @click.group(name="features")
@@ -132,16 +145,38 @@ def get_online_features(ctx: click.Context, entities: List[str], features: List[
             ) from e
     if len({len(values) for values in entity_dict.values()}) > 1:
         raise click.UsageError("Each entity key must have the same number of values.")
-    entity_rows = [
-        dict(zip(entity_dict.keys(), values)) for values in zip(*entity_dict.values())
-    ]
     store = create_feature_store(ctx)
+    typed_entity_dict = _parse_request_data(store, entity_dict, features)
+    entity_rows = [
+        dict(zip(typed_entity_dict.keys(), values))
+        for values in zip(*typed_entity_dict.values())
+    ]
     feature_vector = store.get_online_features(
         features=list(features),
         entity_rows=entity_rows,
     ).to_dict()
 
     click.echo(json.dumps(feature_vector, indent=4))
+
+
+def _parse_request_data(
+    store: FeatureStore, entity_dict: dict[str, List[str]], features: List[str]
+) -> dict[str, List[Any]]:
+    """Convert request data of the requested on demand feature views to its declared type."""
+    view_names = {utils._parse_feature_or_view_ref(ref)[0] for ref in features}
+    schema: dict[str, ValueType] = {}
+    for odfv in store.list_on_demand_feature_views():
+        if odfv.name in view_names:
+            schema.update(odfv.get_request_data_schema())
+
+    parsed: dict[str, List[Any]] = {}
+    for key, values in entity_dict.items():
+        parser = _REQUEST_DATA_PARSERS.get(schema.get(key, ValueType.UNKNOWN))
+        try:
+            parsed[key] = [parser(v) for v in values] if parser else values
+        except click.BadParameter as e:
+            raise click.UsageError(f"Invalid value for '{key}': {e.message}") from e
+    return parsed
 
 
 @click.command(name="get-historical-features")
