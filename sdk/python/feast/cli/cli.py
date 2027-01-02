@@ -604,7 +604,7 @@ def listen_command(
     server.wait_for_termination()
 
 
-@cli.command("validate")
+@cli.command("validate", deprecated=True)
 @click.option(
     "--feature-service",
     "-f",
@@ -633,6 +633,8 @@ def validate(
 ):
     """
     Perform validation of logged features (produced by a given feature service) against provided reference.
+
+    Use `feast monitor run --source-type log` instead.
 
     START_TS and END_TS should be in ISO 8601 format, e.g. '2021-07-16T19:20:01'
     """

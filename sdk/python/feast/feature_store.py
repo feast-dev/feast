@@ -58,6 +58,7 @@ from feast.data_source import (
 )
 from feast.diff.infra_diff import InfraDiff, diff_infra_protos
 from feast.diff.registry_diff import RegistryDiff, apply_diff_to_registry, diff_between
+from feast.dqm.deprecation import warn_ge_validation_deprecated
 from feast.dqm.errors import ValidationFailed
 from feast.entity import Entity
 from feast.errors import (
@@ -5334,6 +5335,8 @@ class FeatureStore:
         """
         Load logged features from an offline store and validate them against provided validation reference.
 
+        Deprecated: use Feature Quality Monitoring (``feast monitor run --source-type log``) instead.
+
         Args:
             source: Logs source object (currently only feature services are supported)
             start: lower bound for loading logged features
@@ -5347,13 +5350,7 @@ class FeatureStore:
             or None if successful.
 
         """
-        if not flags_helper.is_test():
-            warnings.warn(
-                "Logged features validation is an experimental feature. "
-                "This API is unstable and it could and most probably will be changed in the future. "
-                "We do not guarantee that future changes will maintain backward compatibility.",
-                RuntimeWarning,
-            )
+        warn_ge_validation_deprecated()
 
         if not isinstance(source, FeatureService):
             raise ValueError("Only feature service is currently supported as a source")

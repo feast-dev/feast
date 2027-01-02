@@ -8,6 +8,7 @@ import pyarrow as pa
 from ray.data import Dataset
 
 from feast import OnDemandFeatureView
+from feast.dqm.deprecation import warn_ge_validation_deprecated
 from feast.dqm.errors import ValidationFailed
 from feast.errors import SavedDatasetLocationAlreadyExists
 from feast.infra.common.materialization_job import (
@@ -128,6 +129,7 @@ class RayDAGRetrievalJob(RetrievalJob):
 
         # Handle validation if provided
         if validation_reference:
+            warn_ge_validation_deprecated()
             try:
                 validation_result = validation_reference.profile.validate(
                     self._result_df
@@ -166,6 +168,7 @@ class RayDAGRetrievalJob(RetrievalJob):
 
         # Handle validation if provided
         if validation_reference:
+            warn_ge_validation_deprecated()
             try:
                 df = self._result_arrow.to_pandas()
                 validation_result = validation_reference.profile.validate(df)
