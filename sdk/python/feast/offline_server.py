@@ -716,6 +716,17 @@ class OfflineServer(fl.FlightServerBase):
         assert "data_source_name" in command, "data_source_name is mandatory"
         assert "allow_overwrite" in command, "allow_overwrite is mandatory"
 
+    @staticmethod
+    def _pull_parameters(command: dict) -> dict:
+        if "retrieve_parameters" not in command:
+            # Older clients send the source of the pull as the data_source_name, in
+            # place of the destination. Persisting would overwrite the source.
+            raise ValueError(
+                f"The command to persist the result of {command['retrieve_func']} does "
+                "not name its destination. Upgrade the Feast client."
+            )
+        return command["retrieve_parameters"]
+
     def persist(self, command: dict, key: str):
         self._validate_persist_parameters(command)
 
@@ -726,9 +737,13 @@ class OfflineServer(fl.FlightServerBase):
             elif (
                 retrieve_func == OfflineServer.pull_latest_from_table_or_query.__name__
             ):
-                ret_job = self.pull_latest_from_table_or_query(command)
+                ret_job = self.pull_latest_from_table_or_query(
+                    self._pull_parameters(command)
+                )
             elif retrieve_func == OfflineServer.pull_all_from_table_or_query.__name__:
-                ret_job = self.pull_all_from_table_or_query(command)
+                ret_job = self.pull_all_from_table_or_query(
+                    self._pull_parameters(command)
+                )
             else:
                 raise NotImplementedError
 

@@ -199,9 +199,13 @@ class RemoteRetrievalJob(RetrievalJob):
             "timeout": timeout,
         }
 
-        # Add api parameters to command
-        for key, value in self.api_parameters.items():
-            api_parameters[key] = value
+        if "data_source_name" in self.api_parameters:
+            # A pull names its source with the same parameter that names the
+            # destination here, so its parameters are kept apart. Servers that do not
+            # know about this reject the command because of the missing parameters.
+            api_parameters["retrieve_parameters"] = self.api_parameters
+        else:
+            api_parameters.update(self.api_parameters)
 
         api_parameters["retrieve_func"] = self.api
 
