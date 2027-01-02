@@ -119,7 +119,7 @@ class FeatureViewProjection:
                 name_alias=None,
                 features=feature_view.features,
                 desired_features=[],
-                timestamp_field=batch_source.created_timestamp_column or None,
+                timestamp_field=batch_source.timestamp_field or None,
                 created_timestamp_column=batch_source.created_timestamp_column or None,
                 date_partition_column=batch_source.date_partition_column or None,
                 batch_source=batch_source or None,
@@ -140,7 +140,7 @@ class FeatureViewProjection:
                 name_alias=None,
                 features=base_feature_view.features,
                 desired_features=[],
-                timestamp_field=base_feature_view.batch_source.created_timestamp_column  # type:ignore[attr-defined]
+                timestamp_field=base_feature_view.batch_source.timestamp_field  # type:ignore[attr-defined]
                 or None,
                 created_timestamp_column=base_feature_view.batch_source.created_timestamp_column  # type:ignore[attr-defined]
                 or None,
