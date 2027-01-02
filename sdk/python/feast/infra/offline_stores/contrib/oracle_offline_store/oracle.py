@@ -30,7 +30,7 @@ from feast.monitoring.monitoring_utils import (
     MON_TABLE_FEATURE_SERVICE,
     MON_TABLE_FEATURE_VIEW,
     MON_TABLE_JOB,
-    empty_categorical_metric,
+    all_null_categorical_metric,
     empty_numeric_metric,
     monitoring_table_meta,
     normalize_monitoring_row,
@@ -388,7 +388,9 @@ def _oracle_categorical_stats(
     rows = _oracle_fetchall(con, query)
 
     if not rows:
-        return empty_categorical_metric(col_name)
+        count_query = f"SELECT COUNT(*) FROM {from_expression} _src WHERE {tw}"
+        row_count = _oracle_fetchall(con, count_query)[0][0]
+        return all_null_categorical_metric(col_name, row_count)
 
     row_count = rows[0][0]
     null_count = rows[0][1]
