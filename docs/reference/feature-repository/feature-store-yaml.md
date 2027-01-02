@@ -23,7 +23,7 @@ The following top-level configuration options exist in the `feature_store.yaml` 
 * **registry** — Configures the location of the feature registry.
 * **online_store** — Configures the online store.
 * **offline_store** — Configures the offline store.
-* **project** — Defines a namespace for the entire feature store. Can be used to isolate multiple deployments in a single installation of Feast. Should only contain letters, numbers, and underscores.
+* **project** — Defines a namespace for the entire feature store. Can be used to isolate multiple deployments in a single installation of Feast. Should only contain letters, numbers, underscores, and hyphens, and must not start with an underscore or hyphen. Hyphens are only accepted with the Redis or DynamoDB online store, or with no online store, and not with the Snowflake batch engine.
 * **engine** - Configures the batch materialization engine.
 * **materialization** - Configures materialization behavior (write batching, feature pull strategy). See below.
 
