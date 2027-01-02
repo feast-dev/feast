@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from feast import FeatureStore
 from feast.permissions.auth_model import OidcClientAuthConfig
 from feast.permissions.client.oidc_authentication_client_manager import (
     OidcAuthClientManager,
@@ -127,6 +128,41 @@ class TestOidcClientAuthConfigValidation:
                 auth_discovery_url="https://idp/.well-known/openid-configuration",
                 client_id="feast-client",
             )
+
+    def test_token_file_alone_valid(self):
+        cfg = OidcClientAuthConfig(type="oidc", token_file="/var/run/token")
+        assert cfg.token_file == "/var/run/token"
+
+    def test_token_provider_alone_valid(self):
+        provider = lambda: "jwt"  # noqa: E731
+        cfg = OidcClientAuthConfig(type="oidc", token_provider=provider)
+        assert cfg.token_provider is provider
+
+    def test_token_file_plus_token_invalid(self):
+        with pytest.raises(ValueError, match="Only one of"):
+            OidcClientAuthConfig(type="oidc", token="jwt", token_file="/tmp/token")
+
+    def test_token_provider_plus_token_env_var_invalid(self):
+        with pytest.raises(ValueError, match="Only one of"):
+            OidcClientAuthConfig(
+                type="oidc",
+                token_provider=lambda: "jwt",
+                token_env_var="MY_VAR",
+            )
+
+    def test_token_provider_plus_client_credentials_invalid(self):
+        with pytest.raises(ValueError, match="Only one of"):
+            OidcClientAuthConfig(
+                type="oidc",
+                token_provider=lambda: "jwt",
+                client_secret="secret",  # pragma: allowlist secret
+                auth_discovery_url="https://idp/.well-known/openid-configuration",
+                client_id="feast-client",
+            )
+
+    def test_token_provider_excluded_from_serialization(self):
+        cfg = OidcClientAuthConfig(type="oidc", token_provider=lambda: "jwt")
+        assert "token_provider" not in cfg.model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +366,65 @@ class TestOidcAuthClientManagerGetToken:
         assert mgr.get_token() == "my-explicit-token"
         _mock_sa.assert_not_called()
 
+    # --- Refreshable token source tests ---
+
+    @patch(
+        "feast.permissions.client.oidc_authentication_client_manager.OIDCDiscoveryService"
+    )
+    def test_token_file_read_and_reread_on_each_call(
+        self, mock_discovery_cls, tmp_path
+    ):
+        token_path = tmp_path / "token"
+        token_path.write_text("first-jwt\n")
+        mgr = self._make_manager(token_file=str(token_path))
+
+        assert mgr.get_token() == "first-jwt"
+
+        token_path.write_text("second-jwt\n")
+        assert mgr.get_token() == "second-jwt"
+        mock_discovery_cls.assert_not_called()
+
+    def test_configured_token_file_missing_raises(self, tmp_path):
+        mgr = self._make_manager(token_file=str(tmp_path / "missing-token"))
+        with pytest.raises(PermissionError, match="token_file="):
+            mgr.get_token()
+
+    def test_configured_token_file_empty_raises(self, tmp_path):
+        token_path = tmp_path / "token"
+        token_path.write_text("  \n")
+        mgr = self._make_manager(token_file=str(token_path))
+        with pytest.raises(PermissionError, match="token_file="):
+            mgr.get_token()
+
+    @patch(
+        "feast.permissions.client.oidc_authentication_client_manager.OIDCDiscoveryService"
+    )
+    def test_token_provider_called_on_each_request(self, mock_discovery_cls):
+        tokens = iter(["first-jwt", "second-jwt"])
+        mgr = self._make_manager(token_provider=lambda: next(tokens))
+
+        assert mgr.get_token() == "first-jwt"
+        assert mgr.get_token() == "second-jwt"
+        mock_discovery_cls.assert_not_called()
+
+    def test_token_provider_empty_result_raises(self):
+        mgr = self._make_manager(token_provider=lambda: "  ")
+        with pytest.raises(PermissionError, match="token_provider returned"):
+            mgr.get_token()
+
+    def test_token_provider_non_string_result_raises(self):
+        mgr = self._make_manager(token_provider=lambda: None)  # type: ignore[arg-type,return-value]
+        with pytest.raises(PermissionError, match="token_provider returned"):
+            mgr.get_token()
+
+    def test_token_provider_exception_propagates(self):
+        def failing_provider() -> str:
+            raise RuntimeError("credential expired")
+
+        mgr = self._make_manager(token_provider=failing_provider)
+        with pytest.raises(RuntimeError, match="credential expired"):
+            mgr.get_token()
+
     @patch.dict(os.environ, {}, clear=False)
     @patch(
         "feast.permissions.client.oidc_authentication_client_manager.OidcAuthClientManager._read_sa_token",
@@ -370,7 +465,7 @@ class TestOidcAuthClientManagerGetToken:
 class TestOidcClientRouting:
     def _make_repo_config(self, auth_dict: dict) -> RepoConfig:
         return RepoConfig(
-            project="test_project",
+            project="my_project",
             registry="data/registry.db",
             provider="local",
             auth=auth_dict,
@@ -389,6 +484,16 @@ class TestOidcClientRouting:
         rc = self._make_repo_config({"type": "oidc", "token_env_var": "MY_VAR"})
         assert isinstance(rc.auth_config, OidcClientAuthConfig)
         assert rc.auth_config.token_env_var == "MY_VAR"
+
+    def test_token_file_routes_to_client(self):
+        rc = self._make_repo_config({"type": "oidc", "token_file": "/var/run/token"})
+        assert isinstance(rc.auth_config, OidcClientAuthConfig)
+        assert rc.auth_config.token_file == "/var/run/token"
+
+    def test_token_provider_routes_to_client(self):
+        rc = self._make_repo_config({"type": "oidc", "token_provider": lambda: "jwt"})
+        assert isinstance(rc.auth_config, OidcClientAuthConfig)
+        assert callable(rc.auth_config.token_provider)
 
     def test_server_config_routes_to_oidc_auth_config(self):
         from feast.permissions.auth_model import OidcAuthConfig
@@ -429,3 +534,19 @@ class TestOidcClientRouting:
                     "password": "pass1",  # pragma: allowlist secret
                 }
             ).auth_config
+
+    def test_token_provider_config_constructs_feature_store(self, tmp_path):
+        auth_config = OidcClientAuthConfig(
+            type="oidc",
+            token_provider=lambda: "provider-token",
+        )
+        store = FeatureStore(
+            config=RepoConfig(
+                project="my_project",
+                registry=str(tmp_path / "registry.db"),
+                provider="local",
+                auth=auth_config,
+            )
+        )
+        assert store.config.auth_config is auth_config
+        assert store.config.auth_config.token_provider() == "provider-token"

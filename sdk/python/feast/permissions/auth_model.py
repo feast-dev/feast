@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Literal, Optional, Tuple, Union
+from typing import Callable, List, Literal, Optional, Tuple, Union
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -100,6 +100,12 @@ class OidcClientAuthConfig(OidcAuthConfig):
     client_secret: Optional[str] = None
     token: Optional[str] = None
     token_env_var: Optional[str] = None
+    # Path to a file holding the bearer token. The file is read on every call so
+    # projected credentials and sidecar-written tokens can rotate.
+    token_file: Optional[str] = None
+    # Programmatic token source, called on every request. Use this when the
+    # application already owns a credential that can mint fresh tokens.
+    token_provider: Optional[Callable[[], str]] = Field(default=None, exclude=True)
     # Stop reusing an IdP-issued token this many seconds before it expires,
     # so a reused token still has life left when the server validates it.
     # Raise it if clients see sporadic 401s from clock skew or slow calls;
@@ -115,6 +121,8 @@ class OidcClientAuthConfig(OidcAuthConfig):
         _check_mutually_exclusive(
             token=(self.token,),
             token_env_var=(self.token_env_var,),
+            token_file=(self.token_file,),
+            token_provider=(self.token_provider,),
             client_credentials=network,
         )
         return self

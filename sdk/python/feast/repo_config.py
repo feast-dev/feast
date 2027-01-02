@@ -132,7 +132,15 @@ AUTH_CONFIGS_CLASS_FOR_TYPE = {
 }
 
 _OIDC_CLIENT_KEYS = frozenset(
-    {"client_secret", "token", "token_env_var", "username", "password"}
+    {
+        "client_secret",
+        "token",
+        "token_env_var",
+        "token_file",
+        "token_provider",
+        "username",
+        "password",
+    }
 )
 
 

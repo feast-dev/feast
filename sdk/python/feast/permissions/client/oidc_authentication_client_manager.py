@@ -51,6 +51,21 @@ class OidcAuthClientManager(AuthenticationClientManager):
                     f"token_env_var='{self.auth_config.token_env_var}' is configured "
                     f"but the environment variable is not set or is empty."
                 )
+        elif self.auth_config.token_file:
+            file_token = self._read_token_file(self.auth_config.token_file)
+            if file_token:
+                return file_token
+            raise PermissionError(
+                f"token_file='{self.auth_config.token_file}' is configured "
+                f"but the file is missing or empty."
+            )
+        elif self.auth_config.token_provider:
+            token = self.auth_config.token_provider()
+            if not isinstance(token, str) or not token.strip():
+                raise PermissionError(
+                    "token_provider returned an empty or non-string token."
+                )
+            return token.strip()
         elif self.auth_config.client_secret:
             return self._fetch_token_from_idp()
         else:
@@ -64,21 +79,26 @@ class OidcAuthClientManager(AuthenticationClientManager):
 
             raise PermissionError(
                 "No OIDC token source configured. Provide one of: "
-                "'token', 'token_env_var', 'client_secret' (with "
-                "'auth_discovery_url' and 'client_id'), set the "
+                "'token', 'token_env_var', 'token_file', 'token_provider', "
+                "'client_secret' (with 'auth_discovery_url' and 'client_id'), set the "
                 "FEAST_OIDC_TOKEN environment variable, or run inside "
                 "a Kubernetes pod with a mounted service account token."
             )
 
     @staticmethod
+    def _read_token_file(path: str) -> Optional[str]:
+        """Read a token from *path*, returning ``None`` when unavailable or empty."""
+        try:
+            with open(os.path.expanduser(path)) as f:
+                token = f.read().strip()
+        except OSError:
+            return None
+        return token or None
+
+    @staticmethod
     def _read_sa_token() -> Optional[str]:
         """Read the Kubernetes service account token from the standard mount path."""
-        if os.path.isfile(SA_TOKEN_PATH):
-            with open(SA_TOKEN_PATH) as f:
-                token = f.read().strip()
-            if token:
-                return token
-        return None
+        return OidcAuthClientManager._read_token_file(SA_TOKEN_PATH)
 
     def _fetch_token_from_idp(self) -> str:
         """Return a cached IdP token, or obtain a fresh one.
