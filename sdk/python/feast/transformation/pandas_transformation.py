@@ -3,6 +3,7 @@ from typing import Any, Callable, Optional, cast, get_type_hints
 
 import pandas as pd
 import pyarrow
+import pyarrow.compute as pc
 
 from feast.field import Field, from_value_type
 from feast.protos.feast.core.Transformation_pb2 import (
@@ -13,6 +14,22 @@ from feast.transformation.mode import TransformationMode
 from feast.type_map import (
     python_type_to_feast_value_type,
 )
+
+_NULLABLE_INTS = {pyarrow.int64(): pd.Int64Dtype(), pyarrow.uint64(): pd.UInt64Dtype()}
+
+
+def _to_pandas_for_udf(table: pyarrow.Table) -> pd.DataFrame:
+    inputs = table.to_pandas()
+    for name, column in zip(table.column_names, table.columns):
+        if column.type not in _NULLABLE_INTS or not 0 < column.null_count < len(column):
+            continue
+
+        # A null promotes the column to float64. Even 2**53 compares equal
+        # to 2**53 + 1 as a float, so include the boundary on both sides.
+        bounds = pc.min_max(column).as_py()
+        if bounds["min"] <= -(2**53) or bounds["max"] >= 2**53:
+            inputs[name] = column.to_pandas(types_mapper=_NULLABLE_INTS.get).array
+    return inputs
 
 
 class PandasTransformation(Transformation):
@@ -92,7 +109,7 @@ class PandasTransformation(Transformation):
     def transform_arrow(
         self, pa_table: pyarrow.Table, features: list[Field]
     ) -> pyarrow.Table:
-        output_df_pandas = self.udf(pa_table.to_pandas())
+        output_df_pandas = self.udf(_to_pandas_for_udf(pa_table))
         return pyarrow.Table.from_pandas(output_df_pandas)
 
     def transform(self, inputs: pd.DataFrame) -> pd.DataFrame:
