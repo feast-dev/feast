@@ -2387,6 +2387,7 @@ class FeatureStore:
                         )
 
         utils._validate_feature_refs(_feature_refs, full_feature_names)
+        utils._validate_grouped_feature_refs(fvs, full_feature_names)
         provider = self._get_provider()
 
         # Optional kwargs

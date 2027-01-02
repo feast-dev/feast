@@ -329,11 +329,14 @@ class FeatureNameCollisionError(FeastError):
         else:
             collisions = [ref.split(":")[1] for ref in feature_refs_collisions]
             error_message = (
+                f"The request reads {', '.join(sorted(feature_refs_collisions))}. "
                 "To resolve this collision, either use the full feature name by setting "
-                "'full_feature_names=True', or ensure that the features in question have different names."
+                "'full_feature_names=True', or ensure that the features in question have different names. "
+                "On demand feature views read every feature of their sources. To read fewer, select them, "
+                "e.g. sources=[driver_stats[['trips']]]."
             )
 
-        feature_names = ", ".join(set(collisions))
+        feature_names = ", ".join(sorted(set(collisions)))
         super().__init__(
             f"Duplicate features named {feature_names} found.\n{error_message}"
         )
