@@ -210,6 +210,7 @@ test-python-integration: ## Run Python integration tests (no cloud credentials n
 		-m "not ray_offline_stores_only" \
 		--ignore=sdk/python/tests/component \
 		--ignore=sdk/python/tests/integration/registration \
+		--ignore=sdk/python/tests/integration/rest_api \
 		--log-cli-level=INFO -s \
 		sdk/python/tests
 

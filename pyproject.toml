@@ -508,8 +508,8 @@ feast = { path = ".", editable = true, extras = ["aws", "gcp", "grpcio", "postgr
 grpcio-testing = ">=1.56.2"
 
 [tool.pixi.feature.registration-tests.tasks]
-test = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = "." } }
-test-ci = { cmd = "python -m pytest --timeout=1200 -n auto --dist loadgroup --integration sdk/python/tests/integration/registration", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
+test = { cmd = "python -m pytest -n auto --dist loadgroup --integration sdk/python/tests/integration/registration sdk/python/tests/integration/rest_api", env = { PYTHONPATH = "." } }
+test-ci = { cmd = "python -m pytest --timeout=1200 -n auto --dist loadgroup --integration sdk/python/tests/integration/registration sdk/python/tests/integration/rest_api", env = { PYTHONPATH = ".", FEAST_RUN_CLOUD_TESTS = "True" } }
 
 [tool.pixi.environments]
 aws-tests = ["py311", "aws-tests"]
