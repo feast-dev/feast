@@ -63,7 +63,7 @@ from feast.cli.validation_references import validation_references_cmd
 from feast.constants import FEAST_FS_YAML_FILE_PATH_ENV_NAME
 from feast.errors import FeastProviderLoginError
 from feast.operation_report import OperationReport, StructuredOperationUnsupported
-from feast.repo_config import load_repo_config
+from feast.repo_config import load_repo_config, mask_secrets
 from feast.repo_operations import (
     apply_total,
     cli_check_repo,
@@ -239,6 +239,7 @@ def configuration(ctx: click.Context):
     if repo_config:
         config_dict = repo_config.model_dump(by_alias=True, exclude_unset=True)
         config_dict.pop("repo_path", None)
+        config_dict = mask_secrets(None, config_dict)
         print(yaml.dump(config_dict, default_flow_style=False, sort_keys=False))
     else:
         print("No configuration found.")

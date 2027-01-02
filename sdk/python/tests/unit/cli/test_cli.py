@@ -201,6 +201,30 @@ def test_cli_configuration():
         assertpy.assert_that(output).contains(b"entity_key_serialization_version: 3")
 
 
+def test_cli_configuration_hides_secrets(tmp_path):
+    (tmp_path / "feature_store.yaml").write_text(
+        dedent(
+            """
+            project: foo
+            provider: local
+            registry:
+                registry_type: sql
+                path: postgresql://feast:s3cret@localhost:5432/feast  # pragma: allowlist secret
+            online_store:
+                type: redis
+                connection_string: "localhost:6379,password=s3cret"
+            """
+        )
+    )
+
+    return_code, output = CliRunner().run_with_output(["configuration"], cwd=tmp_path)
+
+    assertpy.assert_that(return_code).is_equal_to(0)
+    assertpy.assert_that(output).does_not_contain(b"s3cret")
+    assertpy.assert_that(output).contains(b"feast:***@localhost:5432/feast")
+    assertpy.assert_that(output).contains(b"localhost:6379,password=***")
+
+
 def test_cli_materialize_disable_event_timestamp():
     """
     Unit test for the 'feast materialize --disable-event-timestamp' command

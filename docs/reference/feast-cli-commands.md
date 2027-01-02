@@ -168,7 +168,7 @@ The `--skip-feature-view-validation` flag is particularly useful for On-Demand F
 
 ## Configuration
 
-Display the repository configuration as YAML, including defaults populated when the configuration is loaded. The output is not an exhaustive list of effective defaults: fields that have not been set are omitted. For example, `entity_key_serialization_version` can be absent from the output when it is omitted from `feature_store.yaml`, even though Feast uses its default value of `3`.
+Display the repository configuration as YAML, including defaults populated when the configuration is loaded. The output is not an exhaustive list of effective defaults: fields that have not been set are omitted. For example, `entity_key_serialization_version` can be absent from the output when it is omitted from `feature_store.yaml`, even though Feast uses its default value of `3`. Passwords, tokens and keys are shown as `***`.
 
 ```bash
 feast configuration
