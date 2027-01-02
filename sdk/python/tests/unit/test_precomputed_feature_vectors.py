@@ -673,6 +673,9 @@ class _InMemoryOnlineStore(OnlineStore):
         for entity_key, values, _timestamp, _created_ts in data:
             self._rows.setdefault(self._key(table, entity_key), {}).update(values)
 
+    async def online_write_batch_async(self, config, table, data, progress):
+        self.online_write_batch(config, table, data, progress)
+
     def online_read(self, config, table, entity_keys, requested_features=None):
         rows = []
         for entity_key in entity_keys:
@@ -779,6 +782,88 @@ def test_push_with_field_mapping_refreshes_precomputed_vector(tmp_path):
         features=feature_service, entity_rows=[{"driver_id": 1001}]
     )
     assert response.to_dict()["score"] == [pytest.approx(0.9)]
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+def test_push_refreshes_vectors_of_every_pushed_feature_view(tmp_path, use_async):
+    """One push source can feed several feature views, each with its own services."""
+    import pandas as pd
+
+    from feast.entity import Entity
+    from feast.feature_store import FeatureStore
+    from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
+    from feast.repo_config import RepoConfig
+    from feast.value_type import ValueType
+
+    store = FeatureStore(
+        config=RepoConfig(
+            registry=str(tmp_path / "registry.db"),
+            project="test",
+            provider="local",
+            online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+            entity_key_serialization_version=3,
+        )
+    )
+    driver = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    push_source = PushSource(
+        name="driver_push",
+        batch_source=FileSource(
+            name="driver_batch",
+            path=str(tmp_path / "driver.parquet"),
+            timestamp_field="event_timestamp",
+        ),
+    )
+    ratings, trips = [
+        FeatureView(
+            name=name,
+            entities=[driver],
+            schema=[
+                Field(name="driver_id", dtype=Int64),
+                Field(name=feature, dtype=Int64),
+            ],
+            source=push_source,
+        )
+        for name, feature in [("driver_ratings", "rating"), ("driver_trips", "trips")]
+    ]
+    services = {
+        name: FeatureService(name=name, features=views, precompute_online=True)
+        for name, views in [
+            ("ratings_service", [ratings]),
+            ("trips_service", [trips]),
+            ("both_service", [ratings, trips]),
+        ]
+    }
+    store.apply([driver, ratings, trips, *services.values()])
+    store.provider._online_store = _InMemoryOnlineStore()
+
+    def push(rating: int, trip_count: int) -> None:
+        df = pd.DataFrame(
+            {
+                "driver_id": [1001],
+                "rating": [rating],
+                "trips": [trip_count],
+                "event_timestamp": [datetime.now(tz=timezone.utc)],
+            }
+        )
+        if use_async:
+            asyncio.run(store.push_async("driver_push", df))
+        else:
+            store.push("driver_push", df)
+
+    def read(service: str) -> dict:
+        return store.get_online_features(
+            features=services[service], entity_rows=[{"driver_id": 1001}]
+        ).to_dict()
+
+    for rating, trip_count in [(4, 10), (5, 11)]:
+        push(rating, trip_count)
+        assert read("ratings_service") == {"driver_id": [1001], "rating": [rating]}
+        assert read("trips_service") == {"driver_id": [1001], "trips": [trip_count]}
+        assert read("both_service") == {
+            "driver_id": [1001],
+            "rating": [rating],
+            "trips": [trip_count],
+        }
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1244,7 +1329,7 @@ class TestPrecomputeForPush:
         df = pd.DataFrame(
             {"driver_id": [1001, 1002, 1001], "conv_rate": [0.1, 0.2, 0.3]}
         )
-        store._precompute_for_push("pushed_fv", df)
+        store._precompute_for_push(["pushed_fv"], df)
 
         store.precompute_feature_service.assert_called_once()
         args, kwargs = store.precompute_feature_service.call_args
@@ -1270,7 +1355,28 @@ class TestPrecomputeForPush:
         df = pd.DataFrame(
             {"raw_driver_id": [1001, 1002, 1001], "conv_rate": [0.1, 0.2, 0.3]}
         )
-        store._precompute_for_push("pushed_fv", df)
+        store._precompute_for_push(["pushed_fv"], df)
+
+        store.precompute_feature_service.assert_called_once()
+        entity_keys = store.precompute_feature_service.call_args.kwargs["entity_keys"]
+        assert [ek.entity_values[0].int64_val for ek in entity_keys] == [1001, 1002]
+
+    def test_refreshes_service_with_two_pushed_fvs_once(self):
+        import pandas as pd
+
+        projections = [MagicMock(), MagicMock()]
+        projections[0].name = "fv_a"
+        projections[1].name = "fv_b"
+        svc = MagicMock()
+        svc.precompute_online = True
+        svc.feature_view_projections = projections
+        svc.name = "svc"
+
+        store = self._make_mock_store([svc])
+        store.registry.get_any_feature_view.return_value = self._make_pushed_fv()
+        store._precompute_for_push(
+            ["fv_a", "fv_b"], pd.DataFrame({"driver_id": [1001, 1002]})
+        )
 
         store.precompute_feature_service.assert_called_once()
         entity_keys = store.precompute_feature_service.call_args.kwargs["entity_keys"]
@@ -1288,7 +1394,7 @@ class TestPrecomputeForPush:
 
         store = self._make_mock_store([svc])
         store.registry.get_any_feature_view.return_value = self._make_pushed_fv()
-        store._precompute_for_push("pushed_fv", pd.DataFrame({"conv_rate": [0.1]}))
+        store._precompute_for_push(["pushed_fv"], pd.DataFrame({"conv_rate": [0.1]}))
         store.precompute_feature_service.assert_not_called()
 
     def test_skips_non_matching_fv(self):
@@ -1300,7 +1406,7 @@ class TestPrecomputeForPush:
         svc.name = "svc"
 
         store = self._make_mock_store([svc])
-        store._precompute_for_push("pushed_fv", MagicMock())
+        store._precompute_for_push(["pushed_fv"], MagicMock())
         store.precompute_feature_service.assert_not_called()
 
     def test_skips_non_precompute_service(self):
@@ -1312,7 +1418,7 @@ class TestPrecomputeForPush:
         svc.name = "svc"
 
         store = self._make_mock_store([svc])
-        store._precompute_for_push("pushed_fv", MagicMock())
+        store._precompute_for_push(["pushed_fv"], MagicMock())
         store.precompute_feature_service.assert_not_called()
 
     def test_handles_exception_gracefully(self):
@@ -1326,7 +1432,7 @@ class TestPrecomputeForPush:
         store = self._make_mock_store([svc])
         store.precompute_feature_service.side_effect = RuntimeError("fail")
 
-        store._precompute_for_push("fv", MagicMock())
+        store._precompute_for_push(["fv"], MagicMock())
 
     def test_handles_registry_exception_gracefully(self):
         store = MagicMock()
@@ -1335,7 +1441,7 @@ class TestPrecomputeForPush:
 
         from feast.feature_store import FeatureStore
 
-        FeatureStore._precompute_for_push(store, "fv", MagicMock())
+        FeatureStore._precompute_for_push(store, ["fv"], MagicMock())
 
 
 class TestPrecomputeOmitNames:
