@@ -5,10 +5,14 @@ These cover the pure comparison helpers in
 store dependency.
 """
 
+import itertools
+import json
 import math
+from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -102,6 +106,146 @@ class TestClassifyCell:
         # An empty embedding is a real value, not a missing one.
         assert classify_cell([], PRESENT, [], REL, ABS) == MATCH
         assert classify_cell([], PRESENT, None, REL, ABS) == ONLINE_PRESENT_OFFLINE_NULL
+
+    def test_mapping_values_are_compared_not_only_keys(self):
+        # Same keys with different values must mismatch (list(dict) only yields keys).
+        assert (
+            classify_cell({"score": 0.1}, PRESENT, {"score": 999.0}, REL, ABS)
+            == MISMATCH
+        )
+        # Key order should not matter and nested floats should respect tolerance.
+        assert (
+            classify_cell(
+                {"a": 1.0, "b": 2.0},
+                PRESENT,
+                {"b": 2.0 + 1e-9, "a": 1.0},
+                REL,
+                ABS,
+            )
+            == MATCH
+        )
+        # Nested mappings and float32 arrays should compare recursively.
+        assert (
+            classify_cell(
+                {"nested": {"vec": [0.1, 0.2]}},
+                PRESENT,
+                {"nested": {"vec": np.array([0.1, 0.2], dtype=np.float32)}},
+                1e-5,
+                1e-5,
+            )
+            == MATCH
+        )
+        assert classify_cell({"a": 1}, PRESENT, ["a"], REL, ABS) == MISMATCH
+        assert classify_cell({}, PRESENT, {}, REL, ABS) == MATCH
+        assert classify_cell({}, PRESENT, None, REL, ABS) == ONLINE_PRESENT_OFFLINE_NULL
+
+    def test_set_comparison_is_order_independent_and_tolerance_aware(self):
+        assert classify_cell({"a", "b"}, PRESENT, {"b", "a"}, REL, ABS) == MATCH
+        assert classify_cell({1.0, 2.0}, PRESENT, {2.0 + 1e-9, 1.0}, REL, ABS) == MATCH
+        assert classify_cell({1.0, 2.0}, PRESENT, {1.0, 3.0}, REL, ABS) == MISMATCH
+        assert classify_cell({True}, PRESENT, {1}, REL, ABS) == MISMATCH
+        assert classify_cell({1, 2}, PRESENT, [1, 2], REL, ABS) == MISMATCH
+        assert classify_cell(set(), PRESENT, set(), REL, ABS) == MATCH
+        assert (
+            classify_cell(set(), PRESENT, None, REL, ABS) == ONLINE_PRESENT_OFFLINE_NULL
+        )
+
+    def test_set_comparison_with_overlapping_tolerances_is_order_independent(self):
+        class _OrderedSet(AbstractSet):
+            def __init__(self, items):
+                self._items = tuple(items)
+
+            def __contains__(self, item):
+                return item in self._items
+
+            def __iter__(self):
+                return iter(self._items)
+
+            def __len__(self):
+                return len(self._items)
+
+        # Plain sets with overlapping tolerance windows.
+        assert classify_cell({0.0, 1.0}, PRESENT, {-0.6, 0.6}, 0.0, 0.7) == MATCH
+        assert (
+            classify_cell({0.0, 0.5, 1.0}, PRESENT, {0.5, 1.0, 1.5}, 0.0, 0.6) == MATCH
+        )
+
+        # Every iteration order must produce the same result, even when a greedy
+        # first-match choice (e.g. 0.0 -> 0.6) would strand another element.
+        for left_order in itertools.permutations((0.0, 1.0)):
+            for right_order in itertools.permutations((-0.6, 0.6)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.7,
+                    )
+                    == MATCH
+                )
+
+        # 3-element chain requiring multi-step augmentation (0.5 -> 0.5 greedy
+        # choice would strand 0.0 or 1.0).
+        for left_order in itertools.permutations((0.0, 0.5, 1.0)):
+            for right_order in itertools.permutations((0.5, 1.0, 1.5)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.6,
+                    )
+                    == MATCH
+                )
+
+        # Overlapping ranges with no complete one-to-one pairing must mismatch
+        # under every iteration order.
+        for left_order in itertools.permutations((0.0, 0.1, 1.0)):
+            for right_order in itertools.permutations((0.5, 5.0, 6.0)):
+                assert (
+                    classify_cell(
+                        _OrderedSet(left_order),
+                        PRESENT,
+                        _OrderedSet(right_order),
+                        0.0,
+                        0.6,
+                    )
+                    == MISMATCH
+                )
+
+    def test_bool_does_not_match_numeric_and_supports_numpy_bool(self):
+        assert classify_cell(True, PRESENT, 1, REL, ABS) == MISMATCH
+        assert classify_cell(False, PRESENT, 0, REL, ABS) == MISMATCH
+        assert classify_cell(np.bool_(True), PRESENT, True, REL, ABS) == MATCH
+        assert classify_cell(np.bool_(True), PRESENT, 1, REL, ABS) == MISMATCH
+
+    def test_numpy_numeric_scalars_and_embeddings_use_tolerance(self):
+        assert classify_cell(np.float32(1.0), PRESENT, 1.0 + 1e-6, 1e-5, 1e-5) == MATCH
+        assert (
+            classify_cell(
+                [1.0, 2.0],
+                PRESENT,
+                np.array([1.0 + 1e-6, 2.0], dtype=np.float32),
+                1e-5,
+                1e-5,
+            )
+            == MATCH
+        )
+        assert classify_cell(np.int64(42), PRESENT, 42.0 + 1e-9, REL, ABS) == MATCH
+        assert (
+            classify_cell(np.float32("nan"), PRESENT, 1.0, REL, ABS)
+            == ONLINE_NULL_OFFLINE_PRESENT
+        )
+        assert (
+            classify_cell(np.float32("nan"), PRESENT, float("nan"), REL, ABS)
+            == BOTH_NULL
+        )
+
+    def test_sequence_vs_scalar_mismatches_without_raising(self):
+        assert classify_cell(np.array([1.0, 2.0]), PRESENT, 1.0, REL, ABS) == MISMATCH
+        assert classify_cell(1.0, PRESENT, np.array([1.0, 2.0]), REL, ABS) == MISMATCH
 
 
 class TestCompareFeatureColumn:
@@ -287,6 +431,46 @@ class TestCollectDivergences:
         assert len(out["samples"]) == 3
         # cause_breakdown counts ALL divergences, not just the 3 sampled.
         assert out["cause_breakdown"]["ttl_expired"] == 2
+
+    def test_mapping_and_set_samples_preserve_structure_and_are_jsonable(self):
+        out = collect_divergences(
+            online_values=[{"score": np.float32(0.9), "tag": "a"}],
+            online_statuses=[PRESENT],
+            offline_values=[{"score": 0.1, "tag": "a"}],
+            contexts=[{"__request_id": "r1"}],
+        )
+        assert out["cause_breakdown"] == {"value_mismatch": 1}
+        (sample,) = out["samples"]
+        assert isinstance(sample["online"], dict)
+        assert sample["online"]["score"] == pytest.approx(0.9, rel=1e-5)
+        assert sample["online"]["tag"] == "a"
+        assert sample["offline"] == {"score": 0.1, "tag": "a"}
+        json.dumps(out, allow_nan=False)
+
+        set_out = collect_divergences(
+            online_values=[{"a", "b"}],
+            online_statuses=[PRESENT],
+            offline_values=[{"a", "c"}],
+            contexts=[{"__request_id": "r2"}],
+        )
+        assert set_out["cause_breakdown"] == {"value_mismatch": 1}
+        (set_sample,) = set_out["samples"]
+        assert isinstance(set_sample["online"], list)
+        assert set(set_sample["online"]) == {"a", "b"}
+        assert set(set_sample["offline"]) == {"a", "c"}
+        json.dumps(set_out, allow_nan=False)
+
+    def test_numpy_numeric_delta_is_computed(self):
+        out = collect_divergences(
+            online_values=[np.float32(0.9)],
+            online_statuses=[PRESENT],
+            offline_values=[np.float32(0.4)],
+            contexts=[{"__request_id": "r1"}],
+        )
+        assert out["cause_breakdown"] == {"value_mismatch": 1}
+        (sample,) = out["samples"]
+        assert sample["delta"] == pytest.approx(0.5, rel=1e-5)
+        json.dumps(out, allow_nan=False)
 
 
 class TestComputeConsistencyOrchestration:

@@ -37,8 +37,13 @@ isolation.
 import logging
 import math
 import time
+from collections import deque
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
 
 from feast.feature_logging import (
     LOG_DATE_FIELD,
@@ -97,35 +102,49 @@ _CATEGORIES = (
 # ---------------------------------------------------------------------------
 
 
+def _is_bool(value: Any) -> bool:
+    """True for Python bool and NumPy bool scalars."""
+    return isinstance(value, (bool, np.bool_))
+
+
+def _is_real_number(value: Any) -> bool:
+    """True for non-bool Python and NumPy integer/floating scalars."""
+    return isinstance(value, (int, float, np.integer, np.floating)) and not _is_bool(
+        value
+    )
+
+
 def _is_sequence(value: Any) -> bool:
-    """True for list/tuple/ndarray-like values, but not strings or bytes."""
-    if isinstance(value, (str, bytes)):
+    """True for ordered list/tuple/ndarray-like values, not strings, bytes, mappings, or sets."""
+    if isinstance(value, (str, bytes, bytearray, memoryview, Mapping, AbstractSet)):
         return False
     if isinstance(value, (list, tuple)):
         return True
-    # numpy arrays and other sequence-likes expose __len__ + __iter__
+    if isinstance(value, np.ndarray):
+        return value.ndim > 0
+    # Other sequence-likes expose __len__ + __iter__
     return hasattr(value, "__len__") and hasattr(value, "__iter__")
 
 
 def _is_null_value(value: Any) -> bool:
     """True if ``value`` represents a missing scalar.
 
-    Sequence values (e.g. embeddings) are never considered null here; an
-    empty list is a real value, not a missing one.
+    Container values (e.g. embeddings, maps, sets) are never considered null
+    here; an empty list, dict, or set is a real value, not a missing one.
     """
     if value is None:
         return True
-    if isinstance(value, float) and math.isnan(value):
+    if isinstance(value, (float, np.floating)) and math.isnan(float(value)):
         return True
-    if _is_sequence(value):
+    if isinstance(value, (Mapping, AbstractSet)) or _is_sequence(value):
         return False
     # Catch pandas/numpy NA/NaT scalars without importing pandas eagerly.
     try:
         import pandas as pd
 
         result = pd.isna(value)
-        if isinstance(result, bool):
-            return result
+        if isinstance(result, (bool, np.bool_)):
+            return bool(result)
     except Exception:
         pass
     return False
@@ -148,16 +167,101 @@ def _online_is_null(value: Any, status: Optional[int]) -> bool:
     return _is_null_value(value)
 
 
-def _values_match(online: Any, offline: Any, rel_tol: float, abs_tol: float) -> bool:
-    """Equality check with float tolerance and element-wise sequence support."""
-    # bool must be checked before int/float (bool is a subclass of int)
-    if isinstance(online, bool) or isinstance(offline, bool):
+def _sets_match(
+    online: AbstractSet[Any],
+    offline: AbstractSet[Any],
+    rel_tol: float,
+    abs_tol: float,
+) -> bool:
+    """Order-independent equality check for sets with float tolerance."""
+    if len(online) != len(offline):
+        return False
+    if not online:
+        return True
+    # Fast path for homogeneous string/bytes or non-bool integer sets.
+    if all(isinstance(v, (str, bytes)) for v in online) and all(
+        isinstance(v, (str, bytes)) for v in offline
+    ):
         return online == offline
-    if isinstance(online, (int, float)) and isinstance(offline, (int, float)):
+    if (
+        all(isinstance(v, (int, np.integer)) and not _is_bool(v) for v in online)
+        and all(isinstance(v, (int, np.integer)) and not _is_bool(v) for v in offline)
+        and {int(v) for v in online} == {int(v) for v in offline}
+    ):
+        return True
+    online_items = list(online)
+    offline_items = list(offline)
+    n = len(online_items)
+
+    adj: List[List[int]] = []
+    for item in online_items:
+        neighbors = [
+            j
+            for j, candidate in enumerate(offline_items)
+            if _values_match(item, candidate, rel_tol, abs_tol)
+        ]
+        if not neighbors:
+            return False
+        adj.append(neighbors)
+
+    # Find a complete one-to-one matching via shortest augmenting paths (BFS)
+    # so overlapping tolerance windows never depend on set iteration order.
+    match_right: List[int] = [-1] * n
+    for left in range(n):
+        parent_right: List[int] = [-1] * n
+        prev_right: List[int] = [-1] * n
+        queue: deque[Tuple[int, int]] = deque([(left, -1)])
+        found_right = -1
+        while queue and found_right == -1:
+            cur_left, from_right = queue.popleft()
+            for right in adj[cur_left]:
+                if parent_right[right] != -1:
+                    continue
+                parent_right[right] = cur_left
+                prev_right[right] = from_right
+                if match_right[right] == -1:
+                    found_right = right
+                    break
+                queue.append((match_right[right], right))
+        if found_right == -1:
+            return False
+        cur_right = found_right
+        while cur_right != -1:
+            match_right[cur_right] = parent_right[cur_right]
+            cur_right = prev_right[cur_right]
+    return True
+
+
+def _values_match(online: Any, offline: Any, rel_tol: float, abs_tol: float) -> bool:
+    """Equality check with float tolerance and container (sequence/mapping/set) support."""
+    # bool must be checked before int/float (bool is a subclass of int)
+    if _is_bool(online) or _is_bool(offline):
+        return _is_bool(online) and _is_bool(offline) and bool(online) == bool(offline)
+    if _is_real_number(online) and _is_real_number(offline):
         return math.isclose(
             float(online), float(offline), rel_tol=rel_tol, abs_tol=abs_tol
         )
-    if _is_sequence(online) and _is_sequence(offline):
+    online_is_mapping = isinstance(online, Mapping)
+    offline_is_mapping = isinstance(offline, Mapping)
+    if online_is_mapping or offline_is_mapping:
+        if not (online_is_mapping and offline_is_mapping):
+            return False
+        if online.keys() != offline.keys():
+            return False
+        return all(
+            _values_match(online[k], offline[k], rel_tol, abs_tol) for k in online
+        )
+    online_is_set = isinstance(online, AbstractSet)
+    offline_is_set = isinstance(offline, AbstractSet)
+    if online_is_set or offline_is_set:
+        if not (online_is_set and offline_is_set):
+            return False
+        return _sets_match(online, offline, rel_tol, abs_tol)
+    online_is_seq = _is_sequence(online)
+    offline_is_seq = _is_sequence(offline)
+    if online_is_seq or offline_is_seq:
+        if not (online_is_seq and offline_is_seq):
+            return False
         left = list(online)
         right = list(offline)
         if len(left) != len(right):
@@ -291,9 +395,16 @@ def status_label(status: Optional[int]) -> str:
 
 
 def _to_jsonable(value: Any) -> Any:
-    """Coerce numpy/pandas scalars to plain JSON-friendly Python values."""
+    """Coerce numpy/pandas scalars and containers to plain JSON-friendly Python values."""
     if _is_null_value(value):
         return None
+    if isinstance(value, Mapping):
+        return {
+            k if isinstance(k, str) else str(_to_jsonable(k)): _to_jsonable(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, AbstractSet):
+        return [_to_jsonable(v) for v in value]
     if _is_sequence(value):
         return [_to_jsonable(v) for v in value]
     item = getattr(value, "item", None)
@@ -309,9 +420,7 @@ def _numeric_delta(online: Any, offline: Any) -> Optional[float]:
     """``online - offline`` when both are plain numbers, else ``None``."""
     if _is_null_value(online) or _is_null_value(offline):
         return None
-    if isinstance(online, bool) or isinstance(offline, bool):
-        return None
-    if isinstance(online, (int, float)) and isinstance(offline, (int, float)):
+    if _is_real_number(online) and _is_real_number(offline):
         return float(online) - float(offline)
     return None
 
