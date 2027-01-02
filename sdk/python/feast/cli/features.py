@@ -1,6 +1,9 @@
+import base64
 import json
 from datetime import datetime
-from typing import List
+from decimal import Decimal
+from typing import Any, List
+from uuid import UUID
 
 import click
 import pandas as pd
@@ -96,6 +99,21 @@ def describe_feature(ctx: click.Context, feature_name: str):
     click.echo(json.dumps(feature_details, indent=4))
 
 
+def _to_json_value(value: Any) -> Any:
+    """Convert a feature value, and everything inside it, to types that JSON has."""
+    if isinstance(value, dict):
+        return {_to_json_value(k): _to_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, set)):
+        return [_to_json_value(v) for v in value]
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (UUID, Decimal)):
+        return str(value)
+    return value
+
+
 @click.command("get-online-features")
 @click.option(
     "--entities",
@@ -141,7 +159,7 @@ def get_online_features(ctx: click.Context, entities: List[str], features: List[
         entity_rows=entity_rows,
     ).to_dict()
 
-    click.echo(json.dumps(feature_vector, indent=4))
+    click.echo(json.dumps(_to_json_value(feature_vector), indent=4))
 
 
 @click.command(name="get-historical-features")
