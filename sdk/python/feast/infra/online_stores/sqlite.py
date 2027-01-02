@@ -82,7 +82,9 @@ def adapt_datetime_iso(val: datetime):
 
 
 def adapt_datetime_epoch(val: datetime):
-    """Adapt datetime.datetime to Unix timestamp."""
+    """Adapt datetime.datetime to a Unix timestamp, treating naive values as UTC."""
+    if val.tzinfo is None:
+        val = val.replace(tzinfo=timezone.utc)
     return int(val.timestamp())
 
 
@@ -102,12 +104,12 @@ def convert_datetime(val: bytes):
 
 
 def convert_timestamp(val: bytes):
-    """Convert Unix epoch timestamp to datetime.datetime object.
+    """Convert a Unix epoch timestamp to a naive UTC datetime.
 
     Old releases stored ISO 8601 text in these columns, so accept that too.
     """
     try:
-        return datetime.fromtimestamp(int(val))
+        return datetime.fromtimestamp(int(val), tz=timezone.utc).replace(tzinfo=None)
     except ValueError:
         return datetime.fromisoformat(val.decode())
 
