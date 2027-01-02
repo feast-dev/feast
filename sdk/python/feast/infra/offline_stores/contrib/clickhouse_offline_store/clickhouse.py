@@ -31,6 +31,7 @@ from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.utils.clickhouse.clickhouse_config import ClickhouseConfig
 from feast.infra.utils.clickhouse.connection_utils import get_client
 from feast.saved_dataset import SavedDatasetStorage
+from feast.types import Invalid, Json, Map, PrimitiveFeastType, ScalarMap
 from feast.utils import compute_non_entity_date_range
 
 
@@ -111,8 +112,19 @@ class ClickhouseOfflineStore(OfflineStore):
             )
 
             query_context_dict = [asdict(context) for context in query_context]
+            # Invalid can represent a complex ClickHouse type that Feast could not infer.
+            scalar_features = {
+                fv.projection.name_to_use(): {
+                    field.name
+                    for field in fv.features
+                    if isinstance(field.dtype, PrimitiveFeastType)
+                    and field.dtype not in (Invalid, Json, Map, ScalarMap)
+                }
+                for fv in feature_views
+            }
             # Hack for query_context.entity_selections to support uppercase in columns
             for context in query_context_dict:
+                context["scalar_features"] = scalar_features[context["name"]]
                 context["entity_selections"] = [
                     f""""{entity_selection.replace(" AS ", '" AS "')}\""""
                     for entity_selection in context["entity_selections"]
@@ -623,7 +635,13 @@ LEFT JOIN (
     SELECT
         "{{featureview.name}}__entity_row_unique_id"
         {% for feature in featureview.features %}
-            ,"{% if full_feature_names %}{{ featureview.name }}__{{featureview.field_mapping.get(feature, feature)}}{% else %}{{ featureview.field_mapping.get(feature, feature) }}{% endif %}"
+            {% set name = featureview.field_mapping.get(feature, feature) %}
+            {% set column = featureview.name ~ "__" ~ name if full_feature_names else name %}
+            {% if name in featureview.scalar_features %}
+            ,toNullable("{{ column }}") AS "{{ column }}"
+            {% else %}
+            ,"{{ column }}"
+            {% endif %}
         {% endfor %}
     FROM "{{ featureview.name }}__cleaned"
 ) AS "{{featureview.name}}"
