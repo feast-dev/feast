@@ -1,3 +1,5 @@
+from copy import copy
+
 import pandas as pd
 
 from feast import Field, PushSource
@@ -116,6 +118,38 @@ def test_diff_registry_objects_online_config_presence():
         assert [
             p.property_name for p in feast_object_diffs.feast_object_property_diffs
         ] == ["online_config"]
+
+
+def test_diff_registry_objects_enabled(simple_dataset_1):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        entity = Entity(name="id", join_keys=["id"])
+        fv = FeatureView(name="fv", entities=[entity], source=file_source)
+        disabled_fv = copy(fv)
+        disabled_fv.enabled = False
+
+        @on_demand_feature_view(
+            sources=[fv],
+            schema=[Field(name="first_char", dtype=String)],
+        )
+        def odfv(inputs: pd.DataFrame) -> pd.DataFrame:
+            df = pd.DataFrame()
+            df["first_char"] = inputs["string_col"].str[:1].astype("string")
+            return df
+
+        disabled_odfv = copy(odfv)
+        disabled_odfv.enabled = False
+
+        for current, new, object_type in [
+            (fv, disabled_fv, "feature view"),
+            (disabled_fv, fv, "feature view"),
+            (odfv, disabled_odfv, "on demand feature view"),
+            (disabled_odfv, odfv, "on demand feature view"),
+        ]:
+            feast_object_diffs = diff_registry_objects(current, new, object_type)
+            assert feast_object_diffs.transition_type == TransitionType.UPDATE
+            assert [
+                p.property_name for p in feast_object_diffs.feast_object_property_diffs
+            ] == ["disabled"]
 
 
 def test_diff_odfv(simple_dataset_1):

@@ -1115,6 +1115,22 @@ def test_apply_after_teardown_recreates_online_store_tables(tmp_path):
     store.teardown()
 
 
+def test_plan_and_apply_store_enabled_change(tmp_path):
+    entity = Entity(name="driver", join_keys=["driver_id"], value_type=ValueType.INT64)
+    feature_view = _driver_stats_view(tmp_path, entity, "driver_stats")
+    store = FeatureStore(config=_sqlite_store_config(tmp_path, "enabled_apply"))
+    _plan_and_apply(store, entity, [feature_view])
+
+    # Changing only `enabled` in the repo must still reach the registry,
+    # in both directions.
+    for enabled in (False, True):
+        feature_view.enabled = enabled
+        _plan_and_apply(store, entity, [feature_view])
+        assert store.get_feature_view("driver_stats").enabled is enabled
+
+    store.teardown()
+
+
 def test_materialize_transformation_view_with_pull_latest_features(tmp_path) -> None:
     """A transformation must see all feature values in the time range."""
     end = datetime(2026, 11, 30, tzinfo=timezone.utc)

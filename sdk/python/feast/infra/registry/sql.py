@@ -2459,10 +2459,7 @@ class SqlRegistry(CachingRegistry):
                     if deserialized_proto is not None:
                         # Check if the object has actually changed (same as feature views)
                         existing_obj = type(obj).from_proto(deserialized_proto)
-                        # __eq__ ignores `enabled`, so compare it separately
-                        unchanged = existing_obj == obj and getattr(
-                            existing_obj, "enabled", None
-                        ) == getattr(obj, "enabled", None)
+                        unchanged = existing_obj == obj
                         if unchanged:
                             # Proto unchanged — still heal denormalized SQL columns.
                             if not extra_values or all(
