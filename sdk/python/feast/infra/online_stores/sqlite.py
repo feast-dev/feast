@@ -123,6 +123,9 @@ def _iso_text_to_epoch(val: str) -> Optional[int]:
 sqlite3.register_converter("date", convert_date)
 sqlite3.register_converter("datetime", convert_datetime)
 sqlite3.register_converter("timestamp", convert_timestamp)
+# Converters are shared by the whole process, and importing IPython replaces the
+# "timestamp" one, so reads ask for this name in their column aliases.
+sqlite3.register_converter("feast_timestamp", convert_timestamp)
 
 
 _SQLITE_COMPARISON_OPS: Dict[str, str] = {
@@ -428,7 +431,8 @@ class SqliteOnlineStore(OnlineStore):
         for start in range(0, len(unique_keys), batch_size):
             batch = unique_keys[start : start + batch_size]
             cur.execute(
-                f"SELECT entity_key, feature_name, value, event_ts "
+                f"SELECT entity_key, feature_name, value, "
+                f'event_ts AS "event_ts [feast_timestamp]" '
                 f"FROM {_quote_id(table_name)} "
                 f"WHERE entity_key IN ({','.join('?' * len(batch))}) "
                 f"ORDER BY entity_key",
@@ -650,7 +654,7 @@ class SqliteOnlineStore(OnlineStore):
                 f.vector_value,
                 fv.value,
                 f.distance,
-                fv.event_ts
+                fv.event_ts AS "event_ts [feast_timestamp]"
             from (
                 select
                     rowid,
@@ -835,8 +839,8 @@ class SqliteOnlineStore(OnlineStore):
                     fv2.value,
                     fv.vector_value,
                     f.distance,
-                    fv.event_ts,
-                    fv.created_ts
+                    fv.event_ts AS "event_ts [feast_timestamp]",
+                    fv.created_ts AS "created_ts [feast_timestamp]"
                 from (
                     select
                         rowid,
@@ -870,8 +874,8 @@ class SqliteOnlineStore(OnlineStore):
                     fv.value,
                     fv.vector_value,
                     f.distance,
-                    fv.event_ts,
-                    fv.created_ts
+                    fv.event_ts AS "event_ts [feast_timestamp]",
+                    fv.created_ts AS "created_ts [feast_timestamp]"
                 from {_quote_id(table_name)} fv
                 inner join (
                     select
