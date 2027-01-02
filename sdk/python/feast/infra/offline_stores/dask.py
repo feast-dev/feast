@@ -1201,11 +1201,12 @@ def _read_delta_table(data_source: FileSource, path: str) -> "DeltaTable":
     )
 
 
-def _delta_pandas_dtype(
+def _nullable_pandas_dtype(
     data_type: pyarrow.DataType,
 ) -> Optional[pd.api.extensions.ExtensionDtype]:
-    # NumPy promotes a nullable integer column to float64, which rounds large
-    # values and gives it a different dtype from a null-free fragment.
+    # NumPy promotes an integer column with nulls to float64, which rounds
+    # values above 2**53 and gives it a different dtype from the same column
+    # without nulls. Nullable integers keep the exact values either way.
     if pyarrow.types.is_integer(data_type):
         prefix = "UInt" if pyarrow.types.is_unsigned_integer(data_type) else "Int"
         return pd.api.types.pandas_dtype(f"{prefix}{data_type.bit_width}")
@@ -1220,7 +1221,7 @@ def _read_delta_fragment(
     columns: Optional[List[str]] = None,
 ) -> pd.DataFrame:
     return fragment.to_table(schema=schema, columns=columns).to_pandas(
-        types_mapper=_delta_pandas_dtype
+        types_mapper=_nullable_pandas_dtype
     )
 
 
@@ -1255,7 +1256,9 @@ def _read_datasource(
             ) from exc
         dataset = delta_table.to_pyarrow_dataset()
         fragments = list(dataset.get_fragments())
-        meta = dataset.schema.empty_table().to_pandas(types_mapper=_delta_pandas_dtype)
+        meta = dataset.schema.empty_table().to_pandas(
+            types_mapper=_nullable_pandas_dtype
+        )
         if not fragments:
             return dd.from_pandas(meta, npartitions=1)
         return dd.from_map(
@@ -1283,7 +1286,14 @@ def _read_datasource(
             }
         }
 
-    return dd.read_parquet(path, storage_options=storage_options)
+    # Same nullable-integer mapping as Delta sources above: without it,
+    # dd.read_parquet reads an integer column containing nulls as float64
+    # and silently rounds large join keys and feature values.
+    return dd.read_parquet(
+        path,
+        storage_options=storage_options,
+        arrow_to_pandas={"types_mapper": _nullable_pandas_dtype},
+    )
 
 
 def _run_dask_field_mapping(
