@@ -1,3 +1,4 @@
+import warnings
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
@@ -599,6 +600,13 @@ def get_provider(config: RepoConfig) -> Provider:
         provider = PROVIDERS_CLASS_FOR_TYPE[config.provider]
     else:
         provider = config.provider
+        warnings.warn(
+            f"The provider '{provider}' is configured by its class path. Custom providers "
+            "are deprecated and will be removed in a future release. Use a custom data "
+            "source, offline store, online store or compute engine instead. See "
+            "https://github.com/feast-dev/feast/issues/4057.",
+            DeprecationWarning,
+        )
 
     # Split provider into module and class names by finding the right-most dot.
     # For example, provider 'foo.bar.MyProvider' will be parsed into 'foo.bar' and 'MyProvider'

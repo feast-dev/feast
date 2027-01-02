@@ -18,4 +18,4 @@ offline_store:
 
 The built-in provider names, such as `local`, `gcp`, `aws` and `azure`, all select the same provider. They don't choose or restrict the stores. If you leave out a store, Feast uses the file (Dask) offline store and the SQLite online store with every provider name.
 
-You can also write a [custom provider](../../how-to-guides/customizing-feast/creating-a-custom-provider.md), but a custom [offline store](../../how-to-guides/customizing-feast/adding-a-new-offline-store.md), [online store](../../how-to-guides/customizing-feast/adding-support-for-a-new-online-store.md), compute engine or data source is usually a better fit.
+[Custom providers](../../how-to-guides/customizing-feast/creating-a-custom-provider.md) are deprecated. Use a custom [offline store](../../how-to-guides/customizing-feast/adding-a-new-offline-store.md), [online store](../../how-to-guides/customizing-feast/adding-support-for-a-new-online-store.md), [compute engine](../../how-to-guides/customizing-feast/creating-a-custom-compute-engine.md) or data source instead.

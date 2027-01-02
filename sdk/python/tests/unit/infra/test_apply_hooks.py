@@ -1,3 +1,4 @@
+import warnings
 from datetime import timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -167,7 +168,9 @@ def test_plan_is_not_used_with_engines_deployed_on_apply(
 @pytest.mark.parametrize("name", sorted(PROVIDERS_CLASS_FOR_TYPE))
 def test_built_in_provider_names_are_aliases(tmp_path: Path, name: str) -> None:
     config = _config(tmp_path, name)
-    assert type(get_provider(config)) is PassthroughProvider
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        assert type(get_provider(config)) is PassthroughProvider
     assert supports_plan(config)
 
 
@@ -180,7 +183,9 @@ def test_built_in_provider_names_are_aliases(tmp_path: Path, name: str) -> None:
     ],
 )
 def test_released_provider_paths_still_load(tmp_path: Path, path: str) -> None:
-    assert isinstance(get_provider(_config(tmp_path, path)), PassthroughProvider)
+    with pytest.warns(DeprecationWarning, match="Custom providers are deprecated"):
+        provider = get_provider(_config(tmp_path, path))
+    assert isinstance(provider, PassthroughProvider)
 
 
 def _uc_source(**kwargs) -> UnityCatalogSource:

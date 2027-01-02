@@ -1,7 +1,7 @@
 # Adding a custom provider
 
-{% hint style="info" %}
-Before you write a provider, check whether a smaller extension point fits:
+{% hint style="warning" %}
+Custom providers are deprecated and will be removed in a future release ([#4057](https://github.com/feast-dev/feast/issues/4057)). Use a smaller extension point instead:
 
 * To run code for a data source when its feature views are applied or deleted, for example to update a data catalog, override `on_feature_view_applied` and `on_feature_view_deleted` on a custom `DataSource`.
 * To change how data is read or written, [add an offline store](adding-a-new-offline-store.md) or [an online store](adding-support-for-a-new-online-store.md).
