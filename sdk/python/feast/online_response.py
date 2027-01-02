@@ -228,22 +228,16 @@ def _convert_uuids_for_arrow(result: Dict[str, List[Any]]) -> Dict[str, List[Any
             result[key] = [
                 str(v) if isinstance(v, uuid_module.UUID) else v for v in values
             ]
-        elif isinstance(first_valid, list):
-            # The first list may be empty, so look past it for an element.
+        elif isinstance(first_valid, (list, set)):
+            # An earlier collection may be empty or contain only nulls.
             inner = _first_collection_item(values)
             if isinstance(inner, uuid_module.UUID):
                 result[key] = [
                     [str(e) if isinstance(e, uuid_module.UUID) else e for e in v]
-                    if isinstance(v, list)
+                    if isinstance(v, (list, set))
                     else v
                     for v in values
                 ]
-        elif isinstance(first_valid, set):
-            inner = _first_collection_item(values)
-            if isinstance(inner, uuid_module.UUID):
-                result[key] = [
-                    [str(e) for e in v] if isinstance(v, set) else v for v in values
-                ]
-            else:
+            elif isinstance(first_valid, set):
                 result[key] = [list(v) if isinstance(v, set) else v for v in values]
     return result
