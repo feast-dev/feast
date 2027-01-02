@@ -611,6 +611,104 @@ class TestEntityDfBuilder:
 
 
 class TestModelResolver:
+    @pytest.mark.integration
+    def test_alias_resolution_and_prediction_lineage(
+        self, store_enabled, tracking_uri, feast_objects, monkeypatch
+    ):
+        from sklearn.dummy import DummyClassifier
+
+        _, _, fv, _ = feast_objects
+        store_enabled.apply([FeatureService(name="second_service", features=[fv])])
+        client = MlflowClient(tracking_uri=tracking_uri)
+        training_runs = []
+        for service, label in [("driver_activity_v1", 0), ("second_service", 1)]:
+            with mlflow.start_run() as run:
+                mlflow.set_tag("feast.feature_service", service)
+                model = DummyClassifier(strategy="constant", constant=label).fit(
+                    [[0], [1]], [0, 1]
+                )
+                mlflow.sklearn.log_model(model, "model", pip_requirements=[])
+            mlflow.register_model(f"runs:/{run.info.run_id}/model", "alias_model")
+            training_runs.append(run.info.run_id)
+
+        for version, service in [(1, "driver_activity_v1"), (2, "second_service")]:
+            client.set_registered_model_alias("alias_model", "champion", version)
+            assert (
+                store_enabled.mlflow.resolve_features(f"models:/alias_model/{version}")
+                == service
+            )
+            assert (
+                store_enabled.mlflow.resolve_features("models:/alias_model/champion")
+                == service
+            )
+            assert (
+                store_enabled.mlflow.resolve_features("models:/alias_model@champion")
+                == service
+            )
+            # Move the alias after MLflow loads the model but before Feast tags the run.
+            original_load = mlflow.pyfunc.load_model
+
+            def load_and_reassign(*args, **kwargs):
+                model = original_load(*args, **kwargs)
+                client.set_registered_model_alias(
+                    "alias_model", "champion", 3 - version
+                )
+                return model
+
+            with monkeypatch.context() as patch, mlflow.start_run() as prediction_run:
+                patch.setattr(mlflow.pyfunc, "load_model", load_and_reassign)
+                loaded = store_enabled.mlflow.load_model("models:/alias_model@champion")
+                assert loaded.predict(pd.DataFrame([[0]])).tolist() == [version - 1]
+            tags = client.get_run(prediction_run.info.run_id).data.tags
+            assert tags["feast.model_name"] == "alias_model"
+            assert tags["feast.model_version"] == str(version)
+            assert tags["feast.training_run_id"] == training_runs[version - 1]
+            assert tags["feast.feature_service"] == service
+
+        with pytest.raises(FeastMlflowModelResolutionError, match="Could not resolve"):
+            store_enabled.mlflow.resolve_features("models:/alias_model@missing")
+        with pytest.raises(mlflow.exceptions.MlflowException):
+            store_enabled.mlflow.load_model("models:/alias_model@missing")
+
+    @pytest.mark.integration
+    def test_alias_load_uses_current_mlflow_registry(
+        self, store_enabled, tracking_uri, tmp_path
+    ):
+        from sklearn.dummy import DummyClassifier
+
+        feast_client = store_enabled.mlflow
+        first_client = MlflowClient(tracking_uri=tracking_uri)
+
+        def register(label):
+            with mlflow.start_run() as run:
+                mlflow.set_tag("feast.feature_service", f"service_{label}")
+                model = DummyClassifier(strategy="constant", constant=label).fit(
+                    [[0], [1]], [0, 1]
+                )
+                mlflow.sklearn.log_model(model, "model", pip_requirements=[])
+            mlflow.register_model(f"runs:/{run.info.run_id}/model", "shared_model")
+            return run.info.run_id
+
+        register(0)
+        first_client.set_registered_model_alias("shared_model", "champion", 1)
+
+        second_uri = f"sqlite:///{tmp_path}/second_mlflow.db"
+        mlflow.set_tracking_uri(second_uri)
+        mlflow.set_experiment("second_registry")
+        register(0)
+        training_run = register(1)
+        second_client = MlflowClient(tracking_uri=second_uri)
+        second_client.set_registered_model_alias("shared_model", "champion", 2)
+
+        with mlflow.start_run() as prediction_run:
+            model = feast_client.load_model("models:/shared_model@champion")
+            assert model.predict(pd.DataFrame([[0]])).tolist() == [1]
+        tags = second_client.get_run(prediction_run.info.run_id).data.tags
+        assert tags["feast.model_name"] == "shared_model"
+        assert tags["feast.model_version"] == "2"
+        assert tags["feast.training_run_id"] == training_run
+        assert tags["feast.feature_service"] == "service_1"
+
     def _train_and_register(self, store, entity_df, tracking_uri, model_name):
         """Train inside an mlflow run, log a model, register it."""
         from sklearn.linear_model import LogisticRegression

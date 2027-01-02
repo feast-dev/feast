@@ -24,6 +24,13 @@ def _parse_model_uri(model_uri: str) -> Optional[Tuple[str, str]]:
     return (match.group(1), match.group(2)) if match else None
 
 
+def _get_model_version(client: Any, parsed: Tuple[str, str], model_uri: str) -> Any:
+    name, selector = parsed
+    if model_uri == f"models:/{name}@{selector}" or not selector.isdigit():
+        return client.get_model_version_by_alias(name, selector)
+    return client.get_model_version(name, selector)
+
+
 class FeastMlflowModelResolutionError(Exception):
     """Raised when a model URI cannot be resolved to a feature service."""
 
@@ -63,19 +70,12 @@ class FeastMlflowModelResolver:
         if parsed is None:
             raise FeastMlflowModelResolutionError(
                 f"Invalid model_uri format: '{model_uri}'. "
-                f"Expected 'models:/<model_name>/<version_or_alias>' or "
-                f"'models:/<model_name>@<alias>'."
+                "Expected 'models:/<model_name>/<version_or_alias>' or "
+                "'models:/<model_name>@<alias>'."
             )
 
-        model_name, version_or_alias = parsed
-
         try:
-            if version_or_alias.isdigit():
-                mv = self._client.get_model_version(model_name, version_or_alias)
-            else:
-                mv = self._client.get_model_version_by_alias(
-                    model_name, version_or_alias
-                )
+            mv = _get_model_version(self._client, parsed, model_uri)
         except MlflowException as e:
             raise FeastMlflowModelResolutionError(
                 f"Could not resolve model '{model_uri}': {e}"
