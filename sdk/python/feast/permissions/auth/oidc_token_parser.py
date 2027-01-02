@@ -255,6 +255,7 @@ class OidcTokenParser(TokenParser):
                 username=current_user,
                 roles=roles,
                 groups=groups,
+                claims=data,
             )
         except jwt.exceptions.PyJWTError as e:
             if self._is_ssl_error(e):
