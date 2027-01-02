@@ -763,6 +763,95 @@ def test_online_write_batch_with_the_stored_event_time_replaces_only_tiles(
     assert pipe.hset.called == written
 
 
+@pytest.mark.parametrize(
+    "join_keys, stored_offset, rows, expected",
+    [
+        # Descending pre-epoch batch, nothing stored: the older row must not
+        # overwrite the newer one queued before it.
+        pytest.param(
+            ["entity"], None, [(-1, 20), (-2, 10)], [20], id="batch_before_epoch"
+        ),
+        # Stored value exactly at the epoch, then a late pre-epoch write.
+        pytest.param(["entity"], 0, [(-2, 11)], [], id="stored_epoch_late_write"),
+        # Equal-time ordinary row at the epoch is stale, like any other instant.
+        pytest.param(["entity"], 0, [(0, 11)], [], id="stored_epoch_equal_row"),
+        # Equal-time tile at the epoch still replaces, like any other instant.
+        pytest.param(
+            ["entity", "__tile_end"], 0, [(0, 11)], [11], id="stored_epoch_equal_tile"
+        ),
+    ],
+)
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_online_write_batch_keeps_newer_value_at_or_before_epoch(
+    redis_online_store: RedisOnlineStore,
+    feature_view,
+    is_async,
+    join_keys,
+    stored_offset,
+    rows,
+    expected,
+):
+    """Zero is a real event time, not a missing-value marker (#7589).
+
+    A stored epoch timestamp serializes to b"", and pre-1970 event times are
+    negative, so defaulting missing history to 0 let older rows overwrite
+    newer ones at or before the epoch.
+    """
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    entity_key = EntityKeyProto(
+        join_keys=join_keys, entity_values=[ValueProto(int64_val=1)] * len(join_keys)
+    )
+    data = [
+        (
+            entity_key,
+            {"feature_10": ValueProto(int32_val=value)},
+            epoch + timedelta(seconds=offset),
+            None,
+        )
+        for offset, value in rows
+    ]
+    if stored_offset is None:
+        stored = None
+    else:
+        stored_ts = Timestamp()
+        stored_ts.FromDatetime(epoch + timedelta(seconds=stored_offset))
+        stored = stored_ts.SerializeToString()
+    replies = [[[stored]] * len(data), []]
+
+    pipe = MagicMock()
+    if is_async:
+        pipe.__aenter__ = AsyncMock(return_value=pipe)
+        pipe.__aexit__ = AsyncMock(return_value=False)
+        pipe.execute = AsyncMock(side_effect=replies)
+    else:
+        pipe.__enter__.return_value = pipe
+        pipe.execute.side_effect = replies
+    client = MagicMock()
+    client.pipeline.return_value = pipe
+
+    if is_async:
+        with patch.object(
+            redis_online_store, "_get_client_async", AsyncMock(return_value=client)
+        ):
+            asyncio.run(
+                redis_online_store.online_write_batch_async(
+                    _dedup_config(), feature_view, data, progress=None
+                )
+            )
+    else:
+        with patch.object(redis_online_store, "_get_client", return_value=client):
+            redis_online_store.online_write_batch(
+                _dedup_config(), feature_view, data, progress=None
+            )
+
+    written = _written_feature_values(
+        pipe.hset.call_args_list, feature_view.name, "feature_10"
+    )
+    assert written == [
+        ValueProto(int32_val=value).SerializeToString() for value in expected
+    ]
+
+
 class _InMemoryRedis:
     """The hash commands that the online store sends, on a dict."""
 
