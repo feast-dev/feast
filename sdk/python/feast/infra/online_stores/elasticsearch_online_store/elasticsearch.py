@@ -62,6 +62,19 @@ logger = logging.getLogger(__name__)
 _MAX_READ_BATCH_SIZE = 10000
 
 
+def _index_name(config: RepoConfig, table: FeatureView) -> str:
+    """
+    Return the index of a feature view, scoped to its project.
+
+    Project names cannot contain a dot, so "a" + "b_c" and "a_b" + "c" get
+    different indices. Elasticsearch only accepts lowercase index names, so an
+    uppercase letter in the project becomes "~" plus its lowercase form, which
+    keeps "Prod" and "prod" apart.
+    """
+    project = "".join(f"~{c.lower()}" if c.isupper() else c for c in config.project)
+    return f"{project}.{table.name}"
+
+
 class ElasticsearchFilterTranslator(FilterTranslator):
     """Translates Feast filters into Elasticsearch Query DSL clauses."""
 
@@ -183,10 +196,10 @@ class ElasticSearchOnlineStore(OnlineStore):
             )
             return self._client
 
-    def _bulk_batch_actions(self, table: FeatureView, batch: List[Dict[str, Any]]):
+    def _bulk_batch_actions(self, index_name: str, batch: List[Dict[str, Any]]):
         for row in batch:
             yield {
-                "_index": table.name,
+                "_index": index_name,
                 "_id": f"{row['entity_key']}_{row['timestamp']}",
                 "_source": row,
             }
@@ -201,7 +214,12 @@ class ElasticSearchOnlineStore(OnlineStore):
         progress: Optional[Callable[[int], Any]],
     ) -> None:
         insert_values = []
-        include_value_num = self._index_has_value_num(config, table.name)
+        index_name = _index_name(config, table)
+        # Writing to a missing index makes Elasticsearch create it with a guessed
+        # mapping that online_read cannot query.
+        if not self._get_client(config).indices.exists(index=index_name):
+            self.create_index(config, table)
+        include_value_num = self._index_has_value_num(config, index_name)
         grouped_docs: dict[str, dict[str, Any]] = defaultdict(
             lambda: {
                 "features": {},
@@ -242,7 +260,7 @@ class ElasticSearchOnlineStore(OnlineStore):
         batch_size = config.online_store.write_batch_size
         for i in range(0, len(insert_values), batch_size):
             batch = insert_values[i : i + batch_size]
-            actions = self._bulk_batch_actions(table, batch)
+            actions = self._bulk_batch_actions(index_name, batch)
             helpers.bulk(self._get_client(config), actions, refresh="wait_for")
 
     def online_read(
@@ -282,7 +300,9 @@ class ElasticSearchOnlineStore(OnlineStore):
                 "size": len(batch_keys),
             }
 
-            response = self._get_client(config).search(index=table.name, body=body)
+            response = self._get_client(config).search(
+                index=_index_name(config, table), body=body
+            )
 
             for hit in response["hits"]["hits"]:
                 source = hit["_source"]
@@ -364,7 +384,7 @@ class ElasticSearchOnlineStore(OnlineStore):
         }
 
         self._get_client(config).indices.create(
-            index=table.name,
+            index=_index_name(config, table),
             mappings=index_mapping,
         )
 
@@ -379,11 +399,13 @@ class ElasticSearchOnlineStore(OnlineStore):
     ):
         client = self._get_client(config)
         for table in tables_to_delete:
-            client.indices.delete(index=table.name, ignore_unavailable=True)
+            client.indices.delete(
+                index=_index_name(config, table), ignore_unavailable=True
+            )
         for table in tables_to_keep:
             # tables_to_keep also lists feature views applied earlier, and
             # Elasticsearch rejects creating an index that already exists.
-            if not client.indices.exists(index=table.name):
+            if not client.indices.exists(index=_index_name(config, table)):
                 self.create_index(config, table)
 
     def teardown(
@@ -395,7 +417,9 @@ class ElasticSearchOnlineStore(OnlineStore):
         project = config.project
         try:
             for table in tables:
-                self._get_client(config).indices.delete(index=table.name)
+                self._get_client(config).indices.delete(
+                    index=_index_name(config, table)
+                )
         except Exception as e:
             logging.exception(f"Error deleting index in project {project}: {e}")
             raise
@@ -441,7 +465,9 @@ class ElasticSearchOnlineStore(OnlineStore):
             }
         }
         body = {"size": top_k, "_source": True, "query": query}
-        response = self._get_client(config).search(index=table.name, body=body)
+        response = self._get_client(config).search(
+            index=_index_name(config, table), body=body
+        )
         rows = response["hits"]["hits"][0:top_k]
         for row in rows:
             entity_key = row["_source"]["entity_key"]
@@ -501,7 +527,7 @@ class ElasticSearchOnlineStore(OnlineStore):
         if embedding is None and query_string is None:
             raise ValueError("Either embedding or query_string must be provided")
 
-        es_index = table.name
+        es_index = _index_name(config, table)
         body: Dict[str, Any] = {
             "size": top_k,
         }

@@ -75,6 +75,10 @@ feature_values = feature_store.retrieve_online_documents_v2(
 {% endcode %}
 
 ## Indexing
+Each feature view has its own index, named `<project>.<feature view>`, so projects can share a cluster. Index names must be lowercase, so an uppercase letter in the project name is written as `~` plus its lowercase form: project `Prod` uses `~prod.<feature view>`.
+
+Earlier versions named the index after the feature view alone. Feast does not read, move or delete those indices. When upgrading, run `feast apply`, then run `feast materialize` over the full time range (`feast materialize-incremental` skips data it already loaded) and push any features that are not in the offline store again. Delete the old indices once no project uses them.
+
 Currently, the indexing mapping in the ElasticSearch online store is configured as:
 
 {% code title="indexing_mapping" %}

@@ -26,7 +26,6 @@ class ElasticSearchOnlineStoreCreator(OnlineStoreCreator):
         }
 
     def reset(self) -> None:
-        # Indices are named after the feature view alone, not the project.
         from elasticsearch import Elasticsearch
 
         port = self.container.get_exposed_port(9200)
