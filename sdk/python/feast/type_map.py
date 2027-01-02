@@ -84,6 +84,10 @@ def _zone_name(tzinfo: Optional[Any]) -> str:
     """
     if tzinfo is None:
         return ""
+    if isinstance(tzinfo, timezone):
+        # The optional display name can match an IANA zone with different
+        # daylight saving rules. Store the actual fixed offset.
+        return str(timezone(tzinfo.utcoffset(None)))
     key = getattr(tzinfo, "key", None)  # zoneinfo.ZoneInfo
     if key:
         return key
@@ -138,19 +142,27 @@ def _fixed_offset_from_name(zone: str) -> Optional[timezone]:
 
     Accepts the forms ``_zone_name`` emits for offset-only tzinfos: a bare
     ``UTC``/``GMT``, or an offset like ``UTC-07:00``, ``-07:00``, ``+05:30`` or
-    ``+0530``. Returns ``None`` if the string is not a recognizable offset.
+    ``+0530``. Python offsets can include seconds and microseconds.
+    Returns ``None`` if the string is not a recognizable offset.
     """
     text = zone.strip()
     if text in ("UTC", "GMT"):
         return timezone.utc
     match = re.fullmatch(
-        r"(?:UTC|GMT)?([+-])(\d{2}):?(\d{2})",
+        r"(?:UTC|GMT)?([+-])(\d{2}):?(\d{2})(?::(\d{2})(?:\.(\d{6}))?)?",
         text,
     )
     if not match:
         return None
-    sign, hours, minutes = match.groups()
-    delta = timedelta(hours=int(hours), minutes=int(minutes))
+    sign, hours, minutes, seconds, micros = match.groups("0")
+    if int(hours) >= 24 or int(minutes) >= 60 or int(seconds) >= 60:
+        return None
+    delta = timedelta(
+        hours=int(hours),
+        minutes=int(minutes),
+        seconds=int(seconds),
+        microseconds=int(micros),
+    )
     if sign == "-":
         delta = -delta
     return timezone(delta)
