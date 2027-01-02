@@ -101,6 +101,10 @@ def _is_missing_value(value: Any) -> bool:
 class RetrievalJob(ABC):
     """A RetrievalJob manages the execution of a query to retrieve data from the offline store."""
 
+    # The features the caller asked for. Unlike metadata.features, it does not list the
+    # inputs that were added for on demand feature views.
+    _requested_feature_refs: Optional[List[str]] = None
+
     # Columns that were fetched only as inputs to the requested on demand feature
     # views. They are dropped from the result once the transformations have run,
     # so that only the requested features are returned.
