@@ -1,13 +1,13 @@
-FROM debian:11-slim AS build
+FROM python:3.12-slim
 
 RUN apt-get update && \
-    apt-get install --no-install-suggests --no-install-recommends --yes git python3 python3-pip
+    apt-get install --no-install-suggests --no-install-recommends --yes git
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app
 
-COPY sdk/python/feast/infra/materialization/kubernetes/main.py /app
+COPY sdk/python/feast/infra/compute_engines/kubernetes/main.py /app
 
 # Copy necessary parts of the Feast codebase
 COPY sdk/python sdk/python

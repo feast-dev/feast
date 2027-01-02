@@ -31,7 +31,7 @@ class KubernetesMaterializer:
 
     def process_path(self, path):
         logger.info(f"Processing path {path}")
-        dataset = pq.ParquetDataset(path, use_legacy_dataset=False)
+        dataset = pq.ParquetDataset(path)
         batches = []
         for fragment in dataset.fragments:
             for batch in fragment.to_table().to_batches(
