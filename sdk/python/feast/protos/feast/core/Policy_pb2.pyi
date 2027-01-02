@@ -25,6 +25,7 @@ class Policy(google.protobuf.message.Message):
     GROUP_BASED_POLICY_FIELD_NUMBER: builtins.int
     NAMESPACE_BASED_POLICY_FIELD_NUMBER: builtins.int
     COMBINED_GROUP_NAMESPACE_POLICY_FIELD_NUMBER: builtins.int
+    ALLOW_ALL_POLICY_FIELD_NUMBER: builtins.int
     name: builtins.str
     """Name of the policy."""
     project: builtins.str
@@ -37,6 +38,8 @@ class Policy(google.protobuf.message.Message):
     def namespace_based_policy(self) -> global___NamespaceBasedPolicy: ...
     @property
     def combined_group_namespace_policy(self) -> global___CombinedGroupNamespacePolicy: ...
+    @property
+    def allow_all_policy(self) -> global___AllowAllPolicy: ...
     def __init__(
         self,
         *,
@@ -46,10 +49,11 @@ class Policy(google.protobuf.message.Message):
         group_based_policy: global___GroupBasedPolicy | None = ...,
         namespace_based_policy: global___NamespaceBasedPolicy | None = ...,
         combined_group_namespace_policy: global___CombinedGroupNamespacePolicy | None = ...,
+        allow_all_policy: global___AllowAllPolicy | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing_extensions.Literal["combined_group_namespace_policy", b"combined_group_namespace_policy", "group_based_policy", b"group_based_policy", "namespace_based_policy", b"namespace_based_policy", "policy_type", b"policy_type", "role_based_policy", b"role_based_policy"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing_extensions.Literal["combined_group_namespace_policy", b"combined_group_namespace_policy", "group_based_policy", b"group_based_policy", "name", b"name", "namespace_based_policy", b"namespace_based_policy", "policy_type", b"policy_type", "project", b"project", "role_based_policy", b"role_based_policy"]) -> None: ...
-    def WhichOneof(self, oneof_group: typing_extensions.Literal["policy_type", b"policy_type"]) -> typing_extensions.Literal["role_based_policy", "group_based_policy", "namespace_based_policy", "combined_group_namespace_policy"] | None: ...
+    def HasField(self, field_name: typing_extensions.Literal["allow_all_policy", b"allow_all_policy", "combined_group_namespace_policy", b"combined_group_namespace_policy", "group_based_policy", b"group_based_policy", "namespace_based_policy", b"namespace_based_policy", "policy_type", b"policy_type", "role_based_policy", b"role_based_policy"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing_extensions.Literal["allow_all_policy", b"allow_all_policy", "combined_group_namespace_policy", b"combined_group_namespace_policy", "group_based_policy", b"group_based_policy", "name", b"name", "namespace_based_policy", b"namespace_based_policy", "policy_type", b"policy_type", "project", b"project", "role_based_policy", b"role_based_policy"]) -> None: ...
+    def WhichOneof(self, oneof_group: typing_extensions.Literal["policy_type", b"policy_type"]) -> typing_extensions.Literal["role_based_policy", "group_based_policy", "namespace_based_policy", "combined_group_namespace_policy", "allow_all_policy"] | None: ...
 
 global___Policy = Policy
 
@@ -121,3 +125,16 @@ class CombinedGroupNamespacePolicy(google.protobuf.message.Message):
     def ClearField(self, field_name: typing_extensions.Literal["groups", b"groups", "namespaces", b"namespaces"]) -> None: ...
 
 global___CombinedGroupNamespacePolicy = CombinedGroupNamespacePolicy
+
+class AllowAllPolicy(google.protobuf.message.Message):
+    """A policy that grants access to every user. It has to be set explicitly:
+    a Policy with no policy_type is not read as allow-all.
+    """
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    def __init__(
+        self,
+    ) -> None: ...
+
+global___AllowAllPolicy = AllowAllPolicy

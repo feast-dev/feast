@@ -15,6 +15,7 @@ from feast.api.registry.rest.rest_utils import (
 )
 from feast.protos.feast.core.Permission_pb2 import Permission as PermissionProto
 from feast.protos.feast.core.Permission_pb2 import PermissionSpec as PermissionSpecProto
+from feast.protos.feast.core.Policy_pb2 import AllowAllPolicy as AllowAllPolicyProto
 from feast.protos.feast.core.Policy_pb2 import (
     CombinedGroupNamespacePolicy as CombinedGroupNamespacePolicyProto,
 )
@@ -44,11 +45,16 @@ class CombinedGroupNamespacePolicyModel(BaseModel):
     namespaces: List[str]
 
 
+class AllowAllPolicyModel(BaseModel):
+    pass
+
+
 class PolicyModel(BaseModel):
     role_based_policy: Optional[RoleBasedPolicyModel] = None
     group_based_policy: Optional[GroupBasedPolicyModel] = None
     namespace_based_policy: Optional[NamespaceBasedPolicyModel] = None
     combined_group_namespace_policy: Optional[CombinedGroupNamespacePolicyModel] = None
+    allow_all_policy: Optional[AllowAllPolicyModel] = None
 
 
 class ApplyPermissionRequestBody(BaseModel):
@@ -86,7 +92,18 @@ def _build_policy_proto(policy: PolicyModel) -> PolicyProto:
                 namespaces=policy.combined_group_namespace_policy.namespaces,
             )
         )
-    return PolicyProto()
+    elif policy.allow_all_policy is not None:
+        return PolicyProto(allow_all_policy=AllowAllPolicyProto())
+    # An empty policy is never stored: granting access to every user has to be
+    # an explicit allow_all_policy.
+    raise HTTPException(
+        status_code=422,
+        detail=(
+            "The permission policy is empty. Set one of: "
+            f"{list(PolicyModel.model_fields)}. "
+            "Use allow_all_policy to grant access to every user."
+        ),
+    )
 
 
 _TYPE_NAME_TO_ENUM = {

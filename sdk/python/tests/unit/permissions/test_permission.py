@@ -16,6 +16,9 @@ from feast.permissions.matcher import _resource_name_matches_name_patterns
 from feast.permissions.permission import Permission, _normalize_name_patterns
 from feast.permissions.policy import AllowAll, Policy, RoleBasedPolicy
 from feast.permissions.user import User
+from feast.protos.feast.core.Permission_pb2 import Permission as PermissionProto
+from feast.protos.feast.core.Permission_pb2 import PermissionSpec as PermissionSpecProto
+from feast.protos.feast.core.Policy_pb2 import Policy as PolicyProto
 from feast.saved_dataset import ValidationReference
 from feast.stream_feature_view import StreamFeatureView
 
@@ -31,6 +34,35 @@ def test_defaults():
     assertpy.assert_that(type(p.actions)).is_equal_to(list)
     assertpy.assert_that(isinstance(p.policy, Policy)).is_true()
     assertpy.assert_that(p.policy).is_equal_to(AllowAll)
+
+
+def test_allow_all_policy_round_trips_through_proto():
+    # AllowAll is stored as an explicit allow_all_policy, so reading the
+    # permission back from the registry restores AllowAll.
+    p = Permission(name="test", policy=AllowAll)
+
+    proto = p.to_proto()
+    assertpy.assert_that(proto.spec.policy.WhichOneof("policy_type")).is_equal_to(
+        "allow_all_policy"
+    )
+
+    restored = Permission.from_proto(proto)
+
+    assertpy.assert_that(restored.policy).is_equal_to(AllowAll)
+    assertpy.assert_that(restored).is_equal_to(p)
+
+
+def test_empty_policy_proto_is_not_read_as_allow_all():
+    # An empty policy must not open the project: it is rejected rather than
+    # read back as AllowAll.
+    with pytest.raises(ValueError, match="no policy_type set"):
+        Policy.from_proto(PolicyProto())
+
+    proto = PermissionProto(
+        spec=PermissionSpecProto(name="no_policy", policy=PolicyProto())
+    )
+    with pytest.raises(ValueError, match="Permission 'no_policy'.*no policy_type set"):
+        Permission.from_proto(proto)
 
 
 @pytest.mark.parametrize(
