@@ -3021,6 +3021,18 @@ def test_pa_to_feast_value_type_fixed_size_list_width_is_not_encoded():
     )
 
 
+@pytest.mark.parametrize(
+    "pa_type, expected",
+    [
+        (pyarrow.binary(16), ValueType.BYTES),
+        (pyarrow.list_(pyarrow.binary(4)), ValueType.BYTES_LIST),
+        (pyarrow.list_(pyarrow.binary(8), 2), ValueType.BYTES_LIST),
+    ],
+)
+def test_pa_to_feast_value_type_fixed_size_binary(pa_type, expected):
+    assert pa_to_feast_value_type(str(pa_type)) == expected
+
+
 def test_pa_to_feast_value_type_decodes_a_real_arrow_vector_type():
     """Guard the parser against the exact string PyArrow produces."""
     pa_type = pyarrow.list_(pyarrow.float32(), 8)

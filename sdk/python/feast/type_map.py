@@ -1762,7 +1762,9 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
         value_type = ValueType.MAP
     elif pa_type_as_str == "large_string":
         value_type = ValueType.JSON
-    elif pa_type_as_str == "large_binary":
+    elif pa_type_as_str == "large_binary" or re.fullmatch(
+        r"fixed_size_binary\[[0-9]+\]", pa_type_as_str
+    ):
         value_type = ValueType.BYTES
     elif pa_type_as_str == "halffloat":
         value_type = ValueType.FLOAT
