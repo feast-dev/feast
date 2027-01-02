@@ -26,7 +26,7 @@ them is left to the serving/compute layers.
 """
 
 from datetime import timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
@@ -54,12 +54,21 @@ def _hop_interval_ms(timestamps: pd.Series, hop_size_ms: int) -> pd.Series:
     return (ms // hop_size_ms) * hop_size_ms
 
 
+def _ir_feature_name(agg: Aggregation, window_size: Optional[timedelta]) -> str:
+    """Name an aggregation's IR columns, after its own window if none is given.
+
+    A hop's IRs do not depend on the window, so aggregations over different
+    windows can share one tile as long as their columns are named apart.
+    """
+    return agg.resolved_name(agg.time_window if window_size is None else window_size)
+
+
 def build_online_tiles(
     df: pd.DataFrame,
     aggregations: List[Aggregation],
     group_by_keys: List[str],
     timestamp_col: str,
-    window_size: timedelta,
+    window_size: Optional[timedelta],
     hop_size: timedelta,
 ) -> pd.DataFrame:
     """Build per-``(entity, hop)`` IR tiles -- the unit a writer upserts online.
@@ -71,7 +80,8 @@ def build_online_tiles(
     Returns a frame with ``group_by_keys``, ``_tile_start``/``_tile_end`` (epoch
     ms) and one IR column per aggregation component (``_tail_<name>`` for
     algebraic aggregations; ``sum``/``count``/``sum_sq`` IR columns for holistic
-    ones, named as :func:`get_ir_metadata_for_aggregation` dictates).
+    ones, named as :func:`get_ir_metadata_for_aggregation` dictates). Pass
+    ``window_size=None`` to tile aggregations over different windows together.
     """
     if df.empty:
         return df.copy()
@@ -82,7 +92,7 @@ def build_online_tiles(
 
     agg_dict: Dict[str, Any] = {}
     for agg in aggregations:
-        feature_name = agg.resolved_name(window_size)
+        feature_name = _ir_feature_name(agg, window_size)
         _, metadata = get_ir_metadata_for_aggregation(agg, feature_name)
         function = agg.function.lower()
 
@@ -126,7 +136,7 @@ def _is_missing(value: Any) -> bool:
 
 
 def ir_combine_ops(
-    aggregations: List[Aggregation], window_size: timedelta
+    aggregations: List[Aggregation], window_size: Optional[timedelta]
 ) -> Dict[str, str]:
     """How two tiles for the *same* hop combine, per IR column.
 
@@ -138,7 +148,7 @@ def ir_combine_ops(
     """
     ops: Dict[str, str] = {}
     for agg in aggregations:
-        feature_name = agg.resolved_name(window_size)
+        feature_name = _ir_feature_name(agg, window_size)
         function = agg.function.lower()
         _, metadata = get_ir_metadata_for_aggregation(agg, feature_name)
         if metadata.type == "algebraic":
@@ -155,7 +165,7 @@ def combine_tiles(
     new: pd.DataFrame,
     aggregations: List[Aggregation],
     group_by_keys: List[str],
-    window_size: timedelta,
+    window_size: Optional[timedelta],
 ) -> pd.DataFrame:
     """Merge freshly built per-hop tiles with previously stored tiles.
 

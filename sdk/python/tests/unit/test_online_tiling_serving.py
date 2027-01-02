@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from feast import Entity, FeatureStore, Field, FileSource
+from feast import BatchFeatureView, Entity, FeatureStore, Field, FileSource
 from feast.aggregation import Aggregation
 from feast.aggregation.tiling import FeastOnlineTileStore, write_online_tiles
 from feast.data_format import AvroFormat
@@ -135,7 +135,25 @@ class _RequestedFieldsAsyncSqlite(_AsyncSqlite):
         return self._filter(table, requested_features, rows)
 
 
-def _build_store(tmp_path):
+class _RowReplacingStore(SqliteOnlineStore):
+    """Stand-in for a store whose write replaces the whole row (e.g. DynamoDB)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rows: dict = {}
+
+    def online_write_batch(self, config, table, data, progress):
+        for entity_key, values, event_ts, _ in data:
+            self.rows[entity_key.SerializeToString()] = (event_ts, dict(values))
+
+    def online_read(self, config, table, entity_keys, requested_features=None):
+        return [
+            self.rows.get(entity_key.SerializeToString(), (None, None))
+            for entity_key in entity_keys
+        ]
+
+
+def _build_store(tmp_path, windows=(WINDOW,)):
     config = RepoConfig(
         project="tiling_serving",
         registry=str(tmp_path / "registry.db"),
@@ -164,19 +182,21 @@ def _build_store(tmp_path):
         topic="topic",
         batch_source=FileSource(path=batch_path, timestamp_field=TS),
     )
+    aggregations = [
+        (window, Aggregation(column="amount", function=function, time_window=window))
+        for window in windows
+        for function in ("sum", "avg")
+    ]
     sfv = StreamFeatureView(
         name="driver_tiled",
         entities=[driver],
         ttl=timedelta(days=3650),
         online=True,
         schema=[
-            Field(name="sum_amount_3600s", dtype=Float64),
-            Field(name="avg_amount_3600s", dtype=Float64),
+            Field(name=aggregation.resolved_name(window), dtype=Float64)
+            for window, aggregation in aggregations
         ],
-        aggregations=[
-            Aggregation(column="amount", function="sum", time_window=WINDOW),
-            Aggregation(column="amount", function="avg", time_window=WINDOW),
-        ],
+        aggregations=[aggregation for _, aggregation in aggregations],
         timestamp_field=TS,
         enable_tiling=True,
         tiling_hop_size=HOP,
@@ -314,6 +334,82 @@ def test_materialized_tiling_view_is_readable(tmp_path):
     assert response["avg_amount_3600s"][0] == pytest.approx(21.0)
 
 
+def _build_batch_store(tmp_path):
+    config = RepoConfig(
+        project="tiling_batch_serving",
+        registry=str(tmp_path / "registry.db"),
+        provider="local",
+        entity_key_serialization_version=3,
+        online_store=SqliteOnlineStoreConfig(path=str(tmp_path / "online.db")),
+    )
+    fs = FeatureStore(config=config)
+
+    batch_path = str(tmp_path / "events.parquet")
+    pd.DataFrame(
+        {"driver_id": [1], "amount": [0.0], TS: [datetime.now(timezone.utc)]}
+    ).to_parquet(batch_path)
+
+    driver = Entity(name="driver", join_keys=["driver_id"])
+    bfv = BatchFeatureView(
+        name="driver_tiled_batch",
+        entities=[driver],
+        ttl=timedelta(days=3650),
+        online=True,
+        mode="spark",
+        schema=[
+            Field(name="sum_amount_3600s", dtype=Float64),
+            Field(name="avg_amount_3600s", dtype=Float64),
+        ],
+        aggregations=[
+            Aggregation(column="amount", function="sum", time_window=WINDOW),
+            Aggregation(column="amount", function="avg", time_window=WINDOW),
+        ],
+        enable_tiling=True,
+        tiling_hop_size=HOP,
+        source=FileSource(path=batch_path, timestamp_field=TS),
+    )
+    fs.apply([driver, bfv])
+    return fs, bfv
+
+
+def test_write_and_read_tiling_enabled_batch_view(tmp_path):
+    # Regression: a tiling-enabled BatchFeatureView must not enter the online
+    # tile producer on write -- it has no timestamp_field and batch tile
+    # production is unsupported, so this used to raise AttributeError.
+    # write_to_online_store must take the ordinary ingest path and the read must
+    # return the finalized window values.
+    from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+    fs, bfv = _build_batch_store(tmp_path)
+    assert is_tiled_feature_view(bfv) is False
+
+    now = datetime.now(timezone.utc)
+    fs.write_to_online_store(
+        bfv.name,
+        pd.DataFrame(
+            [
+                {
+                    "driver_id": 1,
+                    "sum_amount_3600s": 42.0,
+                    "avg_amount_3600s": 21.0,
+                    TS: now,
+                }
+            ]
+        ),
+    )
+
+    response = fs.get_online_features(
+        features=[
+            "driver_tiled_batch:sum_amount_3600s",
+            "driver_tiled_batch:avg_amount_3600s",
+        ],
+        entity_rows=[{"driver_id": 1}],
+    ).to_dict()
+
+    assert response["sum_amount_3600s"][0] == pytest.approx(42.0)
+    assert response["avg_amount_3600s"][0] == pytest.approx(21.0)
+
+
 def test_concurrent_public_writes_into_same_hop_serialize(tmp_path, monkeypatch):
     # Regression for the per-adapter lock gap: two concurrent
     # write_to_online_store calls land disjoint events (10 and 7) in the SAME
@@ -410,6 +506,33 @@ def test_write_to_online_store_produces_tiles(tmp_path):
         )
 
 
+def test_windows_share_a_tile_in_a_row_replacing_store(tmp_path):
+    # One write per window would leave only the last window's fields in the row.
+    fs, sfv = _build_store(tmp_path, windows=(WINDOW, 2 * WINDOW))
+    fs._get_provider()._online_store = _RowReplacingStore()
+
+    events = _events(datetime.now(timezone.utc))
+    for part in (events.iloc[::2], events.iloc[1::2]):
+        fs.write_to_online_store(sfv.name, part, transform_on_write=False)
+
+    response = fs.get_online_features(
+        features=[f"driver_tiled:{feature.name}" for feature in sfv.features],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+
+    # Every event is inside both windows.
+    amounts = events.groupby("driver_id")["amount"]
+    total = pytest.approx(amounts.sum().tolist())
+    mean = pytest.approx(amounts.mean().tolist())
+    assert response == {
+        "driver_id": [1, 2],
+        "sum_amount_3600s": total,
+        "avg_amount_3600s": mean,
+        "sum_amount_7200s": total,
+        "avg_amount_7200s": mean,
+    }
+
+
 def test_read_tiled_feature_view_async_matches_sync(tmp_path):
     # The async tiled read must return exactly what the sync path returns:
     # same rows, same per-entity proto values.
@@ -497,6 +620,35 @@ def test_get_online_features_async_serves_tiles_and_falls_back(tmp_path):
     assert response["sum_amount_3600s"][0] == pytest.approx(10.0)
     assert response["sum_amount_3600s"][1] == pytest.approx(42.0)
     assert response["avg_amount_3600s"][1] == pytest.approx(21.0)
+
+
+def test_write_to_online_store_async_produces_tiles(tmp_path):
+    # The feature server's /push endpoint takes this path when the online store
+    # supports async writes. Concurrent writes into the same hops must accumulate.
+    fs, sfv = _build_store(tmp_path)
+    events = _events(datetime.now(timezone.utc))
+
+    async def write():
+        await asyncio.gather(
+            *[
+                fs.write_to_online_store_async(sfv.name, part.reset_index(drop=True))
+                for part in (events.iloc[::2], events.iloc[1::2])
+            ]
+        )
+
+    asyncio.run(write())
+
+    response = fs.get_online_features(
+        features=["driver_tiled:sum_amount_3600s", "driver_tiled:avg_amount_3600s"],
+        entity_rows=[{"driver_id": 1}, {"driver_id": 2}],
+    ).to_dict()
+
+    amounts = events.groupby("driver_id")["amount"]
+    assert response == {
+        "driver_id": [1, 2],
+        "sum_amount_3600s": pytest.approx(amounts.sum().tolist()),
+        "avg_amount_3600s": pytest.approx(amounts.mean().tolist()),
+    }
 
 
 def test_get_online_features_async_with_batching_backend_serves_tiles(tmp_path):

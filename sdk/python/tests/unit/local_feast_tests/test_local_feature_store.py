@@ -5,13 +5,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pandas as pd
 import pytest
-from pytest_lazyfixture import lazy_fixture
 
 from feast import BatchFeatureView, utils
 from feast.aggregation import Aggregation
 from feast.batch_feature_view import batch_feature_view
 from feast.data_format import AvroFormat, ParquetFormat
 from feast.data_source import KafkaSource, PushMode, PushSource
+from feast.diff.property_diff import TransitionType
 from feast.entity import Entity
 from feast.errors import ConflictingFeatureViewNames, FeatureViewNotFoundException
 from feast.feast_object import ALL_RESOURCE_TYPES
@@ -47,11 +47,7 @@ from tests.utils.cli_repo_creator import CliRunner, get_example_repo
 from tests.utils.data_source_test_creator import prep_file_source
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_entity(test_feature_store):
+def test_apply_entity(feature_store_with_local_registry):
     entity = Entity(
         name="driver_car_id",
         description="Car driver id",
@@ -59,9 +55,9 @@ def test_apply_entity(test_feature_store):
     )
 
     # Register Entity
-    test_feature_store.apply(entity)
+    feature_store_with_local_registry.apply(entity)
 
-    entities = test_feature_store.list_entities()
+    entities = feature_store_with_local_registry.list_entities()
 
     entity = entities[0]
     assert (
@@ -72,14 +68,10 @@ def test_apply_entity(test_feature_store):
         and entity.tags["team"] == "matchmaking"
     )
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_feature_view(test_feature_store):
+def test_apply_feature_view(feature_store_with_local_registry):
     # Create Feature Views
     batch_source = FileSource(
         file_format=ParquetFormat(),
@@ -122,11 +114,11 @@ def test_apply_feature_view(test_feature_store):
     )
 
     # Register Feature View
-    test_feature_store.apply([entity, fv1, bfv])
+    feature_store_with_local_registry.apply([entity, fv1, bfv])
 
     # List Feature Views
-    assert len(test_feature_store.list_batch_feature_views({})) == 2
-    feature_views = test_feature_store.list_batch_feature_views()
+    assert len(feature_store_with_local_registry.list_batch_feature_views({})) == 2
+    feature_views = feature_store_with_local_registry.list_batch_feature_views()
     assert (
         len(feature_views) == 2
         and feature_views[0].name == "my_feature_view_1"
@@ -163,7 +155,9 @@ def test_apply_feature_view(test_feature_store):
     assert tags_filter == tags_dict
 
     # List Feature Views
-    feature_views = test_feature_store.list_batch_feature_views(tags=tags_filter)
+    feature_views = feature_store_with_local_registry.list_batch_feature_views(
+        tags=tags_filter
+    )
     assert (
         len(feature_views) == 2
         and utils.has_all_tags(feature_views[0].tags, tags_filter)
@@ -185,7 +179,9 @@ def test_apply_feature_view(test_feature_store):
     assert tags_filter == tags_dict
 
     # List Feature Views
-    feature_views = test_feature_store.list_batch_feature_views(tags=tags_filter)
+    feature_views = feature_store_with_local_registry.list_batch_feature_views(
+        tags=tags_filter
+    )
     assert (
         len(feature_views) == 1
         and utils.has_all_tags(feature_views[0].tags, tags_filter)
@@ -206,17 +202,18 @@ def test_apply_feature_view(test_feature_store):
     assert tags_filter == tags_dict
 
     # List Feature Views
-    assert len(test_feature_store.list_batch_feature_views(tags=tags_filter)) == 0
+    assert (
+        len(
+            feature_store_with_local_registry.list_batch_feature_views(tags=tags_filter)
+        )
+        == 0
+    )
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
 def test_apply_feature_view_with_inline_batch_source(
-    test_feature_store, simple_dataset_1
+    feature_store_with_local_registry, simple_dataset_1
 ) -> None:
     """Test that a feature view and an inline batch source are both correctly applied."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
@@ -228,14 +225,14 @@ def test_apply_feature_view_with_inline_batch_source(
             source=file_source,
         )
 
-        test_feature_store.apply([entity, driver_fv])
+        feature_store_with_local_registry.apply([entity, driver_fv])
 
-        fvs = test_feature_store.list_batch_feature_views()
+        fvs = feature_store_with_local_registry.list_batch_feature_views()
         dfv = fvs[0]
         assert len(fvs) == 1
         assert dfv == driver_fv
 
-        ds = test_feature_store.list_data_sources()
+        ds = feature_store_with_local_registry.list_data_sources()
         assert len(ds) == 1
         assert ds[0] == file_source
 
@@ -250,12 +247,8 @@ def test_apply_feature_view_with_inline_batch_source_from_repo() -> None:
         assert len(ds) == 1
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
 def test_apply_feature_view_with_inline_stream_source(
-    test_feature_store, simple_dataset_1
+    feature_store_with_local_registry, simple_dataset_1
 ) -> None:
     """Test that a feature view and an inline stream source are both correctly applied."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
@@ -278,13 +271,13 @@ def test_apply_feature_view_with_inline_stream_source(
             source=stream_source,
         )
 
-        test_feature_store.apply([entity, driver_fv])
+        feature_store_with_local_registry.apply([entity, driver_fv])
 
-        fvs = test_feature_store.list_batch_feature_views()
+        fvs = feature_store_with_local_registry.list_batch_feature_views()
         assert len(fvs) == 1
         assert fvs[0] == driver_fv
 
-        ds = test_feature_store.list_data_sources()
+        ds = feature_store_with_local_registry.list_data_sources()
         assert len(ds) == 2
         if isinstance(ds[0], FileSource):
             assert ds[0] == file_source
@@ -304,12 +297,8 @@ def test_apply_feature_view_with_inline_stream_source_from_repo() -> None:
         assert len(ds) == 2
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_entities_and_feature_views(test_feature_store):
-    assert isinstance(test_feature_store, FeatureStore)
+def test_apply_entities_and_feature_views(feature_store_with_local_registry):
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
     # Create Feature Views
     batch_source = FileSource(
         file_format=ParquetFormat(),
@@ -353,24 +342,20 @@ def test_apply_entities_and_feature_views(test_feature_store):
     )
 
     # Register Feature View
-    test_feature_store.apply([fv1, e1, fv2, e2])
+    feature_store_with_local_registry.apply([fv1, e1, fv2, e2])
 
-    fv1_actual = test_feature_store.get_feature_view("my_feature_view_1")
-    e1_actual = test_feature_store.get_entity("fs1_my_entity_1")
+    fv1_actual = feature_store_with_local_registry.get_feature_view("my_feature_view_1")
+    e1_actual = feature_store_with_local_registry.get_entity("fs1_my_entity_1")
 
     assert e1 == e1_actual
     assert fv2 != fv1_actual
     assert e2 != e1_actual
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_dummy_entity_and_feature_view_columns(test_feature_store):
-    assert isinstance(test_feature_store, FeatureStore)
+def test_apply_dummy_entity_and_feature_view_columns(feature_store_with_local_registry):
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
     # Create Feature Views
     batch_source = FileSource(
         file_format=ParquetFormat(),
@@ -414,8 +399,8 @@ def test_apply_dummy_entity_and_feature_view_columns(test_feature_store):
         Field(name=e1.join_key, dtype=from_value_type(e1.value_type))
     ]
     # Register Feature View
-    test_feature_store.apply([e1, fv_no_entity, fv_with_entity])
-    fv_from_online_store = test_feature_store.get_feature_view(
+    feature_store_with_local_registry.apply([e1, fv_no_entity, fv_with_entity])
+    fv_from_online_store = feature_store_with_local_registry.get_feature_view(
         "my_feature_view_no_entity"
     )
     # Note that after the apply() the feature_view serializes the Dummy Entity ID
@@ -425,15 +410,11 @@ def test_apply_dummy_entity_and_feature_view_columns(test_feature_store):
     assert fv_no_entity.entities == [DUMMY_ENTITY_NAME]
     assert fv_with_entity.entity_columns[0].name == e1.join_key
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_permissions(test_feature_store):
-    assert isinstance(test_feature_store, FeatureStore)
+def test_apply_permissions(feature_store_with_local_registry):
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
 
     permission = Permission(
         name="reader",
@@ -443,28 +424,26 @@ def test_apply_permissions(test_feature_store):
     )
 
     # Register Permission
-    test_feature_store.apply([permission])
+    feature_store_with_local_registry.apply([permission])
 
-    permissions = test_feature_store.list_permissions()
+    permissions = feature_store_with_local_registry.list_permissions()
     assert len(permissions) == 1
     assert permissions[0] == permission
 
     # delete Permission
-    test_feature_store.apply(objects=[], objects_to_delete=[permission], partial=False)
+    feature_store_with_local_registry.apply(
+        objects=[], objects_to_delete=[permission], partial=False
+    )
 
-    permissions = test_feature_store.list_permissions()
+    permissions = feature_store_with_local_registry.list_permissions()
     assert len(permissions) == 0
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_delete_saved_dataset(test_feature_store):
+def test_apply_delete_saved_dataset(feature_store_with_local_registry):
     """Test that a saved dataset can be deleted using objects_to_delete with partial=False."""
-    assert isinstance(test_feature_store, FeatureStore)
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
 
     saved_dataset = SavedDataset(
         name="my_saved_dataset",
@@ -472,21 +451,21 @@ def test_apply_delete_saved_dataset(test_feature_store):
         join_keys=["driver_id"],
         storage=SavedDatasetFileStorage(path="my_saved_dataset.parquet"),
     )
-    test_feature_store.registry.apply_saved_dataset(
-        saved_dataset, test_feature_store.project, commit=True
+    feature_store_with_local_registry.registry.apply_saved_dataset(
+        saved_dataset, feature_store_with_local_registry.project, commit=True
     )
-    assert len(test_feature_store.list_saved_datasets()) == 1
+    assert len(feature_store_with_local_registry.list_saved_datasets()) == 1
 
-    test_feature_store.apply(
+    feature_store_with_local_registry.apply(
         objects=[], objects_to_delete=[saved_dataset], partial=False
     )
 
-    assert test_feature_store.list_saved_datasets() == []
+    assert feature_store_with_local_registry.list_saved_datasets() == []
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-def _apply_feature_view_to_delete(test_feature_store, file_source):
+def _apply_feature_view_to_delete(feature_store_with_local_registry, file_source):
     """Register an entity and a feature view, and return the feature view."""
     entity = Entity(
         name="driver_entity", join_keys=["test_key"], value_type=ValueType.INT64
@@ -497,9 +476,9 @@ def _apply_feature_view_to_delete(test_feature_store, file_source):
         schema=[Field(name="test_key", dtype=Int64)],
         source=file_source,
     )
-    test_feature_store.apply([entity, driver_fv])
+    feature_store_with_local_registry.apply([entity, driver_fv])
 
-    fvs = test_feature_store.list_batch_feature_views()
+    fvs = feature_store_with_local_registry.list_batch_feature_views()
     assert len(fvs) == 1
     assert fvs[0].name == driver_fv.name
 
@@ -524,90 +503,79 @@ def _deletion_source_dataframe():
     )
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_delete_feature_view(test_feature_store):
+def test_delete_feature_view(feature_store_with_local_registry):
     """Test the delete_feature_view lifecycle documented in registry.md.
 
     Mirrors the end-to-end snippet in docs/getting-started/components/registry.md:
     list the object, delete it by name, list again to confirm it is gone, and
     check that fetching it afterwards raises FeatureViewNotFoundException.
     """
-    assert isinstance(test_feature_store, FeatureStore)
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
 
     with prep_file_source(
         df=_deletion_source_dataframe(), timestamp_field="ts_1"
     ) as file_source:
-        driver_fv = _apply_feature_view_to_delete(test_feature_store, file_source)
+        driver_fv = _apply_feature_view_to_delete(
+            feature_store_with_local_registry, file_source
+        )
 
         # Delete the feature view by name
-        test_feature_store.delete_feature_view(driver_fv.name)
+        feature_store_with_local_registry.delete_feature_view(driver_fv.name)
 
         # Verify feature view is deleted
-        assert len(test_feature_store.list_batch_feature_views()) == 0
+        assert len(feature_store_with_local_registry.list_batch_feature_views()) == 0
 
         # Verify get_feature_view raises FeatureViewNotFoundException
         with pytest.raises(FeatureViewNotFoundException):
-            test_feature_store.get_feature_view(driver_fv.name)
+            feature_store_with_local_registry.get_feature_view(driver_fv.name)
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_delete_feature_view_raises_when_missing(test_feature_store):
+def test_delete_feature_view_raises_when_missing(feature_store_with_local_registry):
     """Deleting a feature view that was never registered raises, as documented."""
-    assert isinstance(test_feature_store, FeatureStore)
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
 
     with pytest.raises(FeatureViewNotFoundException):
-        test_feature_store.delete_feature_view("feature_view_that_does_not_exist")
+        feature_store_with_local_registry.delete_feature_view(
+            "feature_view_that_does_not_exist"
+        )
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_delete_feature_view(test_feature_store):
+def test_apply_delete_feature_view(feature_store_with_local_registry):
     """Test that a feature view can be deleted using objects_to_delete with partial=False.
 
     This is the `feast apply` path called out in the hint block in registry.md,
     and is distinct from the delete_feature_view path covered above.
     """
-    assert isinstance(test_feature_store, FeatureStore)
+    assert isinstance(feature_store_with_local_registry, FeatureStore)
 
     with prep_file_source(
         df=_deletion_source_dataframe(), timestamp_field="ts_1"
     ) as file_source:
-        driver_fv = _apply_feature_view_to_delete(test_feature_store, file_source)
+        driver_fv = _apply_feature_view_to_delete(
+            feature_store_with_local_registry, file_source
+        )
 
         # Delete the feature view using objects_to_delete
-        test_feature_store.apply(
+        feature_store_with_local_registry.apply(
             objects=[], objects_to_delete=[driver_fv], partial=False
         )
 
         # Verify feature view is deleted
-        assert len(test_feature_store.list_batch_feature_views()) == 0
+        assert len(feature_store_with_local_registry.list_batch_feature_views()) == 0
 
         # Verify get_feature_view raises FeatureViewNotFoundException
         with pytest.raises(FeatureViewNotFoundException):
-            test_feature_store.get_feature_view(driver_fv.name)
+            feature_store_with_local_registry.get_feature_view(driver_fv.name)
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
-def test_reapply_feature_view(test_feature_store, dataframe_source):
-    with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
+def test_reapply_feature_view(feature_store_with_local_registry, simple_dataset_1):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         e = Entity(name="id", join_keys=["id_join_key"])
 
         # Create Feature View
@@ -620,24 +588,26 @@ def test_reapply_feature_view(test_feature_store, dataframe_source):
         )
 
         # Register Feature View
-        test_feature_store.apply([fv1, e])
+        feature_store_with_local_registry.apply([fv1, e])
 
         # Check Feature View
-        fv_stored = test_feature_store.get_feature_view(fv1.name)
+        fv_stored = feature_store_with_local_registry.get_feature_view(fv1.name)
         assert len(fv_stored.materialization_intervals) == 0
 
         # Run materialization
-        test_feature_store.materialize(datetime(2020, 1, 1), datetime(2021, 1, 1))
+        feature_store_with_local_registry.materialize(
+            datetime(2020, 1, 1), datetime(2021, 1, 1)
+        )
 
         # Check Feature View
-        fv_stored = test_feature_store.get_feature_view(fv1.name)
+        fv_stored = feature_store_with_local_registry.get_feature_view(fv1.name)
         assert len(fv_stored.materialization_intervals) == 1
 
         # Apply again
-        test_feature_store.apply([fv1])
+        feature_store_with_local_registry.apply([fv1])
 
         # Check Feature View
-        fv_stored = test_feature_store.get_feature_view(fv1.name)
+        fv_stored = feature_store_with_local_registry.get_feature_view(fv1.name)
         assert len(fv_stored.materialization_intervals) == 1
 
         # Change and apply Feature View
@@ -648,10 +618,10 @@ def test_reapply_feature_view(test_feature_store, dataframe_source):
             source=file_source,
             ttl=timedelta(minutes=5),
         )
-        test_feature_store.apply([fv1])
+        feature_store_with_local_registry.apply([fv1])
 
         # Check Feature View
-        fv_stored = test_feature_store.get_feature_view(fv1.name)
+        fv_stored = feature_store_with_local_registry.get_feature_view(fv1.name)
         assert len(fv_stored.materialization_intervals) == 1
 
         # Change and apply Feature View, this time, only the name
@@ -662,22 +632,17 @@ def test_reapply_feature_view(test_feature_store, dataframe_source):
             source=file_source,
             ttl=timedelta(minutes=5),
         )
-        test_feature_store.apply([fv2])
+        feature_store_with_local_registry.apply([fv2])
 
         # Check Feature View
-        fv_stored = test_feature_store.get_feature_view(fv2.name)
+        fv_stored = feature_store_with_local_registry.get_feature_view(fv2.name)
         assert len(fv_stored.materialization_intervals) == 0
 
-        test_feature_store.teardown()
+        feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-@pytest.mark.parametrize("dataframe_source", [lazy_fixture("simple_dataset_1")])
 def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
-    test_feature_store, dataframe_source
+    feature_store_with_local_registry, simple_dataset_1
 ):
     """Regression test for https://github.com/feast-dev/feast/issues/5965.
 
@@ -686,7 +651,7 @@ def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
     when building the entity_df and querying the offline store. Before the
     fix, this failed whenever an Entity's name differed from its join_keys.
     """
-    with prep_file_source(df=dataframe_source, timestamp_field="ts_1") as file_source:
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         # Entity name ("id") intentionally differs from its join key
         # ("id_join_key"), mirroring the exact repro from the issue.
         e = Entity(name="id", join_keys=["id_join_key"])
@@ -717,21 +682,80 @@ def test_materialize_incremental_odfv_entity_name_differs_from_join_key(
             write_to_online_store=True,
         )
 
-        test_feature_store.apply([e, source_fv, odfv])
+        feature_store_with_local_registry.apply([e, source_fv, odfv])
 
         # Should not raise. Before the fix, this raised
         # FeastJoinKeysDuringMaterialization because _materialize_odfv
         # queried the offline store for a column named "id" (the entity
         # name) instead of "id_join_key" (the actual join key column).
-        test_feature_store.materialize_incremental(end_date=datetime.now(timezone.utc))
+        feature_store_with_local_registry.materialize_incremental(
+            end_date=datetime.now(timezone.utc)
+        )
 
-        response = test_feature_store.get_online_features(
+        response = feature_store_with_local_registry.get_online_features(
             features=["my_odfv:label"],
             entity_rows=[{"id_join_key": 1}],
         ).to_dict()
         assert response["label"][0] is not None
 
-        test_feature_store.teardown()
+        feature_store_with_local_registry.teardown()
+
+
+def test_materialize_odfv_with_source_field_mapping(
+    feature_store_with_local_registry, tmp_path
+):
+    """The source file names its columns differently from the feature view."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    path = tmp_path / "orders.parquet"
+    pd.DataFrame(
+        {
+            "cust": [1, 1, 2],
+            "amt": [10, 25, 40],
+            "ts": [now - timedelta(hours=h) for h in (3, 1, 2)],
+        }
+    ).to_parquet(path)
+
+    customer = Entity(
+        name="customer", join_keys=["customer_id"], value_type=ValueType.INT64
+    )
+    orders = FeatureView(
+        name="orders",
+        entities=[customer],
+        schema=[
+            Field(name="customer_id", dtype=Int64),
+            Field(name="amount", dtype=Int64),
+        ],
+        source=FileSource(
+            path=str(path),
+            timestamp_field="ordered_at",
+            field_mapping={"cust": "customer_id", "amt": "amount", "ts": "ordered_at"},
+        ),
+        ttl=timedelta(days=1),
+    )
+
+    def double(inputs: pd.DataFrame) -> pd.DataFrame:
+        return pd.DataFrame({"amount_doubled": inputs["amount"] * 2})
+
+    doubled_orders = OnDemandFeatureView(
+        name="doubled_orders",
+        entities=[customer],
+        sources=[orders],
+        schema=[Field(name="amount_doubled", dtype=Int64)],
+        feature_transformation=PandasTransformation(udf=double, udf_string="double"),
+        write_to_online_store=True,
+    )
+    feature_store_with_local_registry.apply([customer, orders, doubled_orders])
+
+    feature_store_with_local_registry.materialize(now - timedelta(days=1), now)
+
+    response = feature_store_with_local_registry.get_online_features(
+        features=["orders:amount", "doubled_orders:amount_doubled"],
+        entity_rows=[{"customer_id": 1}, {"customer_id": 2}],
+    ).to_dict()
+    assert response["amount"] == [25, 40]
+    assert response["amount_doubled"] == [50, 80]
+
+    feature_store_with_local_registry.teardown()
 
 
 def test_apply_conflicting_feature_view_names(feature_store_with_local_registry):
@@ -766,11 +790,9 @@ def test_apply_conflicting_feature_view_names(feature_store_with_local_registry)
     feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_stream_feature_view(test_feature_store, simple_dataset_1) -> None:
+def test_apply_stream_feature_view(
+    feature_store_with_local_registry, simple_dataset_1
+) -> None:
     """Test that a stream feature view is correctly applied."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         entity = Entity(name="driver_entity", join_keys=["test_key"])
@@ -812,13 +834,15 @@ def test_apply_stream_feature_view(test_feature_store, simple_dataset_1) -> None
         def simple_sfv(df):
             return df
 
-        test_feature_store.apply([entity, simple_sfv])
+        feature_store_with_local_registry.apply([entity, simple_sfv])
 
-        stream_feature_views = test_feature_store.list_stream_feature_views()
+        stream_feature_views = (
+            feature_store_with_local_registry.list_stream_feature_views()
+        )
         assert len(stream_feature_views) == 1
         assert stream_feature_views[0] == simple_sfv
 
-        features = test_feature_store.get_online_features(
+        features = feature_store_with_local_registry.get_online_features(
             features=["simple_sfv:dummy_field"],
             entity_rows=[{"test_key": 1001}],
         ).to_dict(include_event_timestamps=True)
@@ -829,11 +853,9 @@ def test_apply_stream_feature_view(test_feature_store, simple_dataset_1) -> None
         assert features["dummy_field"] == [None]
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_stream_feature_view_udf(test_feature_store, simple_dataset_1) -> None:
+def test_apply_stream_feature_view_udf(
+    feature_store_with_local_registry, simple_dataset_1
+) -> None:
     """Test that a stream feature view with a udf is correctly applied."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         entity = Entity(name="driver_entity", join_keys=["test_key"])
@@ -882,9 +904,11 @@ def test_apply_stream_feature_view_udf(test_feature_store, simple_dataset_1) -> 
 
         import pandas as pd
 
-        test_feature_store.apply([entity, pandas_view])
+        feature_store_with_local_registry.apply([entity, pandas_view])
 
-        stream_feature_views = test_feature_store.list_stream_feature_views()
+        stream_feature_views = (
+            feature_store_with_local_registry.list_stream_feature_views()
+        )
         assert len(stream_feature_views) == 1
         assert stream_feature_views[0] == pandas_view
 
@@ -898,20 +922,18 @@ def test_apply_stream_feature_view_udf(test_feature_store, simple_dataset_1) -> 
         assert new_df.equals(expected_df)
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_batch_source(test_feature_store, simple_dataset_1) -> None:
+def test_apply_batch_source(
+    feature_store_with_local_registry, simple_dataset_1
+) -> None:
     """Test that a batch source is applied correctly."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         # Store original timestamps before applying
         original_created = file_source.created_timestamp
         original_updated = file_source.last_updated_timestamp
 
-        test_feature_store.apply([file_source])
+        feature_store_with_local_registry.apply([file_source])
 
-        ds = test_feature_store.list_data_sources()
+        ds = feature_store_with_local_registry.list_data_sources()
         assert len(ds) == 1
         assert ds[0] == file_source
 
@@ -937,11 +959,9 @@ def test_apply_batch_source(test_feature_store, simple_dataset_1) -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_stream_source(test_feature_store, simple_dataset_1) -> None:
+def test_apply_stream_source(
+    feature_store_with_local_registry, simple_dataset_1
+) -> None:
     """Test that a stream source is applied correctly."""
     with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
         stream_source = KafkaSource(
@@ -961,10 +981,10 @@ def test_apply_stream_source(test_feature_store, simple_dataset_1) -> None:
         original_file_created = file_source.created_timestamp
         original_file_updated = file_source.last_updated_timestamp
 
-        test_feature_store.apply([stream_source])
+        feature_store_with_local_registry.apply([stream_source])
 
-        assert len(test_feature_store.list_data_sources(tags=TAGS)) == 1
-        ds = test_feature_store.list_data_sources()
+        assert len(feature_store_with_local_registry.list_data_sources(tags=TAGS)) == 1
+        ds = feature_store_with_local_registry.list_data_sources()
         assert len(ds) == 2
 
         # Find the applied sources
@@ -1373,52 +1393,52 @@ def test_teardown_only_deletes_current_project_in_shared_registry(
     assert FeatureStore(config=kept_config).list_projects() == []
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_refreshes_registry_cache_sync_mode(test_feature_store):
+def test_apply_refreshes_registry_cache_sync_mode(feature_store_with_local_registry):
     """Test that apply() refreshes registry cache when cache_mode is 'sync' (default)"""
     # Create a simple entity (no FeatureView to avoid file path issues)
     entity = Entity(name="test_entity", join_keys=["id"])
 
     # Mock the refresh_registry method to verify it's called
-    with patch.object(test_feature_store, "refresh_registry") as mock_refresh:
+    with patch.object(
+        feature_store_with_local_registry, "refresh_registry"
+    ) as mock_refresh:
         # Apply the entity
-        test_feature_store.apply([entity])
+        feature_store_with_local_registry.apply([entity])
 
         # Verify refresh_registry was called once (due to sync mode)
         mock_refresh.assert_called_once()
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
-@pytest.mark.parametrize(
-    "test_feature_store",
-    [lazy_fixture("feature_store_with_local_registry")],
-)
-def test_apply_skips_refresh_registry_cache_thread_mode(test_feature_store):
+def test_apply_skips_refresh_registry_cache_thread_mode(
+    feature_store_with_local_registry,
+):
     """Test that apply() skips registry refresh when cache_mode is 'thread'"""
     # Create a simple entity
     entity = Entity(name="test_entity", join_keys=["id"])
 
     # Temporarily change cache_mode to 'thread'
-    original_cache_mode = test_feature_store.config.registry.cache_mode
-    test_feature_store.config.registry.cache_mode = "thread"
+    original_cache_mode = feature_store_with_local_registry.config.registry.cache_mode
+    feature_store_with_local_registry.config.registry.cache_mode = "thread"
 
     try:
         # Mock the refresh_registry method to verify it's NOT called
-        with patch.object(test_feature_store, "refresh_registry") as mock_refresh:
+        with patch.object(
+            feature_store_with_local_registry, "refresh_registry"
+        ) as mock_refresh:
             # Apply the entity
-            test_feature_store.apply([entity])
+            feature_store_with_local_registry.apply([entity])
 
             # Verify refresh_registry was NOT called (due to thread mode)
             mock_refresh.assert_not_called()
     finally:
         # Restore original cache_mode
-        test_feature_store.config.registry.cache_mode = original_cache_mode
+        feature_store_with_local_registry.config.registry.cache_mode = (
+            original_cache_mode
+        )
 
-    test_feature_store.teardown()
+    feature_store_with_local_registry.teardown()
 
 
 def test_registry_config_cache_mode_default():
@@ -1505,3 +1525,54 @@ async def test_update_online_store_success():
         )
 
         mock_online_store.update_online_store_async.assert_called_once()
+
+
+def test_plan_after_apply_with_entityless_views(
+    feature_store_with_local_registry, simple_dataset_1
+):
+    with prep_file_source(df=simple_dataset_1, timestamp_field="ts_1") as file_source:
+        feature_view = FeatureView(
+            name="entityless_view",
+            entities=[],
+            schema=[Field(name="int64_col", dtype=Int64)],
+            source=file_source,
+        )
+
+        def double(inputs: pd.DataFrame) -> pd.DataFrame:
+            return pd.DataFrame({"doubled": inputs["int64_col"] * 2})
+
+        odfv = OnDemandFeatureView(
+            name="doubled_view",
+            sources=[feature_view],
+            schema=[Field(name="doubled", dtype=Int64)],
+            feature_transformation=PandasTransformation(
+                udf=double, udf_string="double"
+            ),
+            mode="pandas",
+        )
+        feature_store_with_local_registry.apply([file_source, feature_view, odfv])
+
+        registry_diff, _, _ = feature_store_with_local_registry.plan(
+            RepoContents(
+                projects=[],
+                data_sources=[file_source],
+                feature_views=[feature_view],
+                on_demand_feature_views=[odfv],
+                stream_feature_views=[],
+                label_views=[],
+                entities=[],
+                feature_services=[],
+                permissions=[],
+            )
+        )
+
+        assert [f.name for f in feature_view.features] == ["int64_col"]
+        assert [f.name for f in odfv.features] == ["doubled"]
+        changed = {
+            diff.name
+            for diff in registry_diff.feast_object_diffs
+            if diff.transition_type != TransitionType.UNCHANGED
+        }
+        assert not changed & {"entityless_view", "doubled_view"}
+
+    feature_store_with_local_registry.teardown()

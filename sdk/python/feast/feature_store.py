@@ -43,11 +43,10 @@ if TYPE_CHECKING:
 import pandas as pd
 import pyarrow as pa
 from colorama import Fore, Style
-from fastapi.concurrency import run_in_threadpool
 from google.protobuf.timestamp_pb2 import Timestamp
 from tqdm import tqdm
 
-from feast import feature_server, flags_helper, ui_server, utils
+from feast import flags_helper, utils
 from feast.base_feature_view import BaseFeatureView
 from feast.batch_feature_view import BatchFeatureView
 from feast.data_source import (
@@ -65,7 +64,9 @@ from feast.errors import (
     ConflictingFeatureViewNames,
     DataFrameSerializationError,
     DataSourceRepeatNamesException,
+    FeatureServiceNotFoundException,
     FeatureViewNotFoundException,
+    ModelFeatureSyncError,
     ProjectNotFoundException,
     ProjectObjectNotFoundException,
     PushSourceNotFoundException,
@@ -88,6 +89,7 @@ from feast.inference import (
 from feast.infra.infra_object import Infra
 from feast.infra.offline_stores.offline_utils import (
     DEFAULT_ENTITY_DF_EVENT_TIMESTAMP_COL,
+    resolve_offline_write_view,
 )
 from feast.infra.provider import (
     Provider,
@@ -97,7 +99,6 @@ from feast.infra.provider import (
 )
 from feast.infra.registry.base_registry import BaseRegistry
 from feast.infra.registry.registry import Registry
-from feast.infra.registry.sql import SqlRegistry
 from feast.labeling.label_view import LabelView
 from feast.on_demand_feature_view import OnDemandFeatureView
 from feast.online_response import OnlineResponse
@@ -118,6 +119,7 @@ from feast.ssl_ca_trust_store_setup import configure_ca_trust_store_env_variable
 from feast.stream_feature_view import StreamFeatureView
 from feast.transformation.pandas_transformation import PandasTransformation
 from feast.transformation.python_transformation import PythonTransformation
+from feast.types import FeastType, Int32, Int64
 from feast.utils import (
     _distance_to_score,
     _get_feature_view_vector_field_metadata,
@@ -467,6 +469,8 @@ class FeatureStore:
         """Create and initialize the registry."""
         registry_config = self.config.registry
         if registry_config.registry_type == "sql":
+            from feast.infra.registry.sql import SqlRegistry
+
             return SqlRegistry(registry_config, self.config.project, None)
         elif registry_config.registry_type == "snowflake.registry":
             from feast.infra.registry.snowflake import SnowflakeRegistry
@@ -966,7 +970,10 @@ class FeatureStore:
         )
 
     def get_feature_service(
-        self, name: str, allow_cache: bool = False
+        self,
+        name: str,
+        allow_cache: bool = False,
+        model_version: Optional[str] = None,
     ) -> FeatureService:
         """
         Retrieves a feature service.
@@ -974,14 +981,20 @@ class FeatureStore:
         Args:
             name: Name of feature service.
             allow_cache: Whether to allow returning feature services from a cached registry.
+            model_version: For a service backed by a model, the model version whose
+                features to use instead of the version synced last.
 
         Returns:
             The specified feature service.
 
         Raises:
             FeatureServiceNotFoundException: The feature service could not be found.
+            ModelVersionNotFoundException: The model version has not been synced.
         """
-        return self.registry.get_feature_service(name, self.project, allow_cache)
+        service = self.registry.get_feature_service(name, self.project, allow_cache)
+        if model_version is not None:
+            return service.for_model_version(model_version)
+        return service
 
     def get_feature_view(
         self, name: str, allow_registry_cache: bool = False
@@ -1278,13 +1291,162 @@ class FeatureStore:
                 *lvs_to_update,
             ]
         }
+        unreachable = (
+            self._model_registry_error()
+            if any(fs.model for fs in feature_services_to_update)
+            else None
+        )
         for feature_service in feature_services_to_update:
+            if feature_service.model:
+                self._load_model_features_for_apply(
+                    feature_service, fvs_to_resolve_map, unreachable
+                )
+                continue
             # Resolve string feature refs (e.g. "driver_stats@v2") before
             # inference. No-op for object-only services.
             feature_service.resolve_pending_refs(
                 self.project, self.registry, fvs_to_update=fvs_to_resolve_map
             )
             feature_service.infer_features(fvs_to_update=fvs_to_update_map)
+
+    def _model_registry_error(self) -> Optional[Exception]:
+        """Check once whether models can be read, instead of waiting for each one."""
+        if self.mlflow is not None:
+            try:
+                self.mlflow.check_connection()
+            except ConnectionError as e:
+                return e
+        return None
+
+    def _load_model_features(
+        self,
+        feature_service: FeatureService,
+        feature_views: Optional[Dict[str, BaseFeatureView]] = None,
+    ) -> None:
+        """Set *feature_service*'s features from the model it points to."""
+        assert feature_service.model
+        if self.mlflow is None:
+            raise ValueError(
+                f"FeatureService '{feature_service.name}' reads its features from "
+                f"'{feature_service.model}'. Enable 'mlflow' in feature_store.yaml "
+                f"and install the 'feast[mlflow]' extra."
+            )
+        version, projections = self.mlflow.load_model_projections(
+            feature_service.model, feature_views
+        )
+        feature_service.set_model_version(version, projections)
+
+    def _load_model_features_for_apply(
+        self,
+        feature_service: FeatureService,
+        feature_views: Dict[str, BaseFeatureView],
+        unreachable: Optional[Exception] = None,
+    ) -> None:
+        """Fill in a model-backed service that is defined in the feature repo.
+
+        The repo only holds the pointer, so versions synced earlier are carried
+        over. If the model cannot be read, applying still succeeds: the pointer may
+        be created before the first model, and an MLflow outage must not block
+        unrelated changes.
+
+        Raises:
+            ModelFeatureSyncError: If the model cannot be read and the service, as it
+                is applied now, serves features that this definition would drop.
+        """
+        try:
+            applied = self.registry.get_feature_service(
+                feature_service.name, self.project
+            )
+        except FeatureServiceNotFoundException:
+            applied = None
+        if applied is not None and applied.model == feature_service.model:
+            feature_service.model_versions = applied.model_versions
+            feature_service.current_model_version = applied.current_model_version
+            feature_service.feature_view_projections = applied.feature_view_projections
+
+        try:
+            if unreachable is not None:
+                raise unreachable
+            self._load_model_features(feature_service, feature_views)
+        except Exception as e:
+            kept = feature_service.current_model_version
+            if applied is not None and applied.feature_view_projections and not kept:
+                raise ModelFeatureSyncError(
+                    {
+                        feature_service.name: ValueError(
+                            f"it serves features now and would lose them, because "
+                            f"'{feature_service.model}' cannot be read. Apply this "
+                            f"change when the model can be read. Cause: {e}"
+                        )
+                    },
+                    {},
+                ) from e
+            warnings.warn(
+                f"Could not read the features of '{feature_service.model}' for "
+                f"feature service '{feature_service.name}'; "
+                + (f"keeping version {kept}" if kept else "it has no features yet")
+                + f". Run `feast feature-services sync` to retry. Cause: {e}"
+            )
+
+    def sync_model_feature_services(
+        self, names: Optional[List[str]] = None
+    ) -> Dict[str, Tuple[Optional[str], str]]:
+        """Update model-backed feature services to the versions they point to now.
+
+        Run this after promoting a model, or on a schedule. Each service is updated
+        on its own: one that fails keeps serving its last good version.
+
+        Args:
+            names: Feature services to sync. Defaults to all model-backed ones.
+
+        Returns:
+            The previous and current model version by feature service name.
+
+        Raises:
+            ModelFeatureSyncError: If any service could not be synced. The others
+                have still been updated.
+        """
+        if names:
+            services = [self.get_feature_service(name) for name in names]
+            for service in services:
+                if not service.model:
+                    raise ValueError(
+                        f"FeatureService '{service.name}' is not backed by a model."
+                    )
+        else:
+            services = [s for s in self.list_feature_services() if s.model]
+
+        versions: Dict[str, Tuple[Optional[str], str]] = {}
+        errors: Dict[str, Exception] = {}
+        unreachable = self._model_registry_error() if services else None
+        for service in services:
+            try:
+                if unreachable is not None:
+                    raise unreachable
+                self._load_model_features(service)
+                assert service.current_model_version
+                # Reading the model can be slow. Save onto the service as it is
+                # now, so that a `feast apply` or teardown in between is kept.
+                latest = self.registry.get_feature_service(service.name, self.project)
+                if latest.model != service.model:
+                    raise ValueError(
+                        f"it was changed from '{service.model}' to '{latest.model}' "
+                        f"during the sync. Sync it again."
+                    )
+                previous = latest.current_model_version
+                latest.set_model_version(
+                    service.current_model_version, service.feature_view_projections
+                )
+                self.registry.apply_feature_service(latest, self.project)
+            except Exception as e:
+                errors[service.name] = e
+                continue
+            versions[service.name] = (previous, service.current_model_version)
+
+        self._clear_feature_service_cache()
+        if errors:
+            raise ModelFeatureSyncError(errors, versions)
+        return versions
 
     def _validate_materialize_version(
         self,
@@ -1493,9 +1655,10 @@ class FeatureStore:
             desired_repo_contents.data_sources,
             all_feature_views=all_fvs_for_validation,
         )
+        # As in apply(), entityless feature views use DUMMY_ENTITY as a placeholder.
         self._make_inferences(
             desired_repo_contents.data_sources,
-            desired_repo_contents.entities,
+            [*desired_repo_contents.entities, DUMMY_ENTITY],
             desired_repo_contents.feature_views,
             desired_repo_contents.on_demand_feature_views,
             desired_repo_contents.stream_feature_views,
@@ -2571,19 +2734,36 @@ class FeatureStore:
             if not source_fv.batch_source:
                 continue
 
+            # The offline store reads the columns by their names in the source, so
+            # undo the field mapping for the query and apply it to the result.
+            (
+                join_key_columns,
+                feature_name_columns,
+                timestamp_field,
+                created_timestamp_column,
+            ) = utils._get_column_names(
+                source_fv,
+                [
+                    self.registry.get_entity(entity_name, self.project)
+                    for entity_name in source_fv.entities
+                ],
+            )
             job = provider.offline_store.pull_latest_from_table_or_query(
                 config=self.config,
                 data_source=source_fv.batch_source,
-                join_key_columns=source_fv.join_keys,
-                feature_name_columns=[f.name for f in source_fv.features],
-                timestamp_field=source_fv.batch_source.timestamp_field,
-                created_timestamp_column=getattr(
-                    source_fv.batch_source, "created_timestamp_column", None
-                ),
+                join_key_columns=join_key_columns,
+                feature_name_columns=feature_name_columns,
+                timestamp_field=timestamp_field,
+                created_timestamp_column=created_timestamp_column,
                 start_date=start_date,
                 end_date=end_date,
             )
-            df = job.to_df()
+            df = job.to_df().rename(
+                columns={
+                    **(source_fv.batch_source.field_mapping or {}),
+                    timestamp_field: event_timestamp_col,
+                }
+            )
             if not df.empty:
                 all_source_dfs.append(df)
 
@@ -3608,6 +3788,8 @@ class FeatureStore:
                         fv.name, df, allow_registry_cache=allow_registry_cache
                     )
 
+            from fastapi.concurrency import run_in_threadpool
+
             await run_in_threadpool(_offline_write)
 
     def _validate_and_convert_input_data(
@@ -3687,31 +3869,11 @@ class FeatureStore:
             if feature_view.mode == "python" and isinstance(
                 feature_view.feature_transformation, PythonTransformation
             ):
-                input_dict = (
-                    df.to_dict(orient="records")[0]
-                    if feature_view.singleton
-                    else df.to_dict(orient="list")
-                )
-
                 if feature_view.singleton:
-                    transformed_rows = []
+                    return self._transform_singleton_feature_view_df(feature_view, df)
 
-                    for i, row in df.iterrows():
-                        output = feature_view.feature_transformation.udf(row.to_dict())
-                        if i == 0:
-                            transformed_rows = output
-                        else:
-                            for k in output:
-                                if isinstance(output[k], list):
-                                    transformed_rows[k].extend(output[k])
-                                else:
-                                    transformed_rows[k].append(output[k])
-
-                    transformed_data = pd.DataFrame(transformed_rows)
-                else:
-                    transformed_data = feature_view.feature_transformation.udf(
-                        input_dict
-                    )
+                input_dict = df.to_dict(orient="list")
+                transformed_data = feature_view.feature_transformation.udf(input_dict)
 
                 if feature_view.write_to_online_store:
                     entities = [
@@ -3725,9 +3887,7 @@ class FeatureStore:
                         if not isinstance(transformed_data, pd.DataFrame)
                         else transformed_data
                     )
-                    input_df = pd.DataFrame(
-                        [input_dict] if feature_view.singleton else input_dict
-                    )
+                    input_df = pd.DataFrame(input_dict)
                     if input_df.shape[0] == transformed_df.shape[0]:
                         for k in input_dict:
                             if k not in transformed_data:
@@ -3766,6 +3926,53 @@ class FeatureStore:
                     feature_view.mode,
                     _time.monotonic() - _t0,
                 )
+
+    def _transform_singleton_feature_view_df(
+        self, feature_view: OnDemandFeatureView, df: pd.DataFrame
+    ) -> pd.DataFrame:
+        """
+        Apply a singleton Python transformation to every row of the input dataframe.
+
+        The UDF is called once per row and returns either scalars (one output row) or
+        lists (one output row per list entry). When an output stays a single row, every
+        input column the UDF did not return is carried over, as in the non-singleton
+        path. When an output fans out into several rows, only the join keys and schema
+        fields are carried over, so raw inputs such as document bytes are not copied
+        into every output row. Integer features are built with a nullable integer
+        dtype, so a null in the batch does not turn them into lossy floats.
+        """
+        entities = [self.get_entity(entity) for entity in (feature_view.entities or [])]
+        needed_columns = {entity.join_key for entity in entities if entity} | {
+            field.name for field in feature_view.schema
+        }
+        carried_columns = [column for column in df.columns if column in needed_columns]
+        udf = cast(PythonTransformation, feature_view.feature_transformation).udf
+
+        output_rows: List[Dict[str, Any]] = []
+        for row in df.to_dict(orient="records"):
+            # Pass a copy so a UDF that pops or edits inputs cannot change the
+            # values carried over from the original row.
+            expanded_rows = _expand_singleton_output(udf(row.copy()))
+            fans_out = len(expanded_rows) > 1
+            kept_columns = carried_columns if fans_out else row.keys()
+            carried = (
+                {k: row[k] for k in kept_columns if k not in expanded_rows[0]}
+                if expanded_rows
+                else {}
+            )
+            output_rows.extend(
+                {**output_row, **carried} for output_row in expanded_rows
+            )
+
+        transformed_df = pd.DataFrame(output_rows)
+        for schema_field in feature_view.schema:
+            pandas_dtype = _NULLABLE_INTEGER_DTYPES.get(schema_field.dtype)
+            if pandas_dtype and schema_field.name in transformed_df.columns:
+                transformed_df[schema_field.name] = pd.array(
+                    [output_row.get(schema_field.name) for output_row in output_rows],
+                    dtype=pandas_dtype,
+                )
+        return transformed_df
 
     def _validate_vector_features(self, feature_view, df: pd.DataFrame) -> None:
         """
@@ -4010,6 +4217,27 @@ class FeatureStore:
             allow_registry_cache=allow_registry_cache,
         )
 
+        from feast.aggregation.tiling.serving import is_tiled_feature_view
+
+        if is_tiled_feature_view(feature_view) and df is not None and not df.empty:
+            # Raw events, tiled as in write_to_online_store. The tiles are merged into
+            # the stored ones under a lock, so run that in a thread rather than block
+            # the event loop.
+            from fastapi.concurrency import run_in_threadpool
+
+            from feast.aggregation.tiling.producer import (
+                produce_tiles_for_feature_view,
+            )
+
+            await run_in_threadpool(
+                produce_tiles_for_feature_view,
+                self._get_provider().online_store,
+                self.config,
+                feature_view,
+                df,
+            )
+            return
+
         # Validate that the dataframe has meaningful feature data
         if df is not None:
             if df.empty:
@@ -4134,11 +4362,13 @@ class FeatureStore:
         # RemoteRegistry each miss is a wasted gRPC round-trip on this per-batch
         # write path (see #6671).
         # TODO: validate that the resolved feature view type supports offline writes.
-        feature_view = cast(
-            FeatureView,
-            self.registry.get_any_feature_view(
-                feature_view_name, self.project, allow_cache=allow_registry_cache
-            ),
+        feature_view = resolve_offline_write_view(
+            cast(
+                FeatureView,
+                self.registry.get_any_feature_view(
+                    feature_view_name, self.project, allow_cache=allow_registry_cache
+                ),
+            )
         )
 
         provider = self._get_provider()
@@ -4766,6 +4996,8 @@ class FeatureStore:
             else:
                 typed_filters = filters
 
+        from fastapi.concurrency import run_in_threadpool
+
         response = await run_in_threadpool(
             lambda: self.retrieve_online_documents_v2(
                 features=features,
@@ -5004,6 +5236,8 @@ class FeatureStore:
                 f"Python server only supports 'http'. Got '{type_}' instead."
             )
         # Start the python server
+        from feast import feature_server
+
         feature_server.start_server(
             self,
             host=host,
@@ -5041,6 +5275,8 @@ class FeatureStore:
                 "We do not guarantee that future changes will maintain backward compatibility.",
                 RuntimeWarning,
             )
+        from feast import ui_server
+
         ui_server.start_server(
             self,
             host=host,
@@ -5435,6 +5671,28 @@ def _validate_data_sources(
                             UserWarning,
                             stacklevel=2,
                         )
+
+
+# Pandas nullable dtypes for integer features, so that a null in a batch does not
+# make pandas infer float64 and round large values.
+_NULLABLE_INTEGER_DTYPES: Dict[FeastType, str] = {Int32: "Int32", Int64: "Int64"}
+
+
+def _expand_singleton_output(output: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Turn one singleton UDF output into rows: lists fan out, scalars repeat."""
+    list_lengths = {len(v) for v in output.values() if isinstance(v, list)}
+    if not list_lengths:
+        return [output]
+    if len(list_lengths) > 1:
+        raise ValueError(
+            "A singleton on demand feature view returned lists of different "
+            f"lengths: {sorted(list_lengths)}"
+        )
+    num_rows = list_lengths.pop()
+    return [
+        {k: v[i] if isinstance(v, list) else v for k, v in output.items()}
+        for i in range(num_rows)
+    ]
 
 
 def _feature_columns_in_df(feature_view: Any, df: pd.DataFrame) -> List[str]:

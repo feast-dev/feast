@@ -17,15 +17,14 @@ concurrency:
 
 jobs:
   feature-server-docker-smoke:
-    runs-on: ubuntu-latest
+    # Build each arch natively; emulating arm64 with QEMU is several times slower.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
@@ -64,15 +63,14 @@ jobs:
         run: |
           docker stop feature-server-smoke-${ARCH} || true
   feature-server-dev-docker-smoke:
-    runs-on: ubuntu-latest
+    # Build each arch natively; emulating arm64 with QEMU is several times slower.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:

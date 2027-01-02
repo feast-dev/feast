@@ -15,7 +15,12 @@ def cleanup_dynamo_ci():
     with tqdm(total=num_to_delete) as progress:
         for table in all_tables:
             if "integration_test" in table.name:
-                table.delete()
+                try:
+                    table.delete()
+                except db.meta.client.exceptions.ResourceInUseException:
+                    # Another run is still creating or deleting it.
+                    print(f"Skipped {table.name}: in use")
+                    num_to_delete -= 1
                 progress.update()
     print(f"Deleted {num_to_delete} CI DynamoDB tables")
 

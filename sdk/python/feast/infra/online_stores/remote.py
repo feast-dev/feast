@@ -72,6 +72,7 @@ from feast.type_map import (
 from feast.utils import (
     SEQUENCE_TIMESTAMPS_SUFFIX,
     _get_feature_view_vector_field_metadata,
+    _resolve_feature_service,
 )
 from feast.value_type import ValueType
 from feast.version_utils import version_tag
@@ -302,7 +303,34 @@ class RemoteOnlineStore(OnlineStore):
         }
 
         if isinstance(features, FeatureService):
-            req_body["feature_service"] = features.name
+            if not features.model:
+                # Finds out whether the server knows this service, or only another
+                # one with the same name.
+                features = _resolve_feature_service(
+                    registry, project, features, allow_cache=True
+                )
+            if features._selected_model_version:
+                req_body["feature_service"] = features.name
+                req_body["model_version"] = features._selected_model_version
+            elif features._detached:
+                # The server does not know this service, so list its features.
+                if any(
+                    p.name_alias or p.join_key_map
+                    for p in features.feature_view_projections
+                ):
+                    raise ValueError(
+                        f"FeatureService '{features.name}' is not applied and renames "
+                        f"feature views or join keys, which a remote feature server "
+                        f"cannot resolve. Request it from the registry with "
+                        f"store.get_feature_service(name, model_version=...)."
+                    )
+                req_body["features"] = [
+                    f"{p.name_to_use()}:{feature.name}"
+                    for p in features.feature_view_projections
+                    for feature in p.features
+                ]
+            else:
+                req_body["feature_service"] = features.name
         else:
             req_body["features"] = features
 

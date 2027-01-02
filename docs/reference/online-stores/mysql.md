@@ -28,6 +28,9 @@ online_store:
 
 The full set of configuration options is available in [MySQLOnlineStoreConfig](https://rtd.feast.dev/en/master/#feast.infra.online_stores.mysql_online_store.MySQLOnlineStoreConfig).
 
+## Connections
+Each thread that uses the store opens its own MySQL connection. The Python feature server reads from a pool of up to 40 threads per worker, so allow for up to 40 connections per worker in MySQL's `max_connections`.
+
 ## Batch write mode
 By default, the MySQL online store performs row-by-row insert and commit for each feature record. While this ensures per-record atomicity, it can lead to significant overhead on write operations — especially on distributed SQL databases (for example, TiDB, which is MySQL-compatible and uses a consensus protocol).
 

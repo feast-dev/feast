@@ -6,162 +6,30 @@ mathematically correct results for a known golden dataset.
 
 - DuckDB and Dask tests run fully in-memory with zero external dependencies.
 - PostgreSQL tests require a live Postgres instance (skipped if unavailable).
-- Snowflake, BigQuery, Redshift, Spark, Oracle tests require their respective
+- Snowflake, BigQuery, Redshift, Oracle tests require their respective
   backends (skipped if unavailable).
+- Tests on a real SparkSession are in component/spark/test_monitoring_compute.py.
 """
 
 import statistics
 from datetime import datetime, timezone
-from typing import Any, Dict
 
 import pyarrow as pa
 import pytest
 
-# ---------------------------------------------------------------------------
-# Golden dataset: known values with hand-computable statistics
-# ---------------------------------------------------------------------------
-
-NUMERIC_VALUES = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
-NUMERIC_WITH_NULLS = [1.0, None, 3.0, None, 5.0, None, 7.0, None, 9.0, None]
-CATEGORICAL_VALUES = ["a", "b", "a", "c", "a", "b", "d", "a", "b", "c"]
-
-ROW_COUNT = len(NUMERIC_VALUES)
-NON_NULL_VALUES = [v for v in NUMERIC_WITH_NULLS if v is not None]
-
-
-def _expected_numeric_stats():
-    """Hand-computed expected values for NUMERIC_VALUES = [1..10]."""
-    vals = NUMERIC_VALUES
-    return {
-        "row_count": 10,
-        "null_count": 0,
-        "null_rate": 0.0,
-        "mean": 5.5,
-        "stddev": statistics.stdev(vals),  # sample stddev ≈ 3.0277
-        "min_val": 1.0,
-        "max_val": 10.0,
-        "p50": 5.5,
-        "p75": 7.75,
-        "p90": 9.1,
-        "p95": 9.55,
-        "p99": 9.91,
-    }
-
-
-def _expected_numeric_with_nulls_stats():
-    """Hand-computed expected values for NUMERIC_WITH_NULLS."""
-    vals = NON_NULL_VALUES  # [1, 3, 5, 7, 9]
-    return {
-        "row_count": 10,
-        "null_count": 5,
-        "null_rate": 0.5,
-        "mean": 5.0,
-        "stddev": statistics.stdev(vals),  # sample stddev ≈ 3.1623
-        "min_val": 1.0,
-        "max_val": 9.0,
-    }
-
-
-def _expected_categorical_stats():
-    """Expected values for CATEGORICAL_VALUES."""
-    return {
-        "row_count": 10,
-        "null_count": 0,
-        "null_rate": 0.0,
-        "unique_count": 4,
-        "top_value": "a",
-        "top_count": 4,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Shared assertions: validate any backend's numeric/categorical result
-# ---------------------------------------------------------------------------
-
-
-def assert_numeric_correctness(
-    result: Dict[str, Any], expected: Dict, label: str, approx_percentiles: bool = False
-):
-    """Assert that a numeric result from any backend matches expected values."""
-    assert result["feature_type"] == "numeric", f"{label}: wrong feature_type"
-    assert result["row_count"] == expected["row_count"], f"{label}: wrong row_count"
-    assert result["null_count"] == expected["null_count"], f"{label}: wrong null_count"
-    assert result["null_rate"] == pytest.approx(expected["null_rate"], abs=1e-6), (
-        f"{label}: wrong null_rate"
-    )
-    assert result["mean"] == pytest.approx(expected["mean"], abs=1e-4), (
-        f"{label}: wrong mean"
-    )
-    assert result["stddev"] == pytest.approx(expected["stddev"], abs=0.05), (
-        f"{label}: wrong stddev"
-    )
-    assert result["min_val"] == pytest.approx(expected["min_val"], abs=1e-6), (
-        f"{label}: wrong min_val"
-    )
-    assert result["max_val"] == pytest.approx(expected["max_val"], abs=1e-6), (
-        f"{label}: wrong max_val"
-    )
-
-    if "p50" in expected and not approx_percentiles:
-        assert result["p50"] == pytest.approx(expected["p50"], abs=0.5), (
-            f"{label}: wrong p50"
-        )
-        assert result["p75"] == pytest.approx(expected["p75"], abs=0.5), (
-            f"{label}: wrong p75"
-        )
-        assert result["p90"] == pytest.approx(expected["p90"], abs=0.5), (
-            f"{label}: wrong p90"
-        )
-
-    # Percentile ordering is always enforced
-    assert result["p50"] <= result["p75"], f"{label}: p50 > p75"
-    assert result["p75"] <= result["p90"], f"{label}: p75 > p90"
-    assert result["p90"] <= result["p95"], f"{label}: p90 > p95"
-    assert result["p95"] <= result["p99"], f"{label}: p95 > p99"
-    assert result["p50"] >= result["min_val"], f"{label}: p50 < min"
-    assert result["p99"] <= result["max_val"], f"{label}: p99 > max"
-
-
-def assert_histogram_correctness(
-    result: Dict[str, Any], label: str, expected_bins: int = 5
-):
-    """Assert that a numeric histogram has consistent structure and totals."""
-    hist = result.get("histogram")
-    assert hist is not None, f"{label}: histogram is None"
-    assert len(hist["counts"]) == expected_bins, f"{label}: wrong number of bins"
-    assert len(hist["bins"]) == expected_bins + 1, f"{label}: wrong number of bin edges"
-    total = sum(hist["counts"])
-    non_null = result["row_count"] - result["null_count"]
-    assert total == non_null, f"{label}: histogram total {total} != non_null {non_null}"
-    assert hist["bins"][0] <= result["min_val"], f"{label}: first bin edge > min_val"
-    assert hist["bins"][-1] >= result["max_val"], f"{label}: last bin edge < max_val"
-
-
-def assert_categorical_correctness(result: Dict[str, Any], expected: Dict, label: str):
-    """Assert that a categorical result from any backend matches expected values."""
-    assert result["feature_type"] == "categorical", f"{label}: wrong feature_type"
-    assert result["row_count"] == expected["row_count"], f"{label}: wrong row_count"
-    assert result["null_count"] == expected["null_count"], f"{label}: wrong null_count"
-    assert result["null_rate"] == pytest.approx(expected["null_rate"], abs=1e-6), (
-        f"{label}: wrong null_rate"
-    )
-
-    hist = result["histogram"]
-    assert hist is not None, f"{label}: histogram is None"
-    assert hist["unique_count"] == expected["unique_count"], (
-        f"{label}: wrong unique_count"
-    )
-
-    top_entry = hist["values"][0]
-    assert top_entry["value"] == expected["top_value"], f"{label}: wrong top value"
-    assert top_entry["count"] == expected["top_count"], f"{label}: wrong top count"
-
-    total = sum(e["count"] for e in hist["values"]) + hist["other_count"]
-    expected_total = expected["row_count"] - expected["null_count"]
-    assert total == expected_total, (
-        f"{label}: categorical total {total} != expected {expected_total}"
-    )
-
+from tests.utils.monitoring_golden import (
+    CATEGORICAL_VALUES,
+    NON_NULL_VALUES,
+    NUMERIC_VALUES,
+    NUMERIC_WITH_NULLS,
+    ROW_COUNT,
+    assert_categorical_correctness,
+    assert_histogram_correctness,
+    assert_numeric_correctness,
+    expected_categorical_stats,
+    expected_numeric_stats,
+    expected_numeric_with_nulls_stats,
+)
 
 # ===================================================================
 # DuckDB compute correctness tests (fully in-memory, no external deps)
@@ -212,7 +80,7 @@ class TestDuckDBComputeCorrectness:
 
         assert len(results) == 1
         result = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(result, expected, "duckdb_numeric")
         assert_histogram_correctness(result, "duckdb_numeric", expected_bins=5)
 
@@ -229,7 +97,7 @@ class TestDuckDBComputeCorrectness:
 
         assert len(results) == 1
         result = results[0]
-        expected = _expected_numeric_with_nulls_stats()
+        expected = expected_numeric_with_nulls_stats()
         assert_numeric_correctness(result, expected, "duckdb_numeric_nulls")
         assert_histogram_correctness(result, "duckdb_numeric_nulls", expected_bins=5)
 
@@ -263,7 +131,7 @@ class TestDuckDBComputeCorrectness:
             top_n=10,
         )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "duckdb_categorical")
 
     def test_categorical_top_n_truncation(self):
@@ -284,6 +152,23 @@ class TestDuckDBComputeCorrectness:
             + result["histogram"]["other_count"]
         )
         assert total == 10
+
+    def test_categorical_all_nulls(self):
+        from feast.infra.offline_stores.duckdb import _duckdb_categorical_stats
+
+        self.conn.execute("CREATE TABLE all_nulls (cat_col VARCHAR)")
+        self.conn.execute("INSERT INTO all_nulls VALUES (NULL), (NULL)")
+
+        result = _duckdb_categorical_stats(
+            self.conn, "all_nulls", "cat_col", "1=1", top_n=10
+        )
+
+        assert result["row_count"] == 2
+        assert result["null_count"] == 2
+        assert result["null_rate"] == 1.0
+        assert result["histogram"]["values"] == []
+        assert result["histogram"]["unique_count"] == 0
+        assert result["histogram"]["other_count"] == 0
 
     def test_histogram_bin_edges_cover_range(self):
         from feast.infra.offline_stores.duckdb import _duckdb_numeric_histogram
@@ -412,7 +297,7 @@ class TestDaskComputeCorrectness:
         col = pa.chunked_array([pa.array(NUMERIC_VALUES, type=pa.float64())])
         result = _dask_compute_numeric_metrics(col, histogram_bins=5)
 
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         result["feature_name"] = "test"
         assert_numeric_correctness(result, expected, "dask_numeric")
         assert_histogram_correctness(result, "dask_numeric", expected_bins=5)
@@ -424,7 +309,7 @@ class TestDaskComputeCorrectness:
         result = _dask_compute_numeric_metrics(col, histogram_bins=5)
         result["feature_name"] = "test"
 
-        expected = _expected_numeric_with_nulls_stats()
+        expected = expected_numeric_with_nulls_stats()
         assert_numeric_correctness(result, expected, "dask_numeric_nulls")
         assert_histogram_correctness(result, "dask_numeric_nulls", expected_bins=5)
 
@@ -480,7 +365,7 @@ class TestDaskComputeCorrectness:
         result = _dask_compute_categorical_metrics(col, top_n=10)
         result["feature_name"] = "test"
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "dask_categorical")
 
     def test_categorical_with_nulls(self):
@@ -598,7 +483,7 @@ class TestPostgresComputeCorrectness:
         )
 
         assert len(results) == 1
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(results[0], expected, "pg_numeric")
         assert_histogram_correctness(results[0], "pg_numeric", expected_bins=5)
 
@@ -615,7 +500,7 @@ class TestPostgresComputeCorrectness:
             histogram_bins=5,
         )
 
-        expected = _expected_numeric_with_nulls_stats()
+        expected = expected_numeric_with_nulls_stats()
         assert_numeric_correctness(results[0], expected, "pg_numeric_nulls")
 
     def test_numeric_multiple_features(self):
@@ -648,8 +533,44 @@ class TestPostgresComputeCorrectness:
             top_n=10,
         )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "pg_categorical")
+
+    def test_categorical_all_nulls(self):
+        from feast.infra.offline_stores.contrib.postgres_offline_store.postgres import (
+            _sql_categorical_stats,
+        )
+
+        result = _sql_categorical_stats(
+            self.conn,
+            "(SELECT NULL::text AS cat_col FROM generate_series(1, 2))",
+            "cat_col",
+            "1=1",
+            top_n=10,
+        )
+
+        assert result["row_count"] == 2
+        assert result["null_count"] == 2
+        assert result["null_rate"] == 1.0
+        assert result["histogram"]["values"] == []
+        assert result["histogram"]["unique_count"] == 0
+        assert result["histogram"]["other_count"] == 0
+
+    def test_categorical_no_rows(self):
+        from feast.infra.offline_stores.contrib.postgres_offline_store.postgres import (
+            _sql_categorical_stats,
+        )
+        from feast.monitoring.monitoring_utils import empty_categorical_metric
+
+        result = _sql_categorical_stats(
+            self.conn,
+            "feast_test_monitoring_correctness",
+            "categorical_col",
+            "1=0",
+            top_n=10,
+        )
+
+        assert result == empty_categorical_metric("categorical_col")
 
 
 # ===================================================================
@@ -733,7 +654,7 @@ class TestSnowflakeComputeCorrectness:
 
         assert len(results) == 1
         r = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(r, expected, "snowflake_numeric")
         assert r["histogram"] is not None
         assert sum(r["histogram"]["counts"]) == 10
@@ -814,7 +735,7 @@ class TestSnowflakeComputeCorrectness:
                 top_n=10,
             )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "snowflake_categorical")
 
     def test_empty_result(self):
@@ -928,7 +849,7 @@ class TestBigQueryComputeCorrectness:
 
         assert len(results) == 1
         r = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(r, expected, "bq_numeric")
         assert r["histogram"] is not None
         assert sum(r["histogram"]["counts"]) == 10
@@ -1048,7 +969,7 @@ class TestBigQueryComputeCorrectness:
                 top_n=10,
             )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "bq_categorical")
 
     def test_multiple_features(self):
@@ -1183,7 +1104,7 @@ class TestRedshiftComputeCorrectness:
 
         assert len(results) == 1
         r = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(r, expected, "redshift_numeric")
         assert r["histogram"] is not None
         assert sum(r["histogram"]["counts"]) == 10
@@ -1284,7 +1205,7 @@ class TestRedshiftComputeCorrectness:
                 top_n=10,
             )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "redshift_categorical")
 
     def test_empty_result(self):
@@ -1309,190 +1230,6 @@ class TestRedshiftComputeCorrectness:
         assert len(results) == 1
         assert results[0]["mean"] is None
         assert results[0]["row_count"] == 0
-
-
-# ===================================================================
-# Spark compute correctness tests (requires SparkSession)
-# ===================================================================
-
-
-def _spark_available():
-    try:
-        from pyspark.sql import SparkSession  # noqa: F401
-
-        return True
-    except ImportError:
-        return False
-
-
-@pytest.mark.skipif(not _spark_available(), reason="PySpark not installed")
-class TestSparkComputeCorrectness:
-    """Test Spark SQL helpers produce correct metric values.
-
-    Uses a local SparkSession — no external cluster required.
-    """
-
-    @pytest.fixture(autouse=True)
-    def setup_spark(self):
-        from pyspark.sql import SparkSession
-        from pyspark.sql.types import (
-            DoubleType,
-            StringType,
-            StructField,
-            StructType,
-            TimestampType,
-        )
-
-        try:
-            self.spark = (
-                SparkSession.builder.master("local[1]")
-                .appName("feast_monitoring_test")
-                .config("spark.ui.enabled", "false")
-                .config("spark.driver.bindAddress", "127.0.0.1")
-                .getOrCreate()
-            )
-        except Exception as e:
-            pytest.skip(f"SparkSession unavailable: {e}")
-
-        schema = StructType(
-            [
-                StructField("event_timestamp", TimestampType(), False),
-                StructField("numeric_col", DoubleType(), True),
-                StructField("numeric_with_nulls", DoubleType(), True),
-                StructField("categorical_col", StringType(), True),
-                StructField("categorical_all_nulls", StringType(), True),
-            ]
-        )
-
-        ts = datetime(2025, 1, 15, 12, 0, 0)
-        rows = [
-            (ts, NUMERIC_VALUES[i], NUMERIC_WITH_NULLS[i], CATEGORICAL_VALUES[i], None)
-            for i in range(ROW_COUNT)
-        ]
-        df = self.spark.createDataFrame(rows, schema)
-        df.createOrReplaceTempView("feast_test_monitoring")
-
-        yield
-        self.spark.sql("DROP VIEW IF EXISTS feast_test_monitoring")
-
-    def test_numeric_stats(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_numeric_stats,
-        )
-
-        results = _spark_sql_numeric_stats(
-            self.spark,
-            "feast_test_monitoring",
-            ["numeric_col"],
-            "1=1",
-            histogram_bins=5,
-        )
-
-        assert len(results) == 1
-        expected = _expected_numeric_stats()
-        assert_numeric_correctness(
-            results[0],
-            expected,
-            "spark_numeric",
-            approx_percentiles=True,
-        )
-        assert results[0]["histogram"] is not None
-        assert sum(results[0]["histogram"]["counts"]) == 10
-
-    def test_numeric_stats_with_nulls(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_numeric_stats,
-        )
-
-        results = _spark_sql_numeric_stats(
-            self.spark,
-            "feast_test_monitoring",
-            ["numeric_with_nulls"],
-            "1=1",
-            histogram_bins=5,
-        )
-
-        expected = _expected_numeric_with_nulls_stats()
-        assert_numeric_correctness(
-            results[0],
-            expected,
-            "spark_numeric_nulls",
-            approx_percentiles=True,
-        )
-
-    def test_categorical_stats(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_categorical_stats,
-        )
-
-        result = _spark_sql_categorical_stats(
-            self.spark,
-            "feast_test_monitoring",
-            "categorical_col",
-            "1=1",
-            top_n=10,
-        )
-
-        expected = _expected_categorical_stats()
-        assert_categorical_correctness(result, expected, "spark_categorical")
-
-    def test_numeric_multiple_features(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_numeric_stats,
-        )
-
-        results = _spark_sql_numeric_stats(
-            self.spark,
-            "feast_test_monitoring",
-            ["numeric_col", "numeric_with_nulls"],
-            "1=1",
-            histogram_bins=5,
-        )
-
-        assert len(results) == 2
-        assert results[0]["mean"] == pytest.approx(5.5, abs=1e-4)
-        assert results[1]["mean"] == pytest.approx(5.0, abs=1e-4)
-
-    def test_categorical_top_n_truncation(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_categorical_stats,
-        )
-
-        result = _spark_sql_categorical_stats(
-            self.spark,
-            "feast_test_monitoring",
-            "categorical_col",
-            "1=1",
-            top_n=2,
-        )
-
-        assert len(result["histogram"]["values"]) == 2
-        assert result["histogram"]["other_count"] > 0
-        total = (
-            sum(e["count"] for e in result["histogram"]["values"])
-            + result["histogram"]["other_count"]
-        )
-        assert total == 10
-
-    def test_categorical_all_nulls(self):
-        from feast.infra.offline_stores.contrib.spark_offline_store.spark import (
-            _spark_sql_categorical_stats,
-        )
-
-        result = _spark_sql_categorical_stats(
-            self.spark,
-            "feast_test_monitoring",
-            "categorical_all_nulls",
-            "1=1",
-            top_n=10,
-        )
-
-        assert result["row_count"] == 10
-        assert result["null_count"] == 10
-        assert result["null_rate"] == 1.0
-        assert result["histogram"]["unique_count"] == 0
-        assert result["histogram"]["values"] == []
-        assert result["histogram"]["other_count"] == 0
 
 
 class TestSparkComputeMockedCorrectness:
@@ -1529,7 +1266,7 @@ class TestSparkComputeMockedCorrectness:
             top_n=10,
         )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "spark_categorical")
 
     def test_categorical_all_nulls(self):
@@ -1629,7 +1366,7 @@ class TestOracleComputeCorrectness:
 
         assert len(results) == 1
         r = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(r, expected, "oracle_numeric")
         assert r["histogram"] is not None
         assert sum(r["histogram"]["counts"]) == 10
@@ -1706,7 +1443,7 @@ class TestOracleComputeCorrectness:
                 top_n=10,
             )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "oracle_categorical")
 
     def test_empty_result(self):
@@ -1862,7 +1599,7 @@ class TestTrinoComputeCorrectness:
 
         assert len(results) == 1
         r = results[0]
-        expected = _expected_numeric_stats()
+        expected = expected_numeric_stats()
         assert_numeric_correctness(r, expected, "trino_numeric")
         assert r["histogram"] is not None
         assert sum(r["histogram"]["counts"]) == 10
@@ -1966,7 +1703,7 @@ class TestTrinoComputeCorrectness:
             top_n=10,
         )
 
-        expected = _expected_categorical_stats()
+        expected = expected_categorical_stats()
         assert_categorical_correctness(result, expected, "trino_categorical")
 
     def test_categorical_all_nulls(self):

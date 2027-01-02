@@ -2,6 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow/go/v17/arrow"
@@ -75,4 +78,16 @@ func TestMarshalInt64JSON(t *testing.T) {
 
 	assert.Equal(t, expectedJSON, string(jsonData), "JSON output does not match expected")
 	assert.IsType(t, &array.Int64{}, arrowArray, "arrowArray is not of type *array.Int64")
+}
+
+func TestGetOnlineFeaturesRejectsModelVersion(t *testing.T) {
+	server := NewHttpServer(nil, nil)
+	body := `{"feature_service": "fraud", "model_version": "1", "entities": {"card_id": [1]}}`
+	request := httptest.NewRequest(http.MethodPost, "/get-online-features", strings.NewReader(body))
+	response := httptest.NewRecorder()
+
+	server.getOnlineFeatures(response, request)
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Contains(t, response.Body.String(), "model_version is not supported")
 }
