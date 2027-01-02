@@ -5,7 +5,7 @@ Utility functions for feature view operations including source resolution.
 import logging
 import typing
 from dataclasses import dataclass
-from typing import Callable, Optional, Union
+from typing import Callable, Optional, Set, Union
 
 from feast.errors import (
     FeastObjectNotFoundException,
@@ -275,6 +275,19 @@ def get_feature_view_from_feature_store(
                 raise FeastObjectNotFoundException(
                     f"Can't recognize feast object with a name {name}"
                 ) from e
+
+
+def get_source_feature_views(
+    store: "FeatureStore", feature_view: "OnDemandFeatureView"
+) -> Set["FeatureView"]:
+    """Get the batch and stream feature views that an on demand feature view reads."""
+    source_fvs: Set["FeatureView"] = set()
+    for projection in feature_view.source_feature_view_projections.values():
+        try:
+            source_fvs.add(store.get_feature_view(projection.name))
+        except FeatureViewNotFoundException:
+            source_fvs.add(store.get_stream_feature_view(projection.name))
+    return source_fvs
 
 
 def get_feature_view_from_registry(
