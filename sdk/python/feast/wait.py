@@ -36,20 +36,17 @@ def wait_retry_backoff(
     Returns:
         Returned Result from retry_fn() if success flag is True.
     """
-    wait_secs, elapsed_secs = 1.0, 0.0
+    wait_secs = 1.0
     result, is_success = retry_fn()
-    wait_begin = time.time()
-    while not is_success and (elapsed_secs <= timeout_secs or timeout_secs == 0):
-        # back off wait duration exponentially, capped at MAX_WAIT_INTERVAL_SEC
-        elapsed_secs = time.time() - wait_begin
-        till_timeout_secs = timeout_secs - elapsed_secs
-        wait_secs = min(wait_secs * 2, max_interval_secs, till_timeout_secs)
+    wait_begin = time.monotonic()
+    while not is_success:
+        wait_secs = min(wait_secs * 2, max_interval_secs)
+        if timeout_secs:
+            remaining = timeout_secs - (time.monotonic() - wait_begin)
+            if remaining <= 0:
+                raise TimeoutError(timeout_msg)
+            wait_secs = min(wait_secs, remaining)
         time.sleep(wait_secs)
-        # retry call
         result, is_success = retry_fn()
-        elapsed_secs = time.time() - wait_begin
-
-    if not is_success and elapsed_secs > timeout_secs:
-        raise TimeoutError(timeout_msg)
 
     return result
