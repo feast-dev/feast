@@ -371,6 +371,33 @@ async def test_requested_features_are_projected_per_table(read):
     assert projected == {"test_aws.fv_a": {"kept"}, "test_aws.fv_b": {"other"}}
 
 
+@pytest.mark.usefixtures("dynamodb")
+@pytest.mark.parametrize("generic", [False, True], ids=["batched", "generic"])
+@pytest.mark.parametrize("batch_size", [1, 100])
+@pytest.mark.parametrize("read", READERS)
+async def test_rows_written_before_a_feature_was_added(read, batch_size, generic):
+    """DynamoDB leaves out ``values`` when an item has none of the requested features."""
+    config = _config(batch_size=batch_size)
+    store = DynamoDBOnlineStore()
+    fv_a = _feature_view("fv_a", ["old", "new"])
+    fv_b = _feature_view("fv_b", ["feat"])
+    _write(store, config, fv_a, "driver_id", {1: {"old": 1}, 2: {"old": 2, "new": 3}})
+    _write(store, config, fv_b, "driver_id", {1: {"feat": 4}, 2: {"feat": 5}})
+
+    response = await read(
+        store,
+        config,
+        [(fv_a, ["new"]), (fv_b, ["feat"])],
+        _drivers(1, 2),
+        generic=generic,
+    )
+
+    assert _values(response) == {
+        "fv_a__new": ([0, 3], [FieldStatus.NOT_FOUND, FieldStatus.PRESENT]),
+        "fv_b__feat": ([4, 5], [FieldStatus.PRESENT, FieldStatus.PRESENT]),
+    }
+
+
 @pytest.mark.parametrize(
     "online_store, n_views, n_rows",
     [

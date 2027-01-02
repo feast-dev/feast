@@ -83,6 +83,10 @@ MAX_BATCH_GET_ATTEMPTS = 10
 BATCH_GET_RETRY_BASE_DELAY_SECONDS = 0.05
 BATCH_GET_RETRY_MAX_DELAY_SECONDS = 2.0
 
+# DynamoDB leaves the "values" attribute out of a projected item that has none of the
+# requested features, such as a row written before the feature was added to the view.
+_NO_VALUES: Dict[str, Any] = {"M": {}}
+
 
 class _BatchedRead(NamedTuple):
     """One feature view's share of a batched online read."""
@@ -668,7 +672,7 @@ class DynamoDBOnlineStore(OnlineStore):
             return {
                 "entity_id": deserialize(raw_client_response["entity_id"]),
                 "event_ts": deserialize(raw_client_response["event_ts"]),
-                "values": deserialize(raw_client_response["values"]),
+                "values": deserialize(raw_client_response.get("values", _NO_VALUES)),
             }
 
         result: List[Tuple[Optional[datetime], Optional[Dict[str, ValueProto]]]] = []
@@ -718,7 +722,7 @@ class DynamoDBOnlineStore(OnlineStore):
             return {
                 "entity_id": deserialize(raw_client_response["entity_id"]),
                 "event_ts": deserialize(raw_client_response["event_ts"]),
-                "values": deserialize(raw_client_response["values"]),
+                "values": deserialize(raw_client_response.get("values", _NO_VALUES)),
             }
 
         batches = []
@@ -1010,7 +1014,8 @@ class DynamoDBOnlineStore(OnlineStore):
                 table_rows = rows_by_table[table_name]
                 for item in items:
                     table_rows[deserialize(item["entity_id"])] = self._to_read_row(
-                        deserialize(item["event_ts"]), deserialize(item["values"])
+                        deserialize(item["event_ts"]),
+                        deserialize(item.get("values", _NO_VALUES)),
                     )
 
         for read in reads:
@@ -1130,7 +1135,9 @@ class DynamoDBOnlineStore(OnlineStore):
         for idx, entity_id in enumerate(batch):
             tbl_res = response_dict.get(entity_id)
             if tbl_res is not None:
-                result[idx] = self._to_read_row(tbl_res["event_ts"], tbl_res["values"])
+                result[idx] = self._to_read_row(
+                    tbl_res["event_ts"], tbl_res.get("values", {})
+                )
 
         return result
 
