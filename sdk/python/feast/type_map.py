@@ -1766,10 +1766,13 @@ def pa_to_feast_value_type(pa_type_as_str: str) -> ValueType:
         value_type = ValueType.BYTES
     elif pa_type_as_str == "halffloat":
         value_type = ValueType.FLOAT
-    elif pa_type_as_str.startswith("decimal128") or pa_type_as_str.startswith(
-        "decimal256"
-    ):
-        # Mirror the DataFrame inference path, which maps "decimal" to DECIMAL.
+    elif pa_type_as_str.partition("(")[0] in {
+        "decimal32",
+        "decimal64",
+        "decimal128",
+        "decimal256",
+    }:
+        # Arrow distinguishes storage widths, but Feast uses one decimal type.
         value_type = ValueType.DECIMAL
     elif pa_type_as_str.startswith("dictionary<"):
         # pandas writes "category" columns as Arrow dictionaries; the DataFrame
