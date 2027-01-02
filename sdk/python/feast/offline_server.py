@@ -584,6 +584,14 @@ class OfflineServer(fl.FlightServerBase):
         data_source = self.store.get_data_source(command["data_source_name"])
         assert_permissions(data_source, actions=[AuthzedAction.READ_OFFLINE])
 
+        # The remote offline store sends null for a bound that isn't set.
+        start_date, end_date = (
+            utils.make_tzaware(datetime.fromisoformat(command[key]))
+            if command[key]
+            else None
+            for key in ("start_date", "end_date")
+        )
+
         return self.offline_store.pull_all_from_table_or_query(
             config=self.store.config,
             data_source=data_source,
@@ -591,10 +599,8 @@ class OfflineServer(fl.FlightServerBase):
             feature_name_columns=command["feature_name_columns"],
             created_timestamp_column=command["created_timestamp_column"],
             timestamp_field=command["timestamp_field"],
-            start_date=utils.make_tzaware(
-                datetime.fromisoformat(command["start_date"])
-            ),
-            end_date=utils.make_tzaware(datetime.fromisoformat(command["end_date"])),
+            start_date=start_date,
+            end_date=end_date,
         )
 
     def _validate_pull_latest_from_table_or_query_parameters(self, command: dict):

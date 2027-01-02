@@ -402,7 +402,7 @@ def get_timestamp_filter_sql(
         quote_fields: whether to quote the timestamp and partition column names
 
     Returns:
-        SQL filter string without WHERE
+        SQL filter string without WHERE, or "1=1" if there are no dates to filter by
     """
 
     def quote_column_if_needed(column: Optional[str]) -> Optional[str]:
@@ -460,7 +460,7 @@ def get_timestamp_filter_sql(
         if end_date:
             filters.append(f"{dp_field} <= '{format_date(end_date)}'")
 
-    return " AND ".join(filters) if filters else ""
+    return " AND ".join(filters) if filters else "1=1"
 
 
 def gather_all_entities(fv_query_contexts: List[FeatureViewQueryContext]):

@@ -195,6 +195,29 @@ def test_pull_all_from_table_or_query(mock_get_conn):
 
 
 @patch("feast.infra.offline_stores.contrib.postgres_offline_store.postgres._get_conn")
+def test_pull_all_without_dates_reads_every_row(mock_get_conn):
+    retrieval_job = PostgreSQLOfflineStore.pull_all_from_table_or_query(
+        config=RepoConfig(
+            project="test_project",
+            registry="test_registry",
+            provider="local",
+            offline_store=_mock_offline_store_config(),
+        ),
+        data_source=PostgreSQLSource(
+            name="test_batch_source",
+            table="labels",
+            timestamp_field="event_timestamp",
+        ),
+        join_key_columns=["user_id"],
+        feature_name_columns=["is_safe"],
+        timestamp_field="event_timestamp",
+    )
+
+    query = sqlglot.parse_one(retrieval_job.to_sql(), dialect="postgres")
+    assert query.args["where"].sql() == "WHERE 1 = 1"
+
+
+@patch("feast.infra.offline_stores.contrib.postgres_offline_store.postgres._get_conn")
 def test_pull_all_empty_feature_cols_selects_star(mock_get_conn):
     """Empty feature_name_columns means all source columns (BFV transform modes)."""
     mock_conn = MagicMock()

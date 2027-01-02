@@ -959,3 +959,43 @@ def test_remote_write_to_a_label_view(stores_with_every_view_type) -> None:
         (1, "good", "a"),
         (2, "bad", "a"),
     ]
+
+
+def test_remote_pull_all_without_dates_reads_every_row(tmp_path):
+    now = pd.Timestamp("2026-01-15 12:00:00", tz="UTC")
+    path = str(tmp_path / "labels.parquet")
+    pd.DataFrame(
+        {"user_id": [1, 2], "is_safe": [1, 0], "event_timestamp": [now, now]}
+    ).to_parquet(path)
+    source = FileSource(name="labels", path=path, timestamp_field="event_timestamp")
+
+    def repo_config(offline_store) -> RepoConfig:
+        return RepoConfig(
+            project="remote_pull_all",
+            registry=str(tmp_path / "registry.db"),
+            provider="local",
+            online_store={"type": "sqlite", "path": str(tmp_path / "online.db")},
+            offline_store=offline_store,
+            entity_key_serialization_version=3,
+        )
+
+    store = FeatureStore(config=repo_config({"type": "file"}))
+    store.apply([source])
+    _init_auth_manager(store=store)
+    server = OfflineServer(store=store, location="grpc+tcp://localhost:0")
+    try:
+        labels = RemoteOfflineStore.pull_all_from_table_or_query(
+            config=repo_config(
+                RemoteOfflineStoreConfig(
+                    type="remote", host="localhost", port=server.port
+                )
+            ),
+            data_source=source,
+            join_key_columns=["user_id"],
+            feature_name_columns=["is_safe"],
+            timestamp_field="event_timestamp",
+        ).to_df()
+    finally:
+        server.shutdown()
+
+    assert sorted(zip(labels["user_id"], labels["is_safe"])) == [(1, 1), (2, 0)]
