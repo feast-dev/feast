@@ -205,6 +205,8 @@ class FeatureService:
         from feast.utils import _parse_feature_or_view_ref
 
         fvs_to_update = fvs_to_update or {}
+        # Keep the original projections intact if a later ref fails to resolve.
+        resolved: List[FeatureViewProjection] = []
         for ref in self._pending_feature_refs:
             fv_name, version_num, feature_name = _parse_feature_or_view_ref(ref)
 
@@ -233,8 +235,9 @@ class FeatureService:
                     )
                 projection.features = matches
 
-            self.feature_view_projections.append(projection)
+            resolved.append(projection)
 
+        self.feature_view_projections.extend(resolved)
         self._pending_feature_refs = []
 
     def infer_features(
