@@ -3,6 +3,8 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Optional
 
+import pytest
+
 from feast.infra.online_stores.sqlite import SqliteOnlineStoreConfig
 from feast.permissions.auth.auth_type import AuthType
 from feast.permissions.auth_model import (
@@ -11,7 +13,7 @@ from feast.permissions.auth_model import (
     OidcAuthConfig,
     OidcClientAuthConfig,
 )
-from feast.repo_config import FeastConfigError, load_repo_config
+from feast.repo_config import FeastConfigError, RepoConfig, load_repo_config
 
 
 def _test_config(config_text, expect_error: Optional[str]):
@@ -187,6 +189,99 @@ def test_invalid_project_name():
         ),
         expect_error="alphanumerical values, underscores, and hyphens ",
     )
+
+
+def test_hyphenated_project_name_depends_on_online_store():
+    # Redis and no online store can handle hyphens in the project name.
+    for online_store in (
+        {"type": "redis", "connection_string": "localhost:6379"},
+        None,
+    ):
+        RepoConfig(
+            project="my-project",
+            registry="registry.db",
+            provider="local",
+            online_store=online_store,
+            entity_key_serialization_version=3,
+        )
+
+    # Stores that embed the project name unquoted in table names cannot.
+    for store_type, store_label in (
+        ("sqlite", "SQLite"),
+        ("mysql", "MySQL"),
+        ("singlestore", "SingleStore"),
+    ):
+        _test_config(
+            dedent(
+                f"""
+            project: my-project
+            registry: "registry.db"
+            provider: local
+            online_store:
+                type: {store_type}
+            entity_key_serialization_version: 3
+            """
+            ),
+            expect_error=(
+                f"Project names for {store_label} online stores cannot contain hyphens"
+            ),
+        )
+
+    # The default online store is SQLite, so omitting it also rejects hyphens.
+    _test_config(
+        dedent(
+            """
+        project: my-project
+        registry: "registry.db"
+        provider: local
+        entity_key_serialization_version: 3
+        """
+        ),
+        expect_error="Project names for SQLite online stores cannot contain hyphens",
+    )
+
+
+def test_hyphenated_project_name_redis_with_snowflake_batch_engine():
+    for batch_engine in ({"type": "snowflake.engine"}, "snowflake.engine"):
+        with pytest.raises(
+            Exception, match="Snowflake batch engine cannot contain hyphens"
+        ):
+            RepoConfig(
+                project="my-project",
+                registry="registry.db",
+                provider="local",
+                online_store={
+                    "type": "redis",
+                    "connection_string": "localhost:6379",
+                },
+                batch_engine=batch_engine,
+                entity_key_serialization_version=3,
+            )
+
+    config = RepoConfig(
+        project="my-project",
+        registry="registry.db",
+        provider="local",
+        online_store={"type": "redis", "connection_string": "localhost:6379"},
+        batch_engine={"type": "local"},
+        entity_key_serialization_version=3,
+    )
+    assert config.project == "my-project"
+
+
+def test_hyphenated_project_name_with_online_store_config_object():
+    try:
+        RepoConfig(
+            project="my-project",
+            registry="registry.db",
+            provider="local",
+            online_store=SqliteOnlineStoreConfig(),
+            entity_key_serialization_version=3,
+        )
+    except Exception as e:
+        assert "cannot contain hyphens" in str(e)
+    else:
+        raise AssertionError("expected hyphenated project name to be rejected")
 
 
 def test_no_provider():
