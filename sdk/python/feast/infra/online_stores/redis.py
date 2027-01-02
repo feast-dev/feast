@@ -1415,8 +1415,10 @@ class RedisOnlineStore(OnlineStore):
         res_ts = Timestamp()
         ts_key = f"_ts:{feature_view}"
         ts_val = res_val.pop(ts_key)
-        if ts_val:
-            res_ts.ParseFromString(ts_val)
+        if ts_val is None:
+            # Every write stores a timestamp, so this entity has no row.
+            return None, None
+        res_ts.ParseFromString(ts_val)
 
         res: Dict[str, ValueProto] = {}
         for feature_name, val_bin in res_val.items():

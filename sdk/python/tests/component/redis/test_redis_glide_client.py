@@ -174,7 +174,7 @@ def test_glide_online_read_matches_redis_py(redis_address):
     seeded = [1001, 1002, 1003]
     _seed(redis_address, seeded)
 
-    # 9999 was never written, so both paths must agree on the empty row.
+    # 9999 was never written, so both paths must agree on the missing row.
     entity_keys = [_entity_key(driver_id) for driver_id in seeded + [9999]]
     requested = ["trips_today", "avg_rating"]
 
@@ -195,7 +195,7 @@ def test_glide_online_read_matches_redis_py(redis_address):
     # Guard against both paths agreeing on nothing.
     assert _features(glide_rows[0])["trips_today"].int64_val == 10010
     assert _features(glide_rows[2])["trips_today"].int64_val == 10030
-    assert _features(glide_rows[3])["trips_today"].WhichOneof("val") is None
+    assert glide_rows[3] == (None, None)
 
 
 def test_glide_batched_read_matches_redis_py(redis_address):
