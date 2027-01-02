@@ -368,6 +368,7 @@ VALUE_TYPES_TO_FEAST_TYPES: Dict["ValueType", FeastType] = {
 FEAST_TYPES_TO_PYARROW_TYPES = {
     String: pyarrow.string(),
     Bool: pyarrow.bool_(),
+    Bytes: pyarrow.binary(),
     Int32: pyarrow.int32(),
     Int64: pyarrow.int64(),
     Float32: pyarrow.float32(),
