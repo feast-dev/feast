@@ -393,6 +393,18 @@ def _duckdb_parquet_from_expression(config: RepoConfig, data_source: FileSource)
     return str(absolute_path).replace("'", "''")
 
 
+def _duckdb_monitoring_connect() -> duckdb.DuckDBPyConnection:
+    """Open a connection whose session time zone is UTC.
+
+    The monitoring filters are ``TIMESTAMP`` literals in UTC. DuckDB compares them
+    with a ``TIMESTAMP WITH TIME ZONE`` column in the session time zone, which
+    defaults to the one of the machine.
+    """
+    conn = duckdb.connect()
+    conn.execute("SET TimeZone = 'UTC'")
+    return conn
+
+
 def _duckdb_quote_ident(name: str) -> str:
     return f'"{name}"'
 
@@ -851,7 +863,7 @@ class DuckDBOfflineStore(OfflineStore):
         categorical_features = [n for n, t in feature_columns if t == "categorical"]
         results: List[Dict[str, Any]] = []
 
-        conn = duckdb.connect()
+        conn = _duckdb_monitoring_connect()
         if numeric_features:
             results.extend(
                 _duckdb_numeric_stats(
@@ -886,7 +898,7 @@ class DuckDBOfflineStore(OfflineStore):
 
         from_expr = _duckdb_sql_from_expression(config, data_source)
         ts_col = _duckdb_quote_ident(timestamp_field)
-        conn = duckdb.connect()
+        conn = _duckdb_monitoring_connect()
         row = conn.execute(
             f"SELECT MAX({ts_col}) AS m FROM {from_expr} AS _src"
         ).fetchone()
