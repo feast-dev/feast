@@ -9,6 +9,7 @@ pytest.importorskip("elasticsearch", reason="elasticsearch not installed")
 
 from elastic_transport import JsonSerializer  # noqa: E402
 
+from feast import Entity, FeatureView, Field, FileSource  # noqa: E402
 from feast.infra.online_stores.elasticsearch_online_store import (  # noqa: E402
     elasticsearch as es_module,
 )
@@ -21,6 +22,7 @@ from feast.protos.feast.types.EntityKey_pb2 import (  # noqa: E402
 )
 from feast.protos.feast.types.Value_pb2 import Value as ValueProto  # noqa: E402
 from feast.repo_config import RepoConfig  # noqa: E402
+from feast.types import Float32  # noqa: E402
 
 
 class _FakeElasticsearch:
@@ -203,3 +205,61 @@ def test_online_read_parses_timestamps_with_microseconds(
 
     assert values == {"trips": ValueProto(int64_val=10)}
     assert read_ts == ts
+
+
+class _FakeIndices:
+    """Index API that rejects duplicate creates and unknown deletes, like the server."""
+
+    def __init__(self, names) -> None:
+        self.names = set(names)
+
+    def exists(self, index):
+        return index in self.names
+
+    def create(self, index, mappings):
+        if index in self.names:
+            raise ValueError(f"resource_already_exists_exception: {index}")
+        self.names.add(index)
+
+    def delete(self, index, ignore_unavailable=False):
+        if index not in self.names and not ignore_unavailable:
+            raise ValueError(f"index_not_found_exception: {index}")
+        self.names.discard(index)
+
+
+def _feature_view(name: str) -> FeatureView:
+    return FeatureView(
+        name=name,
+        entities=[Entity(name="driver", join_keys=["driver_id"])],
+        schema=[Field(name="rate", dtype=Float32)],
+        source=FileSource(path="unused.parquet", timestamp_field="ts"),
+    )
+
+
+@pytest.mark.parametrize(
+    "existing, to_delete, to_keep, expected",
+    [
+        pytest.param([], [], ["a"], {"a"}, id="first_apply"),
+        pytest.param(["a"], [], ["a"], {"a"}, id="repeat_apply"),
+        pytest.param(["a"], [], ["a", "b"], {"a", "b"}, id="add_view"),
+        pytest.param(["a", "b"], ["b"], ["a"], {"a"}, id="remove_view"),
+        pytest.param(["a"], ["b"], ["a"], {"a"}, id="remove_view_without_index"),
+    ],
+)
+def test_update_syncs_indices(config, existing, to_delete, to_keep, expected):
+    client = MagicMock()
+    client.indices = _FakeIndices(existing)
+    store = ElasticSearchOnlineStore()
+
+    with patch.object(store, "_get_client", return_value=client):
+        store.update(
+            config=config,
+            tables_to_delete=[_feature_view(name) for name in to_delete],
+            tables_to_keep=[_feature_view(name) for name in to_keep],
+            entities_to_delete=[],
+            entities_to_keep=[],
+            partial=False,
+        )
+
+    assert client.indices.names == expected
+    client.delete_by_query.assert_not_called()

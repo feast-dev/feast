@@ -377,11 +377,14 @@ class ElasticSearchOnlineStore(OnlineStore):
         entities_to_keep: Sequence[Entity],
         partial: bool,
     ):
-        # implement the update method
+        client = self._get_client(config)
         for table in tables_to_delete:
-            self._get_client(config).delete_by_query(index=table.name)
+            client.indices.delete(index=table.name, ignore_unavailable=True)
         for table in tables_to_keep:
-            self.create_index(config, table)
+            # tables_to_keep also lists feature views applied earlier, and
+            # Elasticsearch rejects creating an index that already exists.
+            if not client.indices.exists(index=table.name):
+                self.create_index(config, table)
 
     def teardown(
         self,
