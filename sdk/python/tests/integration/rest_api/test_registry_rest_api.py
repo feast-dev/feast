@@ -5,7 +5,6 @@ This module contains comprehensive tests for the Feast Registry REST API by depl
 """
 
 import math
-import os
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -137,10 +136,7 @@ class APITestHelpers:
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(
-    not os.path.exists(os.path.expanduser("~/.kube/config")),
-    reason="Kube config not available in this environment",
-)
+@pytest.mark.xdist_group(name="registry_rest_api")
 class TestRegistryServerRest:
     """Test suite for Feast Registry REST API endpoints."""
 
