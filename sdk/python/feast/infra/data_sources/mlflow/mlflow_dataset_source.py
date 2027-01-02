@@ -72,7 +72,6 @@ class _CacheEntry:
             self._timestamp = 0.0
 
 
-@typechecked
 class MlflowDatasetSource(DataSource):
     """Dual-mode Feast DataSource backed by MLflow.
 
@@ -113,6 +112,7 @@ class MlflowDatasetSource(DataSource):
     artifact_format: str
     tracking_uri: Optional[str]
 
+    @typechecked
     def __init__(
         self,
         *,
@@ -381,21 +381,17 @@ class MlflowDatasetSource(DataSource):
             ) from e
 
         from feast.infra.data_sources.mlflow.auth import mlflow_request_scope
+        from feast.mlflow_integration.dataset_sync import (
+            flatten_mlflow_dataset_df,
+            load_mlflow_dataset_df,
+        )
 
         with mlflow_request_scope(token, tracking_uri):
             name = self.dataset_name or self.dataset_id
             dataset = mlflow.genai.datasets.get_dataset(name=name)
-            df = dataset.to_df()
+            df = load_mlflow_dataset_df(dataset)
 
-        try:
-            from feast.mlflow_integration.dataset_sync import (
-                flatten_mlflow_dataset_df,
-            )
-
-            df = flatten_mlflow_dataset_df(df, field_mapping=self.field_mapping or None)
-        except ImportError:
-            pass
-
+        df = flatten_mlflow_dataset_df(df, field_mapping=self.field_mapping or None)
         return pa.Table.from_pandas(df)
 
     def _fetch_artifact_arrow(

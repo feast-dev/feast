@@ -1,6 +1,7 @@
 import asyncio
 import os
 import ssl
+import sys
 import time
 from unittest import mock
 from unittest.mock import MagicMock, patch
@@ -24,9 +25,6 @@ from feast.permissions.user import User
 _CLIENT_ID = "test"
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -34,7 +32,6 @@ def test_oidc_token_validation_success(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,
@@ -67,9 +64,6 @@ def test_oidc_token_validation_success(
         assertpy.assert_that(user.namespaces).is_equal_to([])
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -77,7 +71,6 @@ def test_oidc_token_missing_roles_key_returns_empty(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,
@@ -103,9 +96,6 @@ def test_oidc_token_missing_roles_key_returns_empty(
         assertpy.assert_that(user.roles).is_equal_to([])
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -113,7 +103,6 @@ def test_oidc_token_extracts_groups(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,
@@ -144,9 +133,6 @@ def test_oidc_token_extracts_groups(
         assertpy.assert_that(user.namespaces).is_equal_to([])
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -154,7 +140,6 @@ def test_oidc_token_extracts_groups_and_roles(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,
@@ -223,9 +208,6 @@ def test_oidc_token_extracts_groups_and_roles(
         ({"sub": "my-subject"}, "my-subject"),
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -233,7 +215,6 @@ def test_oidc_token_username_claim_precedence(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     token_claims,
     expected_username,
     oidc_config,
@@ -267,9 +248,6 @@ def test_oidc_token_username_claim_precedence(
         {"sub": 12345},
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -277,7 +255,6 @@ def test_oidc_token_without_usable_username_claim_fails(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     token_claims,
     oidc_config,
     discovery_data,
@@ -315,9 +292,6 @@ def test_oidc_token_without_usable_username_claim_fails(
         ),
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -325,7 +299,6 @@ def test_oidc_token_merges_top_level_and_resource_access_roles(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     token_claims,
     expected_roles,
     oidc_config,
@@ -348,9 +321,6 @@ def test_oidc_token_merges_top_level_and_resource_access_roles(
         assertpy.assert_that(user.roles).is_equal_to(expected_roles)
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -358,7 +328,6 @@ def test_oidc_identity_and_roles_come_from_verified_decode(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,
@@ -394,18 +363,107 @@ def test_oidc_identity_and_roles_come_from_verified_decode(
         assertpy.assert_that(user.roles).is_equal_to(["reader"])
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
+@pytest.mark.parametrize(
+    "discovery_data",
+    [{}, {"jwks_uri": None}, {"jwks_uri": ""}, {"jwks_uri": 123}],
 )
-def test_oidc_token_validation_failure(mock_oauth2, oidc_config):
-    mock_oauth2.side_effect = AuthenticationError("wrong token")
+@patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
+def test_oidc_missing_or_invalid_jwks_uri(
+    mock_discovery, oidc_config, discovery_data, rsa_keypair
+):
+    mock_discovery.return_value = discovery_data
+    parser = OidcTokenParser(auth_config=oidc_config)
 
-    access_token = "aaa-bbb-ccc"
-    token_parser = OidcTokenParser(auth_config=oidc_config)
-    with pytest.raises(AuthenticationError):
-        asyncio.run(
-            token_parser.user_details_from_access_token(access_token=access_token)
-        )
+    token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})
+    with pytest.raises(AuthenticationError, match="nonempty jwks_uri"):
+        asyncio.run(parser.user_details_from_access_token(token))
+
+
+@pytest.mark.parametrize(
+    "jwks_uri, proxies",
+    [
+        ("https://[bad/keys", {}),
+        ("https://idp.invalid/clés", {}),
+        ("https://例.invalid/keys", {}),
+        ("https://%E4%BE%8B.invalid/keys", {}),
+        pytest.param(
+            "https://idp..invalid/keys",
+            {"https": "http://proxy.invalid:8080"},
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 12),
+                reason="HTTP CONNECT hostname encoding during setup requires Python 3.12+",
+            ),
+            id="invalid-proxy-tunnel-host",
+        ),
+    ],
+)
+@patch("urllib.request.proxy_bypass", return_value=False)
+@patch("urllib.request.getproxies")
+@patch("socket.create_connection", side_effect=AssertionError("Unexpected connection"))
+@patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
+def test_oidc_malformed_jwks_uri(
+    mock_discovery,
+    mock_connect,
+    mock_getproxies,
+    _mock_bypass,
+    jwks_uri,
+    proxies,
+    oidc_config,
+    rsa_keypair,
+):
+    mock_getproxies.return_value = proxies
+    mock_discovery.return_value = {"jwks_uri": jwks_uri}
+    parser = OidcTokenParser(auth_config=oidc_config)
+    token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})
+
+    for _ in range(2):
+        with pytest.raises(AuthenticationError, match="Invalid token"):
+            asyncio.run(parser.user_details_from_access_token(token))
+    mock_connect.assert_not_called()
+
+
+@patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
+@patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
+def test_oidc_jwks_lookup_value_error(
+    mock_discovery, mock_signing_key, oidc_config, rsa_keypair
+):
+    mock_discovery.return_value = {"jwks_uri": "https://idp.example.com/keys"}
+    lookup_error = ValueError("Invalid request metadata")
+    mock_signing_key.side_effect = lookup_error
+    parser = OidcTokenParser(auth_config=oidc_config)
+    token = _make_token(rsa_keypair[0], {"preferred_username": "my-name"})
+
+    for _ in range(2):
+        with pytest.raises(AuthenticationError, match=r"^Invalid token\.$") as error:
+            asyncio.run(parser.user_details_from_access_token(token))
+        assert error.value.__cause__ is lookup_error
+    assert mock_signing_key.call_count == 2
+
+
+@patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
+@patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
+@patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
+def test_oidc_discovery_tls_failure_and_retry(
+    mock_discovery, mock_decode, mock_jwks, oidc_config, caplog
+):
+    mock_discovery.side_effect = [
+        ssl.SSLError("discovery certificate failure"),
+        {"jwks_uri": "https://idp.example.com/keys"},
+    ]
+    mock_decode.return_value = {"preferred_username": "my-name"}
+    parser = OidcTokenParser(auth_config=oidc_config)
+    mock_discovery.assert_not_called()
+
+    with pytest.raises(AuthenticationError, match="discovery certificate failure"):
+        asyncio.run(parser.user_details_from_access_token("aaa-bbb-ccc"))
+    assert "OIDC provider SSL certificate verification failed" in caplog.text
+    mock_jwks.assert_not_called()
+
+    for _ in range(2):
+        user = asyncio.run(parser.user_details_from_access_token("aaa-bbb-ccc"))
+        assert user.username == "my-name"
+    assert mock_discovery.call_count == 2
+    mock_jwks.assert_called_once()
 
 
 @mock.patch.dict(os.environ, {"INTRA_COMMUNICATION_BASE64": "test1234"})
@@ -419,13 +477,6 @@ def test_oidc_token_validation_failure(mock_oauth2, oidc_config):
 def test_oidc_inter_server_comm(
     intra_communication_val, is_intra_server, oidc_config, monkeypatch
 ):
-    async def mock_oath2(self, request):
-        return "OK"
-
-    monkeypatch.setattr(
-        "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__",
-        mock_oath2,
-    )
     signing_key = MagicMock()
     signing_key.key = "a-key"
     monkeypatch.setattr(
@@ -482,9 +533,6 @@ def test_oidc_inter_server_comm(
 # ---------------------------------------------------------------------------
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -492,7 +540,6 @@ def test_oidc_jwks_client_is_lazy_and_reused_per_parser(
     mock_discovery_data,
     mock_jwks_client_cls,
     mock_jwt,
-    mock_oauth2,
     oidc_config,
     discovery_data,
 ):
@@ -519,9 +566,6 @@ def test_oidc_jwks_client_is_lazy_and_reused_per_parser(
 
 
 @pytest.mark.parametrize("verify_ssl", [True, False])
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -529,7 +573,6 @@ def test_oidc_jwks_client_ssl_context_follows_config(
     mock_discovery_data,
     mock_jwks_client_cls,
     mock_jwt,
-    mock_oauth2,
     verify_ssl,
     discovery_data,
 ):
@@ -567,9 +610,6 @@ def test_oidc_jwks_client_ssl_context_follows_config(
         ),
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -577,7 +617,6 @@ def test_oidc_jwks_client_cache_and_timeout_follow_config(
     mock_discovery_data,
     mock_jwks_client_cls,
     mock_jwt,
-    mock_oauth2,
     overrides,
     expected_lifespan,
     expected_timeout,
@@ -614,9 +653,6 @@ def test_oidc_jwks_tunables_reject_non_positive_values(overrides):
         _oidc_config_with(**overrides)
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -624,7 +660,6 @@ def test_oidc_jwks_client_construction_failure_is_retried(
     mock_discovery_data,
     mock_jwks_client_cls,
     mock_jwt,
-    mock_oauth2,
     oidc_config,
     discovery_data,
 ):
@@ -697,9 +732,6 @@ def _make_token(private_pem: bytes, claims: dict) -> str:
         ("api://feast-server", "https://idp.example.com/realm"),
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -707,7 +739,6 @@ def test_oidc_decode_verification_options_follow_config(
     mock_discovery_data,
     mock_jwt,
     mock_signing_key,
-    mock_oauth2,
     audience,
     issuer,
     discovery_data,
@@ -766,15 +797,11 @@ def test_oidc_decode_verification_options_follow_config(
         ({}, {"aud": "api://another-app", "iss": "https://idp.example.com/any"}, True),
     ],
 )
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
 def test_oidc_audience_issuer_verification_end_to_end(
     mock_discovery_data,
     mock_signing_key,
-    mock_oauth2,
     config_kwargs,
     claims,
     should_authenticate,
@@ -784,7 +811,7 @@ def test_oidc_audience_issuer_verification_end_to_end(
     """Real RS256-signed tokens through the real ``jwt.decode``: opt-in checks
     reject mismatched aud/iss and the default stays permissive."""
     private_pem, public_pem = rsa_keypair
-    mock_discovery_data.return_value = discovery_data
+    mock_discovery_data.return_value = {"jwks_uri": discovery_data["jwks_uri"]}
     key = MagicMock()
     key.key = public_pem
     mock_signing_key.return_value = key
@@ -804,15 +831,11 @@ def test_oidc_audience_issuer_verification_end_to_end(
             asyncio.run(token_parser.user_details_from_access_token(access_token=token))
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
 def test_oidc_default_supports_v1_tokens_against_v2_discovery(
     mock_discovery_data,
     mock_signing_key,
-    mock_oauth2,
     discovery_data,
     rsa_keypair,
 ):
@@ -1082,10 +1105,10 @@ def test_intra_comm_token_must_be_signed_with_shared_secret(
     )
 
     # Stub the regular (non intra-server) path of each parser
-    async def reject(self, access_token):
-        raise RuntimeError("not a valid IdP token")
+    def reject(self, access_token):
+        raise AuthenticationError("not a valid IdP token")
 
-    monkeypatch.setattr(OidcTokenParser, "_check_discovery_endpoints", reject)
+    monkeypatch.setattr(OidcTokenParser, "_decode_token", reject)
     monkeypatch.setattr(
         KubernetesTokenParser,
         "_extract_groups_and_namespaces_from_token",
@@ -1166,9 +1189,6 @@ def test_oidc_parser_handles_sa_token_via_token_review(
     assertpy.assert_that(user.groups).is_equal_to([])
 
 
-@patch(
-    "feast.permissions.auth.oidc_token_parser.OAuth2AuthorizationCodeBearer.__call__"
-)
 @patch("feast.permissions.auth.oidc_token_parser.PyJWKClient.get_signing_key_from_jwt")
 @patch("feast.permissions.auth.oidc_token_parser.jwt.decode")
 @patch("feast.permissions.oidc_service.OIDCDiscoveryService._fetch_discovery_data")
@@ -1176,7 +1196,6 @@ def test_oidc_parser_routes_keycloak_token_normally(
     mock_discovery_data,
     mock_jwt_decode,
     mock_signing_key,
-    mock_oauth2,
     oidc_config,
     discovery_data,
     signing_key,

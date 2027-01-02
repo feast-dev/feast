@@ -76,6 +76,19 @@ FEATURE_CASES = [
         },
     ),
     ToolCase(
+        id="get_online_features:feature_service_without_features",
+        tool="features_get_online_features",
+        args={"entities": {"driver_id": [1001]}, "feature_service": "driver_activity"},
+        method="POST",
+        path="/get-online-features",
+        body={
+            "features": [],
+            "entities": {"driver_id": [1001]},
+            "feature_service": "driver_activity",
+            "full_feature_names": False,
+        },
+    ),
+    ToolCase(
         id="get_online_features:feature_service",
         tool="features_get_online_features",
         args={

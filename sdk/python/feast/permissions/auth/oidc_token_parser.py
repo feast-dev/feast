@@ -2,14 +2,12 @@ import logging
 import os
 import ssl
 from typing import TYPE_CHECKING, Optional
-from unittest.mock import Mock
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from kubernetes.client import AuthenticationV1Api
 
 import jwt
-from fastapi import Request
-from fastapi.security import OAuth2AuthorizationCodeBearer
 from jwt import PyJWKClient
 from starlette.authentication import (
     AuthenticationError,
@@ -64,6 +62,25 @@ class OidcTokenParser(TokenParser):
         retries once on a cache miss).
         """
         if self._jwks_client is None:
+            try:
+                jwks_url = self.oidc_discovery_service.get_jwks_url()
+                if not isinstance(jwks_url, str) or not jwks_url.strip():
+                    raise ValueError(
+                        "OIDC discovery document requires a nonempty jwks_uri"
+                    )
+                # Use the same parser as PyJWKClient so malformed discovery
+                # URIs are handled here alongside other discovery errors.
+                urlparse(jwks_url)
+            except Exception as e:
+                if self._is_ssl_error(e):
+                    logger.error(
+                        "OIDC provider SSL certificate verification failed. "
+                        "If using a self-signed certificate, set verify_ssl: false "
+                        "or provide a CA certificate via ca_cert_path."
+                    )
+                logger.error("OIDC discovery failed: %s", e)
+                raise AuthenticationError(f"Invalid token: {e}") from e
+
             ssl_ctx = ssl.create_default_context()
             if not self._auth_config.verify_ssl:
                 ssl_ctx.check_hostname = False
@@ -73,7 +90,7 @@ class OidcTokenParser(TokenParser):
             ):
                 ssl_ctx.load_verify_locations(self._auth_config.ca_cert_path)
             self._jwks_client = PyJWKClient(
-                self.oidc_discovery_service.get_jwks_url(),
+                jwks_url,
                 headers={"User-agent": "custom-user-agent"},
                 ssl_context=ssl_ctx,
                 # Explicit so upgrades cannot silently change the staleness
@@ -83,32 +100,6 @@ class OidcTokenParser(TokenParser):
                 timeout=self._auth_config.jwks_request_timeout_seconds,
             )
         return self._jwks_client
-
-    async def _check_discovery_endpoints(self, access_token: str):
-        """Check that the provider's discovery document exposes the OAuth2 endpoints.
-
-        This does **not** verify *access_token*, despite taking it: the bearer
-        scheme below only parses an ``Authorization`` header, and this method
-        supplies that header itself, so any token value passes. The token is
-        genuinely verified in ``_decode_token``, which checks the signature
-        against the provider's JWKS and validates the claims.
-
-        What can fail here is constructing the scheme, which reads the token
-        and authorization endpoints from the discovery document. A document
-        missing either one raises before any token is inspected.
-        """
-        # FastAPI's OAuth2AuthorizationCodeBearer requires a Request type but actually uses only the headers field
-        # https://github.com/tiangolo/fastapi/blob/eca465f4c96acc5f6a22e92fd2211675ca8a20c8/fastapi/security/oauth2.py#L380
-        request = Mock(spec=Request)
-        request.headers = {"Authorization": f"Bearer {access_token}"}
-
-        oauth_2_scheme = OAuth2AuthorizationCodeBearer(
-            tokenUrl=self.oidc_discovery_service.get_token_url(),
-            authorizationUrl=self.oidc_discovery_service.get_authorization_url(),
-            refreshUrl=self.oidc_discovery_service.get_refresh_url(),
-        )
-
-        await oauth_2_scheme(request=request)
 
     @staticmethod
     def _extract_username_or_raise_error(data: dict) -> str:
@@ -176,7 +167,12 @@ class OidcTokenParser(TokenParser):
         metadata (e.g. Entra ID v1.0 tokens validated against a v2.0
         discovery document).
         """
-        signing_key = self._get_jwks_client().get_signing_key_from_jwt(access_token)
+        jwks_client = self._get_jwks_client()
+        try:
+            signing_key = jwks_client.get_signing_key_from_jwt(access_token)
+        except ValueError as e:
+            logger.error("OIDC JWKS lookup failed because of invalid data.")
+            raise AuthenticationError("Invalid token.") from e
         expected_audience = self._auth_config.audience
         expected_issuer = self._auth_config.issuer
         return jwt.decode(
@@ -235,19 +231,6 @@ class OidcTokenParser(TokenParser):
                 raise AuthenticationError(f"Kubernetes token validation failed: {e}")
 
         # Standard OIDC / Keycloak flow
-        try:
-            await self._check_discovery_endpoints(access_token)
-            logger.debug("OIDC discovery document exposes the expected endpoints.")
-        except Exception as e:
-            if self._is_ssl_error(e):
-                logger.error(
-                    "OIDC provider SSL certificate verification failed. "
-                    "If using a self-signed certificate, set verify_ssl: false "
-                    "or provide a CA certificate via ca_cert_path."
-                )
-            logger.error(f"Token validation failed: {e}")
-            raise AuthenticationError(f"Invalid token: {e}")
-
         try:
             data = self._decode_token(access_token)
 

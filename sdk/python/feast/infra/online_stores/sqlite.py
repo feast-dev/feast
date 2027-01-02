@@ -15,7 +15,6 @@ import itertools
 import logging
 import os
 import sqlite3
-import sys
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -262,12 +261,9 @@ class SqliteOnlineStore(OnlineStore):
         return db_path
 
     def _get_conn(self, config: RepoConfig):
-        enable_sqlite_vec = (
-            sys.version_info[0:2] == (3, 10) and config.online_store.vector_enabled
-        )
         if not self._conn:
             db_path = self._get_db_path(config)
-            self._conn = _initialize_conn(db_path, enable_sqlite_vec)
+            self._conn = _initialize_conn(db_path, config.online_store.vector_enabled)
 
         return self._conn
 
@@ -661,9 +657,8 @@ class SqliteOnlineStore(OnlineStore):
                     vector_value,
                     distance
                 from vec_table
-                where vector_value match ?
+                where vector_value match ? and k = ?
                 order by distance
-                limit ?
             ) f
             left join {_quote_id(table_name)} fv
             on f.rowid = fv.rowid
@@ -772,10 +767,16 @@ class SqliteOnlineStore(OnlineStore):
 
         if online_store.vector_enabled:
             query_embedding_bin = serialize_f32(embedding, vector_field_length)  # type: ignore
+            # vec0 ranks by L2 unless the column says otherwise
+            metric_option = (
+                " distance_metric=cosine"
+                if (distance_metric or "").lower() == "cosine"
+                else ""
+            )
             cur.execute(
                 f"""
                 CREATE VIRTUAL TABLE IF NOT EXISTS vec_table using vec0(
-                    vector_value float[{vector_field_length}]
+                    vector_value float[{vector_field_length}]{metric_option}
                 );
                 """
             )
@@ -842,9 +843,8 @@ class SqliteOnlineStore(OnlineStore):
                         vector_value,
                         distance
                     from vec_table
-                    where vector_value match ?
+                    where vector_value match ? and k = ?
                     order by distance
-                    limit ?
                 ) f
                 left join {_quote_id(table_name)} fv
                     on f.rowid = fv.rowid
@@ -972,12 +972,14 @@ def _initialize_conn(
     db.create_function("iso_text_to_epoch", 1, _iso_text_to_epoch)
     if enable_sqlite_vec:
         try:
-            import sqlite_vec  # noqa: F401
-        except ModuleNotFoundError:
-            logging.warning("Cannot use sqlite_vec for vector search")
+            import sqlite_vec
 
-        db.enable_load_extension(True)
-        sqlite_vec.load(db)
+            db.enable_load_extension(True)
+            sqlite_vec.load(db)
+            db.enable_load_extension(False)
+        except (ModuleNotFoundError, AttributeError) as e:
+            # Some Python builds leave out enable_load_extension.
+            logging.warning(f"Cannot use sqlite_vec for vector search: {e}")
 
     return db
 
@@ -1064,14 +1066,6 @@ class SqliteTable(InfraObject):
         )
 
     def update(self):
-        if sys.version_info[0:2] == (3, 10):
-            try:
-                import sqlite_vec  # noqa: F401
-
-                self.conn.enable_load_extension(True)
-                sqlite_vec.load(self.conn)
-            except ModuleNotFoundError:
-                logging.warning("Cannot use sqlite_vec for vector search")
         value_num_col = "value_num REAL," if self._include_value_num else ""
         self.conn.execute(
             f"""

@@ -472,13 +472,19 @@ def python_type_to_feast_value_type(
         elif actual_type in type_map:
             return type_map[actual_type]
 
-    if isinstance(value, np.ndarray) and str(value.dtype) in type_map:
-        item_type = type_map[str(value.dtype)]
-        return ValueType[item_type.name + "_LIST"]
+    if isinstance(value, np.ndarray):
+        # NumPy includes the field width in string dtype names, e.g. "<U5".
+        if value.dtype.kind == "U":
+            return ValueType.STRING_LIST
+        if value.dtype.kind == "S":
+            return ValueType.BYTES_LIST
+        if str(value.dtype) in type_map:
+            item_type = type_map[str(value.dtype)]
+            return ValueType[item_type.name + "_LIST"]
 
     if isinstance(value, (list, np.ndarray)):
         # Check if it's a list of maps
-        if value and isinstance(value[0], dict):
+        if len(value) > 0 and isinstance(value[0], dict):
             return ValueType.MAP_LIST
         # if the value's type is "ndarray" and we couldn't infer from "value.dtype"
         # this is most probably array of "object",

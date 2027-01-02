@@ -1,5 +1,6 @@
 from __future__ import absolute_import
 
+import threading
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -41,14 +42,20 @@ class MySQLOnlineStore(OnlineStore):
     NOTE: The class *must* end with the `OnlineStore` suffix.
     """
 
-    _conn: Optional[Connection] = None
+    def __init__(self) -> None:
+        super().__init__()
+        # The feature server calls the store from a thread pool, and a pymysql
+        # connection can't be shared: one thread could read the answer to
+        # another thread's query. So each thread gets its own connection.
+        self._local = threading.local()
 
     def _get_conn(self, config: RepoConfig) -> Connection:
         online_store_config = config.online_store
         assert isinstance(online_store_config, MySQLOnlineStoreConfig)
 
-        if not self._conn:
-            self._conn = pymysql.connect(
+        conn: Optional[Connection] = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = pymysql.connect(
                 host=online_store_config.host or "127.0.0.1",
                 user=online_store_config.user or "test",
                 password=online_store_config.password or "test",
@@ -56,12 +63,17 @@ class MySQLOnlineStore(OnlineStore):
                 port=online_store_config.port or 3306,
                 autocommit=(not online_store_config.batch_write),
             )
+            self._local.conn = conn
         else:
             # MySQL closes connections that sit idle longer than wait_timeout
             # (8 hours by default) and pymysql doesn't reconnect by itself, so
             # without this every call after an idle night fails.
-            self._conn.ping(reconnect=True)
-        return self._conn
+            conn.ping(reconnect=True)
+            if online_store_config.batch_write:
+                # Without autocommit, an earlier read leaves a transaction open,
+                # and its snapshot hides what other connections wrote since.
+                conn.rollback()
+        return conn
 
     def online_write_batch(
         self,
@@ -105,14 +117,14 @@ class MySQLOnlineStore(OnlineStore):
                 if progress:
                     progress(1)
         else:
-            batch_size = config.online_store.bacth_size
+            batch_size = config.online_store.batch_size
             if not batch_size or batch_size < 2:
                 raise ValueError("Batch size must be at least 2")
             insert_values = []
             for entity_key, values, timestamp, created_ts in data:
                 entity_key_bin = serialize_entity_key(
                     entity_key,
-                    entity_key_serialization_version=2,
+                    entity_key_serialization_version=3,
                 ).hex()
                 timestamp = to_naive_utc(timestamp)
                 if created_ts is not None:

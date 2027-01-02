@@ -40,14 +40,22 @@ from feast.repo_config import RepoConfig
 from feast.table_format import LanceFormat, TableFormatType
 from feast.types import Array, Float32, Int64, String
 
-lance = pytest.importorskip("lance")
-lance_namespace = pytest.importorskip("lance_namespace")
 
-from feast.infra.data_sources.contrib.lance.lance_source import (  # noqa: E402
-    LanceSource,
-    validate_lance_source_schema,
-    validate_lance_write_shape,
-)
+@pytest.fixture(scope="module", autouse=True)
+def load_lance() -> None:
+    """Import Lance only where these tests run; it is slow to load."""
+    global lance, lance_namespace
+    global LanceSource, validate_lance_source_schema, validate_lance_write_shape
+
+    lance = pytest.importorskip("lance")
+    lance_namespace = pytest.importorskip("lance_namespace")
+
+    from feast.infra.data_sources.contrib.lance.lance_source import (
+        LanceSource,
+        validate_lance_source_schema,
+        validate_lance_write_shape,
+    )
+
 
 # --------------------------------------------------------------------- helpers
 

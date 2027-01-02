@@ -3,7 +3,7 @@ import yaml
 
 from feast import utils
 from feast.cli.cli_options import tagsOption
-from feast.errors import FeastObjectNotFoundException
+from feast.errors import FeastObjectNotFoundException, ModelFeatureSyncError
 from feast.repo_operations import create_feature_store
 
 
@@ -60,3 +60,32 @@ def feature_service_list(ctx: click.Context, tags: list[str]):
     from tabulate import tabulate
 
     print(tabulate(feature_services, headers=["NAME", "FEATURES"], tablefmt="plain"))
+
+
+@feature_services_cmd.command("sync")
+@click.argument("names", type=click.STRING, nargs=-1)
+@click.pass_context
+def feature_service_sync(ctx: click.Context, names: tuple[str, ...]):
+    """
+    Update feature services backed by a model to the version they point to now
+
+    Syncs all of them when no NAMES are given.
+    """
+    store = create_feature_store(ctx)
+    error = None
+    try:
+        versions = store.sync_model_feature_services(list(names))
+    except ModelFeatureSyncError as e:
+        versions, error = e.synced, e
+    except (FeastObjectNotFoundException, ValueError) as e:
+        raise click.ClickException(str(e))
+
+    for name, (previous, current) in versions.items():
+        if previous == current:
+            click.echo(f"{name}: version {current} (unchanged)")
+        else:
+            click.echo(f"{name}: version {previous or 'none'} -> {current}")
+    if error:
+        raise click.ClickException(str(error))
+    if not versions:
+        click.echo("No feature services are backed by a model.")

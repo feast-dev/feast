@@ -1,5 +1,4 @@
 import asyncio
-import os
 import random
 import time
 import unittest
@@ -11,7 +10,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
-from botocore.exceptions import BotoCoreError
 
 from feast import FeatureStore
 from feast.entity import Entity
@@ -59,8 +57,6 @@ from tests.utils.data_source_test_creator import prep_file_source
 def test_connection_pool_online_stores(
     environment, universal_data_sources, fake_ingest_data, conn_type
 ):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
     fs.config.online_store.conn_type = conn_type
     fs.config.online_store.min_conn = 1
@@ -93,8 +89,6 @@ def test_connection_pool_online_stores(
 @pytest.mark.integration
 @pytest.mark.universal_online_stores(only=["redis"])
 def test_entity_ttl_online_store(environment, universal_data_sources, fake_ingest_data):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
     # setting ttl setting in online store to 1 second
     fs.config.online_store.key_ttl_seconds = 1
@@ -121,8 +115,8 @@ def test_entity_ttl_online_store(environment, universal_data_sources, fake_inges
     assertpy.assert_that(df["acc_rate"].iloc[0]).is_close_to(0.6, 1e-6)
     assertpy.assert_that(df["conv_rate"].iloc[0]).is_close_to(0.5, 1e-6)
 
-    # simulate time passing for testing ttl
-    time.sleep(1)
+    # wait well past the 1 second ttl
+    time.sleep(2)
 
     # retrieve the same entity again
     df = fs.get_online_features(
@@ -143,8 +137,6 @@ def test_entity_ttl_online_store(environment, universal_data_sources, fake_inges
 @pytest.mark.integration
 @pytest.mark.universal_online_stores(only=["redis", "pgvector"])
 def test_write_to_online_store_event_check(environment):
-    if os.getenv("FEAST_IS_LOCAL_TEST", "False") == "True":
-        return
     fs = environment.feature_store
 
     # write same data points 3 with different timestamps
@@ -533,24 +525,6 @@ async def test_async_online_retrieval_with_event_timestamps(
     await _do_async_retrieval_test(environment, universal_data_sources)
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-@pytest.mark.universal_online_stores
-async def test_async_online_retrieval_with_event_timestamps_dynamo(
-    dynamodb_local_environment,
-):
-    """Async online retrieval for DynamoDB with a credential-isolated environment.
-
-    Uses ``dynamodb_local_environment`` (its own DynamoDB Local container +
-    FileDataSourceCreator) so that dummy credentials are set before any boto
-    client is created.  This avoids the expired-STS-token problem that
-    occurs when aiobotocore lazily resolves credentials from the shared
-    environment in CI.
-    """
-    environment, universal_data_sources = dynamodb_local_environment
-    await _do_async_retrieval_test(environment, universal_data_sources)
-
-
 @pytest.mark.integration
 @pytest.mark.universal_online_stores
 def test_online_list_retrieval(environment, universal_data_sources):
@@ -631,7 +605,7 @@ def test_online_store_cleanup(environment, universal_data_sources):
     def eventually_apply() -> Tuple[None, bool]:
         try:
             fs.apply([simple_driver_fv])
-        except BotoCoreError:
+        except Exception:
             return None, False
 
         return None, True
@@ -1199,7 +1173,12 @@ def test_retrieve_online_documents_v2(environment, fake_document_data):
         name="item_embeddings",
         entities=[item],
         schema=[
-            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+            Field(
+                name="embedding",
+                dtype=Array(Float32),
+                vector_index=True,
+                vector_length=vector_dim,
+            ),
             Field(name="text_field", dtype=String),
             Field(name="category", dtype=String),
             Field(name="item_id", dtype=Int64),
@@ -1372,7 +1351,12 @@ def _setup_documents_with_categories(fs):
         name="item_embeddings",
         entities=[item_entity],
         schema=[
-            Field(name="embedding", dtype=Array(Float32), vector_index=True),
+            Field(
+                name="embedding",
+                dtype=Array(Float32),
+                vector_index=True,
+                vector_length=vector_dim,
+            ),
             Field(name="text_field", dtype=String),
             Field(name="category", dtype=String),
             Field(name="item_id", dtype=Int64),

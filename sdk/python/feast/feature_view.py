@@ -178,7 +178,6 @@ DUMMY_ENTITY_FIELD = Field(
 )
 
 
-@typechecked
 class FeatureView(BaseFeatureView):
     """
     A FeatureView defines a logical group of features.
@@ -237,6 +236,7 @@ class FeatureView(BaseFeatureView):
     tiling_hop_size: Optional[timedelta]
     _raw_feature_transformation_proto: Optional[Message] = None
 
+    @typechecked
     def __init__(
         self,
         *,

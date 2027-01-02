@@ -581,7 +581,9 @@ def test_to_arrow_uses_staging_when_enabled(monkeypatch, tmp_path):
     result = job._to_arrow_internal()
 
     job.to_remote_storage.assert_called_once()
-    spark_module.ds.dataset.assert_called_once_with(["/test.parquet"], format="parquet")
+    spark_module.ds.dataset.assert_called_once_with(
+        ["/test.parquet"], format="parquet", filesystem=None
+    )
     assert result.equals(expected_table)
 
 
@@ -616,7 +618,9 @@ def test_to_arrow_normalizes_local_staging_paths(monkeypatch, tmp_path):
     result = job._to_arrow_internal()
 
     job.to_remote_storage.assert_called_once()
-    spark_module.ds.dataset.assert_called_once_with([raw_path], format="parquet")
+    spark_module.ds.dataset.assert_called_once_with(
+        [raw_path], format="parquet", filesystem=None
+    )
     assert result.equals(expected_table)
 
 

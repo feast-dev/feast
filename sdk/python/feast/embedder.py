@@ -361,7 +361,9 @@ class MultiModalEmbedder(BaseEmbedder):
                 for opened_img in opened:
                     opened_img.close()
 
-            embeddings = self.image_model.get_image_features(**processed)
+            features = self.image_model.get_image_features(**processed)
+            # transformers 5 returns a model output that holds the tensor.
+            embeddings = getattr(features, "pooler_output", features)
             embeddings = embeddings / embeddings.norm(p=2, dim=-1, keepdim=True)
             all_embeddings.append(embeddings.detach().numpy())
 
