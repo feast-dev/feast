@@ -23,6 +23,7 @@ from feast.protos.feast.serving.ServingService_pb2 import (
     GetOnlineFeaturesRequest,
     GetOnlineFeaturesResponse,
 )
+from feast.type_map import feast_value_type_to_python_type
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ def parse_typed(typed_features):
         val_case = value.WhichOneof("val")
         if val_case is None or val_case == "null_val":
             df[key] = [None]
+        elif val_case == "unix_timestamp_val":
+            df[key] = [feast_value_type_to_python_type(value)]
         else:
             raw = getattr(value, val_case)
             if hasattr(raw, "val"):
